@@ -1,0 +1,700 @@
+//! The simulation: buffer layout, pass wiring and the tick order.
+//!
+//! Every pass is a separate compute module with its own bind group, so the
+//! evolutionary mechanics can be swapped without touching physics, inference or
+//! rendering. Tick order matters and is documented in [`Sim::tick`].
+
+pub mod spawn;
+pub mod wgsl;
+
+use crate::config::{SimConfig, SimParams, GENOME_STRIDE};
+use crate::gpu::{Gpu, storage_entry, uniform_entry};
+use spawn::{Instance, Particle};
+use std::sync::mpsc;
+
+// --- GPU-side layout constants (mirrored into WGSL by `sim::wgsl`) ----------
+
+/// Bucket capacity of the spatial hash. Overflow is dropped, never resized.
+pub const CELL_CAP: u32 = 64;
+pub const FLAG_ALIVE: u32 = 1;
+pub const INVALID_SLOT: u32 = 0xFFFF_FFFF;
+
+pub const COUNTER_PFREE: u32 = 0;
+pub const COUNTER_GFREE: u32 = 1;
+pub const COUNTER_DRAW: u32 = 2;
+
+pub const STAT_BIRTHS: u32 = 0;
+pub const STAT_DEATHS: u32 = 1;
+pub const STAT_ENERGY: u32 = 2;
+pub const STAT_ALIVE: u32 = 3;
+pub const STAT_SPECIES: u32 = 4;
+pub const STATS_LEN: u32 = 8;
+
+const COMPUTE: wgpu::ShaderStages = wgpu::ShaderStages::COMPUTE;
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub alive: u32,
+    pub births: u32,
+    pub deaths: u32,
+    pub mean_energy: f32,
+    pub species: [u32; 4],
+}
+
+#[allow(dead_code)]
+pub struct Sim {
+    pub cfg: SimConfig,
+    pub params: SimParams,
+
+    // --- buffers ---------------------------------------------------------
+    // These are the canonical handles for every GPU resource. Bind groups hold
+    // their own references, so a few are only touched at construction time;
+    // they stay here so later passes and debug readbacks can reach them by name.
+    #[allow(dead_code)]
+    pub particles: wgpu::Buffer,
+    #[allow(dead_code)]
+    accel: wgpu::Buffer,
+    steer: wgpu::Buffer,
+    perception: wgpu::Buffer,
+    genomes: wgpu::Buffer,
+    genome_refs: wgpu::Buffer,
+    genome_free: wgpu::Buffer,
+    pfree: wgpu::Buffer,
+    counters: wgpu::Buffer,
+    stats: wgpu::Buffer,
+    stats_read: wgpu::Buffer,
+    cell_count: wgpu::Buffer,
+    cell_items: wgpu::Buffer,
+    instances: wgpu::Buffer,
+    indirect: wgpu::Buffer,
+    params_buf: wgpu::Buffer,
+
+    // --- passes ----------------------------------------------------------
+    p_hash: wgpu::ComputePipeline,
+    b_hash: wgpu::BindGroup,
+    p_interact: wgpu::ComputePipeline,
+    b_interact: wgpu::BindGroup,
+    p_brain: wgpu::ComputePipeline,
+    b_brain: wgpu::BindGroup,
+    p_integrate: wgpu::ComputePipeline,
+    b_integrate: wgpu::BindGroup,
+    p_life: wgpu::ComputePipeline,
+    b_life: wgpu::BindGroup,
+    p_repro: wgpu::ComputePipeline,
+    b_repro: wgpu::BindGroup,
+    p_gc: wgpu::ComputePipeline,
+    p_gc_scan: wgpu::ComputePipeline,
+    b_gc: wgpu::BindGroup,
+    p_prep: wgpu::ComputePipeline,
+    p_finalize: wgpu::ComputePipeline,
+    b_prep: wgpu::BindGroup,
+
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+fn shader_source(name: &str) -> String {
+    let body = match name {
+        "hash" => include_str!("../shaders/hash.wgsl"),
+        "interaction" => include_str!("../shaders/interaction.wgsl"),
+        "brain" => include_str!("../shaders/brain.wgsl"),
+        "integrate" => include_str!("../shaders/integrate.wgsl"),
+        "life" => include_str!("../shaders/life.wgsl"),
+        "reproduce" => include_str!("../shaders/reproduce.wgsl"),
+        "gc" => include_str!("../shaders/gc.wgsl"),
+        "prep" => include_str!("../shaders/prep.wgsl"),
+        other => unreachable!("unknown shader {other}"),
+    };
+    let mut s = wgsl::prelude();
+    s.push_str(body);
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_pass(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &str,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    bindings: &[wgpu::BindGroupEntry<'_>],
+    entry_point: &str,
+) -> (wgpu::ComputePipeline, wgpu::BindGroup) {
+    let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(&format!("{label}-bgl")),
+        entries,
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(&format!("{label}-layout")),
+        bind_group_layouts: &[Some(&bgl)],
+        immediate_size: 0,
+    });
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(&format!("{label}-shader")),
+        source: wgpu::ShaderSource::Wgsl(shader.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(&format!("{label}-pipeline")),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some(entry_point),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some(&format!("{label}-bind")),
+        layout: &bgl,
+        entries: bindings,
+    });
+    (pipeline, bind_group)
+}
+
+fn buf_entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+    wgpu::BindGroupEntry {
+        binding,
+        resource: buf.as_entire_binding(),
+    }
+}
+
+impl Sim {
+    pub fn new(gpu: &Gpu, cfg: SimConfig) -> Self {
+        let device = &gpu.device;
+        let queue = gpu.queue.clone();
+        let params = SimParams::new(&cfg);
+
+        let max = cfg.max_particles as u64;
+        let cap = cfg.genome_capacity as u64;
+        let grid = cfg.grid_dim() as u64;
+        let n_cells = grid * grid;
+
+        let init = spawn::build(&cfg);
+
+        // Small storage buffer reused for anything with a handful of entries.
+        let params_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("params"),
+            size: std::mem::size_of::<SimParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let particles = crate::gpu::storage_init(
+            device,
+            &queue,
+            "particles",
+            bytemuck::cast_slice(&init.particles),
+            max * std::mem::size_of::<Particle>() as u64,
+        );
+        let genomes = crate::gpu::storage_init(
+            device,
+            &queue,
+            "genomes",
+            bytemuck::cast_slice(&init.genomes),
+            cap * GENOME_STRIDE as u64 * 4,
+        );
+        let genome_refs = crate::gpu::storage_init(
+            device,
+            &queue,
+            "genome_refs",
+            bytemuck::cast_slice(&init.genome_refs),
+            cap * 4,
+        );
+        let genome_free = crate::gpu::storage_init(
+            device,
+            &queue,
+            "genome_free",
+            bytemuck::cast_slice(&init.genome_free),
+            cap * 4,
+        );
+        let pfree = crate::gpu::storage_init(
+            device,
+            &queue,
+            "pfree",
+            bytemuck::cast_slice(&init.pfree),
+            max * 4,
+        );
+
+        let counters_init = [
+            init.pfree_count,
+            init.genome_free_count,
+            0u32,
+            0u32,
+        ];
+        let counters = crate::gpu::storage_init(
+            device,
+            &queue,
+            "counters",
+            bytemuck::cast_slice(&counters_init),
+            16,
+        );
+
+        let accel = crate::gpu::storage_init(
+            device,
+            &queue, "accel", &[], max * 8);
+        let steer = crate::gpu::storage_init(
+            device,
+            &queue, "steer", &[], max * 8);
+        let perception = crate::gpu::storage_init(
+            device,
+            &queue, "perception", &[], max * 32);
+        let stats = crate::gpu::storage_init(
+            device,
+            &queue, "stats", &[], STATS_LEN as u64 * 4);
+        let cell_count = crate::gpu::storage_init(
+            device,
+            &queue, "cell_count", &[], n_cells * 4);
+        let cell_items = crate::gpu::storage_init(
+            device,
+            &queue,
+            "cell_items",
+            &[],
+            n_cells * CELL_CAP as u64 * 4,
+        );
+
+        let instances = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instances"),
+            size: max * std::mem::size_of::<Instance>() as u64,
+            usage: wgpu::BufferUsages::VERTEX
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let indirect = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("indirect"),
+            size: 16,
+            usage: wgpu::BufferUsages::INDIRECT
+                | wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let stats_read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("stats_read"),
+            size: STATS_LEN as u64 * 4,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        // --- passes ---------------------------------------------------------
+        let u = |b: u32| uniform_entry(b, COMPUTE);
+        let r = |b: u32| storage_entry(b, true, COMPUTE);
+        let w = |b: u32| storage_entry(b, false, COMPUTE);
+
+        let (p_hash, b_hash) = make_pass(
+            device,
+            "hash",
+            &shader_source("hash"),
+            &[u(0), r(1), w(2), w(3)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &cell_count),
+                buf_entry(3, &cell_items),
+            ],
+            "build",
+        );
+
+        let (p_interact, b_interact) = make_pass(
+            device,
+            "interact",
+            &shader_source("interaction"),
+            &[u(0), r(1), r(2), r(3), w(4), w(5)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &cell_count),
+                buf_entry(3, &cell_items),
+                buf_entry(4, &accel),
+                buf_entry(5, &perception),
+            ],
+            "interact",
+        );
+
+        let (p_brain, b_brain) = make_pass(
+            device,
+            "brain",
+            &shader_source("brain"),
+            &[u(0), r(1), r(2), r(3), w(4)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &genomes),
+                buf_entry(3, &perception),
+                buf_entry(4, &steer),
+            ],
+            "think",
+        );
+
+        let (p_integrate, b_integrate) = make_pass(
+            device,
+            "integrate",
+            &shader_source("integrate"),
+            &[u(0), w(1), r(2), r(3)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &accel),
+                buf_entry(3, &steer),
+            ],
+            "integrate",
+        );
+
+        let (p_life, b_life) = make_pass(
+            device,
+            "life",
+            &shader_source("life"),
+            &[u(0), w(1), r(2), w(3), w(4), w(5), w(6)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &perception),
+                buf_entry(3, &counters),
+                buf_entry(4, &pfree),
+                buf_entry(5, &genome_refs),
+                buf_entry(6, &stats),
+            ],
+            "metabolise",
+        );
+
+        let (p_repro, b_repro) = make_pass(
+            device,
+            "reproduce",
+            &shader_source("reproduce"),
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &genomes),
+                buf_entry(3, &genome_refs),
+                buf_entry(4, &genome_free),
+                buf_entry(5, &pfree),
+                buf_entry(6, &counters),
+                buf_entry(7, &stats),
+                buf_entry(8, &steer),
+            ],
+            "reproduce",
+        );
+
+        let (p_gc, b_gc) = make_pass(
+            device,
+            "gc",
+            &shader_source("gc"),
+            &[u(0), w(1), w(2), w(3)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &genome_refs),
+                buf_entry(2, &genome_free),
+                buf_entry(3, &counters),
+            ],
+            "reset",
+        );
+        let (p_gc_scan, _) = make_pass(
+            device,
+            "gc_scan",
+            &shader_source("gc"),
+            &[u(0), w(1), w(2), w(3)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &genome_refs),
+                buf_entry(2, &genome_free),
+                buf_entry(3, &counters),
+            ],
+            "scan",
+        );
+
+        let (p_prep, b_prep) = make_pass(
+            device,
+            "prep",
+            &shader_source("prep"),
+            &[u(0), r(1), w(2), w(3), w(4)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &instances),
+                buf_entry(3, &counters),
+                buf_entry(4, &indirect),
+            ],
+            "prepare",
+        );
+        let (p_finalize, _) = make_pass(
+            device,
+            "finalize",
+            &shader_source("prep"),
+            &[u(0), r(1), w(2), w(3), w(4)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &instances),
+                buf_entry(3, &counters),
+                buf_entry(4, &indirect),
+            ],
+            "finalize",
+        );
+
+        let sim = Self {
+            cfg,
+            params,
+            particles,
+            accel,
+            steer,
+            perception,
+            genomes,
+            genome_refs,
+            genome_free,
+            pfree,
+            counters,
+            stats,
+            stats_read,
+            cell_count,
+            cell_items,
+            instances,
+            indirect,
+            params_buf,
+            p_hash,
+            b_hash,
+            p_interact,
+            b_interact,
+            p_brain,
+            b_brain,
+            p_integrate,
+            b_integrate,
+            p_life,
+            b_life,
+            p_repro,
+            b_repro,
+            p_gc,
+            p_gc_scan,
+            b_gc,
+            p_prep,
+            p_finalize,
+            b_prep,
+            device: device.clone(),
+            queue,
+        };
+        sim.upload_params();
+        sim
+    }
+
+    fn upload_params(&self) {
+        self.queue
+            .write_buffer(&self.params_buf, 0, bytemuck::bytes_of(&self.params));
+    }
+
+    /// Advance one simulation tick.
+    ///
+    /// Order is load-bearing:
+    ///   1. hash      — bucket live particles
+    ///   2. interact  — pairwise forces + perception
+    ///   3. think     — per-individual MLP adds steering
+    ///   4. integrate — velocity/position
+    ///   5. metabolise— energy in/out, deaths release slots
+    ///   6. reproduce — births consume the slots freed in step 5
+    ///   7. gc        — rebuild the genome free list (periodic)
+    ///   8. prep      — compact render instances + indirect args
+    pub fn tick(&mut self) {
+        self.params.tick = self.params.tick.wrapping_add(1);
+        self.params.time += self.params.dt;
+        self.upload_params();
+
+        let wg = 128u32;
+        let groups = self.cfg.max_particles.div_ceil(wg);
+        let brain_groups = self.cfg.max_particles.div_ceil(64);
+        let repro_groups = self.cfg.max_particles.div_ceil(64);
+
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("tick"),
+            });
+
+        enc.clear_buffer(&self.stats, 0, None);
+        enc.clear_buffer(&self.counters, COUNTER_DRAW as u64 * 4, Some(4));
+        enc.clear_buffer(&self.cell_count, 0, None);
+
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hash"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_hash);
+            pass.set_bind_group(0, &self.b_hash, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("interact"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_interact);
+            pass.set_bind_group(0, &self.b_interact, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        if self.params.tick % self.params.brain_interval == 0 {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("think"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_brain);
+            pass.set_bind_group(0, &self.b_brain, &[]);
+            pass.dispatch_workgroups(brain_groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("integrate"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_integrate);
+            pass.set_bind_group(0, &self.b_integrate, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("metabolise"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_life);
+            pass.set_bind_group(0, &self.b_life, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reproduce"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_repro);
+            pass.set_bind_group(0, &self.b_repro, &[]);
+            pass.dispatch_workgroups(repro_groups, 1, 1);
+        }
+        if self.params.tick % self.params.gc_interval == 0 {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("gc"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_gc);
+            pass.set_bind_group(0, &self.b_gc, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+
+            pass.set_pipeline(&self.p_gc_scan);
+            pass.set_bind_group(0, &self.b_gc, &[]);
+            pass.dispatch_workgroups(self.cfg.genome_capacity.div_ceil(128), 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("prep"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_prep);
+            pass.set_bind_group(0, &self.b_prep, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+
+            pass.set_pipeline(&self.p_finalize);
+            pass.set_bind_group(0, &self.b_prep, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+
+        self.queue.submit([enc.finish()]);
+    }
+
+    pub fn instances(&self) -> &wgpu::Buffer {
+        &self.instances
+    }
+
+    pub fn indirect(&self) -> &wgpu::Buffer {
+        &self.indirect
+    }
+
+    /// Blocking readback of the per-tick statistics. Call every N frames, not
+    /// every frame: it stalls until the GPU drains.
+    pub fn read_stats(&mut self) -> Option<Stats> {
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("stats"),
+            });
+        enc.copy_buffer_to_buffer(&self.stats, 0, &self.stats_read, 0, STATS_LEN as u64 * 4);
+        self.queue.submit([enc.finish()]);
+
+        let slice = self.stats_read.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        if self
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .is_err()
+        {
+            return None;
+        }
+        rx.recv().ok()?.ok()?;
+
+        let data = slice.get_mapped_range().ok()?;
+        let words: &[u32] = bytemuck::cast_slice(&data);
+        let alive = words[STAT_ALIVE as usize];
+        let stats = Stats {
+            alive,
+            births: words[STAT_BIRTHS as usize],
+            deaths: words[STAT_DEATHS as usize],
+            mean_energy: if alive > 0 {
+                words[STAT_ENERGY as usize] as f32 / 1000.0 / alive as f32
+            } else {
+                0.0
+            },
+            species: [
+                words[STAT_SPECIES as usize],
+                words[STAT_SPECIES as usize + 1],
+                words[STAT_SPECIES as usize + 2],
+                words[STAT_SPECIES as usize + 3],
+            ],
+        };
+        drop(data);
+        self.stats_read.unmap();
+        Some(stats)
+    }
+
+    /// Read back the whole particle array (debugging / headless metrics).
+    pub fn read_particles(&mut self) -> Vec<Particle> {
+        let size = self.particles.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particles_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("particles_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.particles, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return Vec::new();
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(d) => d,
+            Err(_) => return Vec::new(),
+        };
+        let out: Vec<Particle> = bytemuck::cast_slice(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        out
+    }
+}
+
+
+
+
+

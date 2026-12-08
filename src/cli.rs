@@ -1,0 +1,144 @@
+//! Minimal argument parsing (no clap: one binary, a dozen flags).
+
+use anyhow::{Result, bail};
+use crate::config::SimConfig;
+
+pub const HELP: &str = "\
+alife — GPU artificial life with neural controllers
+
+USAGE:
+  alife [OPTIONS]
+
+OPTIONS:
+  --particles N        Slot capacity (default 1000000)
+  --genomes N          Genome pool size (default 8192)
+  --substeps N         Sim ticks per displayed frame (default 1)
+  --seed N             RNG seed (u32)
+  --backend NAME       auto | vulkan | dx12   (default auto = vulkan)
+  --headless           Run without a window
+  --hidden             Windowed run with an invisible window (self-test)
+  --frames N           Headless: ticks to run / windowed: frames then exit
+  --stats-every N      Headless: print stats every N ticks (default 60)
+  --mutation-rate F    Per-gene mutation probability (default 0.02)
+  --brain-scale F      Weight of the neural steering force (default 0.35)
+  --force-scale F      Weight of the particle-life pairwise force (default 0.6)
+  --brain-interval N   Physics ticks per brain evaluation (default 4)
+  --neighbours F       Expected neighbours per creature (default 22)
+  --radius F           Interaction radius (default 0.012)
+  --damping F          Velocity drag per second (default 3)
+  --max-speed F        Velocity clamp (default 0.08)
+  --render-out FILE    After the run, render one frame to a PNG (headless)
+  --render-size WxH    PNG size (default 1600x900)
+  -h, --help           Show this message
+";
+
+#[derive(Default, Debug)]
+pub struct Args {
+    pub particles: Option<u32>,
+    pub genomes: Option<u32>,
+    pub substeps: Option<u32>,
+    pub seed: Option<u32>,
+    pub backend: Option<String>,
+    pub headless: bool,
+    pub frames: Option<u64>,
+    pub stats_every: Option<u64>,
+    pub mutation_rate: Option<f32>,
+    pub brain_scale: Option<f32>,
+    pub force_scale: Option<f32>,
+    pub brain_interval: Option<u32>,
+    pub radius: Option<f32>,
+    pub neighbours: Option<f32>,
+    pub damping: Option<f32>,
+    pub max_speed: Option<f32>,
+    pub render_out: Option<String>,
+    pub render_size: Option<(u32, u32)>,
+    pub hidden: bool,
+    pub help: bool,
+}
+
+impl Args {
+    pub fn parse<I: Iterator<Item = String>>(mut it: I) -> Result<Self> {
+        let mut a = Args::default();
+        while let Some(arg) = it.next() {
+            let mut need = |name: &str| -> Result<String> {
+                it.next()
+                    .ok_or_else(|| anyhow::anyhow!("{name} expects a value"))
+            };
+            match arg.as_str() {
+                "-h" | "--help" => a.help = true,
+                "--headless" => a.headless = true,
+                "--hidden" => a.hidden = true,
+                "--particles" => a.particles = Some(need("--particles")?.parse()?),
+                "--genomes" => a.genomes = Some(need("--genomes")?.parse()?),
+                "--substeps" => a.substeps = Some(need("--substeps")?.parse()?),
+                "--seed" => a.seed = Some(need("--seed")?.parse()?),
+                "--backend" => a.backend = Some(need("--backend")?),
+                "--frames" => a.frames = Some(need("--frames")?.parse()?),
+                "--stats-every" => a.stats_every = Some(need("--stats-every")?.parse()?),
+                "--mutation-rate" => a.mutation_rate = Some(need("--mutation-rate")?.parse()?),
+                "--brain-scale" => a.brain_scale = Some(need("--brain-scale")?.parse()?),
+                "--force-scale" => a.force_scale = Some(need("--force-scale")?.parse()?),
+                "--brain-interval" => a.brain_interval = Some(need("--brain-interval")?.parse()?),
+                "--radius" => a.radius = Some(need("--radius")?.parse()?),
+                "--neighbours" => a.neighbours = Some(need("--neighbours")?.parse()?),
+                "--damping" => a.damping = Some(need("--damping")?.parse()?),
+                "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
+                "--render-out" => a.render_out = Some(need("--render-out")?),
+                "--render-size" => {
+                    let v = need("--render-size")?;
+                    let (w, h) = v
+                        .split_once('x')
+                        .ok_or_else(|| anyhow::anyhow!("--render-size expects e.g. 1280x720"))?;
+                    a.render_size = Some((w.parse()?, h.parse()?));
+                }
+                other => bail!("unknown argument `{other}` (try --help)"),
+            }
+        }
+        Ok(a)
+    }
+
+    pub fn config(&self) -> SimConfig {
+        let mut cfg = SimConfig::default();
+        if let Some(n) = self.particles {
+            cfg.max_particles = n.max(1);
+            // Start well below capacity so there is room to grow.
+            cfg.initial_population = (cfg.max_particles * 3 / 10).max(1);
+            cfg.genome_capacity = 0; // re-derive for the new capacity
+        }
+        if let Some(g) = self.genomes {
+            cfg.genome_capacity = g.max(8);
+        }
+        if let Some(s) = self.seed {
+            cfg.seed = s;
+        }
+        if let Some(s) = self.substeps {
+            cfg.substeps = s.max(1);
+        }
+        if let Some(m) = self.mutation_rate {
+            cfg.mutation_rate = m;
+        }
+        if let Some(b) = self.brain_scale {
+            cfg.brain_scale = b;
+        }
+        if let Some(f) = self.force_scale {
+            cfg.force_scale = f;
+        }
+        if let Some(b) = self.brain_interval {
+            cfg.brain_interval = b.max(1);
+        }
+        if let Some(r) = self.radius {
+            cfg.radius = r;
+        }
+        if let Some(n) = self.neighbours {
+            cfg.target_neighbours = n;
+        }
+        if let Some(d) = self.damping {
+            cfg.damping = d;
+        }
+        if let Some(m) = self.max_speed {
+            cfg.max_speed = m;
+        }
+        cfg.auto_size();
+        cfg
+    }
+}
