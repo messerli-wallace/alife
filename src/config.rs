@@ -246,7 +246,7 @@ impl Default for SimConfig {
             radius: 0.012,
             beta: 0.3,
 
-            force_scale: 0.4,
+            force_scale: 0.0,
             brain_scale: 0.25,
             max_speed: 0.08,
             damping: 3.0,
@@ -266,25 +266,25 @@ impl Default for SimConfig {
             mutation_scale: 0.15,
 
             field_cell_scale: 1.0,
-            diffusion: [0.20, 1.20, 0.15],
-            decay: [0.02, 1.80, 0.50],
+            diffusion: [0.20, 0.10, 2.0],
+            decay: [0.02, 0.5, 0.15],
             food_max: 4.0,
             graze_rate: 0.5,
             half_sat: 0.5,
             food_energy: 1.0,
-            signal_rate: 0.5,
+            signal_rate: 1.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
             attack_cost: 0.10,
             lifespan: 900,
             fertility_contrast: 0.9,
-            toxin_rate: 0.02,
+            toxin_rate: 0.25,
             toxin_damage: 0.5,
             toxin_threshold: 0.18,
             signal_attract: 2.0,
-            signal_saturation: 2.0,
-            toxin_repel: 0.8,
+            signal_saturation: 0.5,
+            toxin_repel: 3.0,
             signal_basal: 1.0,
             signal_fed: 0.6,
             sprite_scale: 1.0,
@@ -296,8 +296,8 @@ impl Default for SimConfig {
             biomass: 0.0,
             bud_density: 0.0,
             bud_energy: 0.25,
-            kin_attract: 3.0,
-            kin_repel: 1.5,
+            kin_attract: 0.0,
+            kin_repel: 0.0,
             crawl_ramp: 80.0,
 
             gc_interval: 10,
@@ -692,6 +692,9 @@ impl SimParams {
         }
     }
 }
+
+
+
 
 
 
