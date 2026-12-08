@@ -35,7 +35,7 @@ fn prepare(@builtin(global_invocation_id) gid: vec3u) {
   // Brighter and slightly larger when well fed: energy reads at a glance.
   let e = clamp(pt.energy, 0.0, 1.5);
   let brightness = 0.35 + 0.65 * min(e, 1.0);
-  let size = 0.0045 + 0.0045 * min(e, 1.0);
+  let size = (0.0045 + 0.0045 * min(e, 1.0)) * p.sprite_scale;
 
   instances[idx] = Instance(pt.pos, size, pack(species_color(pt.species) * brightness));
 }
@@ -48,5 +48,6 @@ fn finalize() {
   indirect[2] = 0u;                        // first vertex
   indirect[3] = 0u;                        // first instance
 }
+
 
 

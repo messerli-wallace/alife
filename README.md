@@ -431,6 +431,49 @@ particles. And the regime is sensitive: when I changed both of those *as default
 and re-ran, the different seeding produced a completely different trajectory and a
 dense mush — same flags, different starting population, different world.
 
+## Matching the look of Fraser's run
+
+Its overlay reads **`pop=3,000,033 · 63.8/64 steps/s · 1748px · zoom 3.8x`**. Three
+million particles, sixty-four steps a second, and a population pinned at *exactly*
+capacity every frame.
+
+What it looks like, frame by frame:
+
+* **Hollow annuli.** Bodies are rings — a coloured shell around an empty centre.
+  At one zoom the arena is a packed mosaic of them.
+* **Species-stratified shells** — a magenta core inside a green rim. That shell is
+  what makes them read as cells rather than blobs.
+* **Two-phase coexistence** — condensed bodies plus a dilute gas filling the gaps.
+* **Presentation:** pale paper background, small hard saturated specks, no glow.
+  Not a nebula.
+
+What closes the gap here:
+
+| change | effect |
+| --- | --- |
+| `--theme light` | cream paper, small alpha-blended specks, no field wash — the single biggest visual difference |
+| `--pop-fill 1.0` | seed at capacity so every birth needs a death |
+| `--beta 0.7` | hard core at 70 % of the interaction radius → particles shell at a preferred radius → **rings** |
+| `--sun-rate 5` | raises carrying capacity so the arena actually fills |
+
+Rings need `--beta 0.7` **and** a pinned population; neither alone works.
+
+### The remaining gap, and why
+
+At his density ours turns into space-filling **sheets** and one lineage wins,
+where his stay as separate **rings** with several colours coexisting. The reason
+is structural, not cosmetic:
+
+* **His run has no food economy.** Nothing starves, so 3M particles sit at full
+  capacity indefinitely. Ours is carrying-capacity limited: a dense body eats its
+  patch, and bodies stop growing before a ring can close.
+* **Ours has one shared resource.** Gause's law then applies — the best competitor
+  takes the arena. His colours coexist because they are not competing for anything.
+
+To get his morphology at his density we would have to either relax starvation
+(supply food proportional to live population) or give each lineage a distinct
+resource. Both are real design changes, not tuning.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

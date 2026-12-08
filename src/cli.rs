@@ -70,6 +70,7 @@ pub struct Args {
     pub signal_fed: Option<f32>,
     pub chemotaxis: Option<f32>,
     pub pop_fill: Option<f32>,
+    pub theme: Option<String>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -121,6 +122,7 @@ impl Args {
                 "--signal-fed" => a.signal_fed = Some(need("--signal-fed")?.parse()?),
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
                 "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
+                "--theme" => a.theme = Some(need("--theme")?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -202,6 +204,12 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(t) = &self.theme {
+            if t == "light" {
+                cfg.light = true;
+                cfg.sprite_scale = 0.38;
+            }
+        }
         if let Some(v) = self.pop_fill {
             // Seed the arena at this fraction of capacity. 1.0 pins the
             // population: every birth then needs a death, which is a much
@@ -236,6 +244,7 @@ impl Args {
         cfg
     }
 }
+
 
 
 

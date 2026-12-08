@@ -63,10 +63,12 @@ pub struct Camera {
     field_res: f32,
     food_max: f32,
     gain: f32,
-    _pad: f32,
+    /// 0 = additive glow on black, 1 = ink on paper.
+    theme: f32,
 }
 
 pub struct Raster {
+    light: bool,
     pipeline: wgpu::RenderPipeline,
     field_pipeline: wgpu::RenderPipeline,
     camera: wgpu::Buffer,
@@ -80,6 +82,7 @@ impl Raster {
         format: wgpu::TextureFormat,
         camera: wgpu::Buffer,
         field: &wgpu::Buffer,
+        light: bool,
     ) -> Self {
         let src = include_str!("shaders/sprite.wgsl");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -132,17 +135,22 @@ impl Raster {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState {
-                        color: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
-                        alpha: wgpu::BlendComponent {
-                            src_factor: wgpu::BlendFactor::One,
-                            dst_factor: wgpu::BlendFactor::One,
-                            operation: wgpu::BlendOperation::Add,
-                        },
+                    blend: Some(if light {
+                        // Ink on paper: alpha blend so specks occlude each other.
+                        wgpu::BlendState::ALPHA_BLENDING
+                    } else {
+                        wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }
                     }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -234,6 +242,7 @@ impl Raster {
         });
 
         Self {
+            light,
             pipeline,
             field_pipeline,
             camera,
@@ -258,17 +267,39 @@ impl Raster {
             field_res: cfg.field_grid().0 as f32,
             food_max: cfg.food_max.max(1e-6),
             gain: 1.0,
-            _pad: 0.0,
+            theme: if self.light { 1.0 } else { 0.0 },
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&cam));
+    }
+
+    /// Background colour for this theme.
+    pub fn clear(&self) -> wgpu::Color {
+        if self.light {
+            wgpu::Color {
+                r: 0.94,
+                g: 0.93,
+                b: 0.90,
+                a: 1.0,
+            }
+        } else {
+            wgpu::Color {
+                r: 0.008,
+                g: 0.010,
+                b: 0.020,
+                a: 1.0,
+            }
+        }
     }
 
     /// Record the field background and the particle draw into an already-open
     /// render pass. Shared by the window surface and the offscreen capture path.
     pub fn record(&self, pass: &mut wgpu::RenderPass<'_>, sim: &Sim) {
-        pass.set_pipeline(&self.field_pipeline);
-        pass.set_bind_group(0, &self.field_bind, &[]);
-        pass.draw(0..6, 0..1);
+        // The chemistry wash only makes sense on a dark canvas.
+        if !self.light {
+            pass.set_pipeline(&self.field_pipeline);
+            pass.set_bind_group(0, &self.field_bind, &[]);
+            pass.draw(0..6, 0..1);
+        }
 
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
@@ -396,12 +427,7 @@ impl App {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.008,
-                            g: 0.010,
-                            b: 0.020,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(raster.clear()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -503,7 +529,7 @@ impl ApplicationHandler for App {
         log::info!("sim: {} slots", self.cfg.max_particles);
         // The sim owns the field buffer the background renderer samples.
         let sim = Sim::new(gpu, self.cfg.clone());
-        let raster = Raster::new(&gpu.device, scfg.format, camera, sim.field_buffer());
+        let raster = Raster::new(&gpu.device, scfg.format, camera, sim.field_buffer(), self.cfg.light);
         raster.update(&gpu.queue, scfg.width, scfg.height, &self.cfg);
         self.raster = Some(raster);
         self.sim = Some(sim);
@@ -561,3 +587,7 @@ impl ApplicationHandler for App {
         }
     }
 }
+
+
+
+

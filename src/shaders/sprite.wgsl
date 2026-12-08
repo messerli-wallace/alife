@@ -8,7 +8,7 @@ struct Camera {
   field_res: f32,
   food_max: f32,
   gain: f32,
-  _pad: f32,
+  theme: f32,   // 0 = additive glow on black, 1 = ink on paper
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;
@@ -45,7 +45,17 @@ fn vs(@builtin(vertex_index) vi: u32, inst: VIn) -> VOut {
 fn fs(in: VOut) -> @location(0) vec4f {
   let d = length(in.uv);
   if (d > 1.0) { discard; }
+
+  if (cam.theme > 0.5) {
+    // Ink on paper: a small, hard-edged, saturated dot. No glow falloff — the
+    // microscope look, where a particle is a speck rather than a light source.
+    let edge = smoothstep(1.0, 0.72, d);
+    return vec4f(in.color.rgb * 0.62, edge);
+  }
+
   // Squared falloff reads as a soft point light.
   let a = (1.0 - d * d) * (1.0 - d * d);
   return vec4f(in.color.rgb * a * cam.exposure, 1.0);
 }
+
+

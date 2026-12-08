@@ -182,6 +182,11 @@ pub struct SimConfig {
     /// How strongly emission tracks local food: the fed edge of a body then
     /// out-signals its depleted edge, dragging the mass toward fresh ground.
     pub signal_fed: f32,
+    /// Sprite size multiplier (render only): the ink-on-paper theme draws
+    /// small specks, the glow theme draws soft blobs.
+    pub sprite_scale: f32,
+    /// Ink-on-paper rendering: pale background, small hard specks, alpha blend.
+    pub light: bool,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -258,6 +263,8 @@ impl Default for SimConfig {
             toxin_repel: 0.8,
             signal_basal: 1.0,
             signal_fed: 0.6,
+            sprite_scale: 1.0,
+            light: false,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -444,7 +451,8 @@ pub struct SimParams {
     /// than just cohesion. Kept below 1 so a starving clump cannot silence
     /// itself apart.
     pub signal_fed: f32,
-    pub _pad8: f32,
+    /// Sprite size multiplier; the ink-on-paper theme uses small specks.
+    pub sprite_scale: f32,
     pub _pad9: f32,
     pub _pad10: f32,
 
@@ -513,7 +521,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("toxin_repel", "f32"),
     ("signal_basal", "f32"),
     ("signal_fed", "f32"),
-    ("_pad8", "f32"),
+    ("sprite_scale", "f32"),
     ("_pad9", "f32"),
     ("_pad10", "f32"),
 ];
@@ -596,7 +604,7 @@ impl SimParams {
             toxin_repel: cfg.toxin_repel,
             signal_basal: cfg.signal_basal,
             signal_fed: cfg.signal_fed,
-            _pad8: 0.0,
+            sprite_scale: cfg.sprite_scale,
             _pad9: 0.0,
             _pad10: 0.0,
 
@@ -604,6 +612,9 @@ impl SimParams {
         }
     }
 }
+
+
+
 
 
 

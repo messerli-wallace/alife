@@ -37,7 +37,7 @@ pub fn save_png(gpu: &crate::gpu::Gpu, sim: &Sim, width: u32, height: u32, path:
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let raster = Raster::new(device, FORMAT, camera, sim.field_buffer());
+    let raster = Raster::new(device, FORMAT, camera, sim.field_buffer(), sim.cfg.light);
     raster.update(&gpu.queue, width, height, &sim.cfg);
 
     // wgpu requires 256-byte aligned rows for texture -> buffer copies.
@@ -61,12 +61,7 @@ pub fn save_png(gpu: &crate::gpu::Gpu, sim: &Sim, width: u32, height: u32, path:
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.008,
-                        g: 0.010,
-                        b: 0.020,
-                        a: 1.0,
-                    }),
+                    load: wgpu::LoadOp::Clear(raster.clear()),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -136,3 +131,4 @@ pub fn save_png(gpu: &crate::gpu::Gpu, sim: &Sim, width: u32, height: u32, path:
     encoder.write_header()?.write_image_data(&rgba)?;
     Ok(())
 }
+

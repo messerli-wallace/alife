@@ -219,7 +219,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let raster = Raster::new(&gpu.device, crate::capture::FORMAT, camera, sim.field_buffer());
+    let raster = Raster::new(&gpu.device, crate::capture::FORMAT, camera, sim.field_buffer(), cfg.light);
     raster.update(&gpu.queue, width, height, &cfg);
 
     let unpadded = width as usize * 4;
@@ -302,12 +302,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.008,
-                            g: 0.010,
-                            b: 0.020,
-                            a: 1.0,
-                        }),
+                        load: wgpu::LoadOp::Clear(raster.clear()),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -456,4 +451,6 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     println!("wrote {}", Path::new(&out).display());
     Ok(())
 }
+
+
 
