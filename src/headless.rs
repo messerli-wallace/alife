@@ -7,9 +7,154 @@
 use crate::cli::Args;
 use crate::config::SimConfig;
 use crate::gpu::{Backend, Gpu};
-use crate::sim::Sim;
+use crate::sim::spawn::Particle;
+use crate::sim::{FLAG_ALIVE, Sim};
 use anyhow::Result;
+use std::collections::HashMap;
 use std::time::Instant;
+
+/// Per-body statistics from a snapshot.
+///
+/// Bodies are connected components of the interaction graph (union-find over
+/// neighbours within `radius`). F_ST is the share of trait variance that sits
+/// *between* bodies rather than within them: high F_ST means bodies are coherent
+/// units with distinct ways of life, which is what "colony became an organism"
+/// would look like numerically.
+struct BodyStats {
+    bodies: usize,
+    mean_size: f32,
+    max_size: usize,
+    mean_gyration: f32,
+    fst_crawl: f32,
+    fst_diet: f32,
+}
+
+fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
+    let alive: Vec<&Particle> = ps
+        .iter()
+        .filter(|p| p.flags & FLAG_ALIVE != 0)
+        .collect();
+    let n = alive.len();
+    if n < 2 {
+        return None;
+    }
+
+    let cell = cfg.radius.max(1e-6);
+    let key = |p: &Particle| -> (i32, i32) {
+        (
+            ((p.pos[0] + cfg.world_half) / cell).floor() as i32,
+            ((p.pos[1] + cfg.world_half) / cell).floor() as i32,
+        )
+    };
+    let mut buckets: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (i, p) in alive.iter().enumerate() {
+        buckets.entry(key(p)).or_default().push(i);
+    }
+
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(parent: &mut Vec<usize>, mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let r2 = cell * cell;
+    for i in 0..n {
+        let (cx, cy) = key(alive[i]);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(list) = buckets.get(&(cx + dx, cy + dy)) {
+                    for &j in list {
+                        if j <= i {
+                            continue;
+                        }
+                        let d = alive[j].pos[0] - alive[i].pos[0];
+                        let e = alive[j].pos[1] - alive[i].pos[1];
+                        if d * d + e * e < r2 {
+                            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+                            if a != b {
+                                parent[a] = b;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
+    for i in 0..n {
+        let root = find(&mut parent, i);
+        groups.entry(root).or_default().push(i);
+    }
+
+    // Global trait stats.
+    let mean = |f: fn(&Particle) -> f32| alive.iter().map(|p| f(p) as f64).sum::<f64>() / n as f64;
+    let mc = mean(|p| p.crawl);
+    let md = mean(|p| p.diet);
+    let vt = |f: fn(&Particle) -> f32, m: f64| {
+        alive
+            .iter()
+            .map(|p| {
+                let d = f(p) as f64 - m;
+                d * d
+            })
+            .sum::<f64>()
+            / n as f64
+    };
+    let vc_total = vt(|p| p.crawl, mc);
+    let vd_total = vt(|p| p.diet, md);
+
+    let mut within_c = 0.0f64;
+    let mut within_d = 0.0f64;
+    let mut sizes = Vec::with_capacity(groups.len());
+    let mut gyr = 0.0f64;
+    for members in groups.values() {
+        let k = members.len() as f64;
+        let (mut cx, mut cy, mut cc, mut cd) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for &i in members {
+            cx += alive[i].pos[0] as f64;
+            cy += alive[i].pos[1] as f64;
+            cc += alive[i].crawl as f64;
+            cd += alive[i].diet as f64;
+        }
+        cx /= k;
+        cy /= k;
+        let (bc, bd) = (cc / k, cd / k);
+        let mut r = 0.0f64;
+        for &i in members {
+            let dx = alive[i].pos[0] as f64 - cx;
+            let dy = alive[i].pos[1] as f64 - cy;
+            r += dx * dx + dy * dy;
+            let dc = alive[i].crawl as f64 - bc;
+            let dd = alive[i].diet as f64 - bd;
+            within_c += dc * dc;
+            within_d += dd * dd;
+        }
+        gyr += (r / k).sqrt() * k; // size-weighted
+        sizes.push(members.len());
+    }
+    within_c /= n as f64;
+    within_d /= n as f64;
+
+    let fst = |within: f64, total: f64| {
+        if total <= 1e-12 {
+            0.0
+        } else {
+            ((total - within) / total).clamp(0.0, 1.0) as f32
+        }
+    };
+
+    Some(BodyStats {
+        bodies: sizes.len(),
+        mean_size: n as f32 / sizes.len().max(1) as f32,
+        max_size: sizes.iter().copied().max().unwrap_or(0),
+        mean_gyration: (gyr / n as f64) as f32,
+        fst_crawl: fst(within_c, vc_total),
+        fst_diet: fst(within_d, vd_total),
+    })
+}
 
 pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     let backend = Backend::parse(args.backend.as_deref().unwrap_or("auto"))?;
@@ -36,6 +181,14 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if let Some(s) = sim.read_stats() {
                 let (food, signal, toxin) = sim.read_field_means();
                 let (_force, attack, emit, _diet, _crawl) = sim.read_intent_means();
+                // Body structure over time: does the colony cohere?
+                let snap = sim.read_particles();
+                if let Some(b) = analyse_bodies(&cfg, &snap) {
+                    println!(
+                        "  bodies {}  mean size {:.1}  largest {}  Fst(crawl) {:.2}  Fst(diet) {:.2}",
+                        b.bodies, b.mean_size, b.max_size, b.fst_crawl, b.fst_diet
+                    );
+                }
                 let elapsed = start.elapsed().as_secs_f64();
                 let tps = (i + 1) as f64 / elapsed;
                 println!(
@@ -60,6 +213,15 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     // Sanity report: are the particles actually moving?
     let parts = sim.read_particles();
+
+    if let Some(b) = analyse_bodies(&cfg, &parts) {
+        println!(
+            "bodies: {}  mean size {:.1}  largest {}  mean radius {:.4}  \
+             Fst(crawl) {:.2}  Fst(diet) {:.2}",
+            b.bodies, b.mean_size, b.max_size, b.mean_gyration, b.fst_crawl, b.fst_diet
+        );
+    }
+
     let alive: Vec<_> = parts
         .iter()
         .filter(|p| (p.flags & crate::sim::FLAG_ALIVE) != 0)
@@ -200,6 +362,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
 
 
 
