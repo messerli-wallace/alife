@@ -91,6 +91,7 @@ pub struct Sim {
     pfree: wgpu::Buffer,
     counters: wgpu::Buffer,
     stats: wgpu::Buffer,
+    population: wgpu::Buffer,
     stats_read: wgpu::Buffer,
     cell_count: wgpu::Buffer,
     cell_items: wgpu::Buffer,
@@ -313,6 +314,9 @@ impl Sim {
         let stats = crate::gpu::storage_init(
             device,
             &queue, "stats", &[], STATS_LEN as u64 * 4);
+        // Last tick's live count, kept outside the per-tick stats clear so the
+        // field step can scale food supply by how full the world is.
+        let population = crate::gpu::storage_init(device, &queue, "population", &[], 8);
         let cell_count = crate::gpu::storage_init(
             device,
             &queue, "cell_count", &[], n_cells * 4);
@@ -455,12 +459,13 @@ impl Sim {
             device,
             "field_step",
             &shader_source("field_step", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), w(2), r(3)],
+            &[u(0), r(1), w(2), r(3), r(4)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &field),
                 buf_entry(2, &field_next),
                 buf_entry(3, &delta),
+                buf_entry(4, &population),
             ],
             "step",
         );
@@ -574,6 +579,7 @@ impl Sim {
             pfree,
             counters,
             stats,
+            population,
             stats_read,
             cell_count,
             cell_items,
@@ -750,6 +756,9 @@ impl Sim {
             pass.set_bind_group(0, &self.b_prep, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
+
+        // Publish this tick's live count for next tick's biomass feedback.
+        enc.copy_buffer_to_buffer(&self.stats, STAT_ALIVE as u64 * 4, &self.population, 0, 4);
 
         self.queue.submit([enc.finish()]);
     }
@@ -1022,6 +1031,8 @@ impl Sim {
         out
     }
 }
+
+
 
 
 

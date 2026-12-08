@@ -16,6 +16,7 @@
 @group(0) @binding(1) var<storage, read> field_in: array<vec4f>;
 @group(0) @binding(2) var<storage, read_write> field_out: array<vec4f>;
 @group(0) @binding(3) var<storage, read> delta: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> population: array<atomic<u32>>;
 
 fn fixed(u: u32) -> f32 {
   return f32(bitcast<i32>(u)) * FIX_INV;
@@ -58,7 +59,12 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
 
   // Sunlight: food regrows everywhere, at a rate set by the cell's fertility
   // (the 4th channel — habitat quality, never modified by chemistry).
-  out.x = min(out.x + p.sun_rate * c.w * p.dt, p.food_max);
+  // Biomass feedback: supply scales with how full the world is. Without it a
+  // dense body eats its patch and stops growing before it can close into a
+  // shell; with it, density can hold at capacity without anyone starving.
+  let fill = f32(atomicLoad(&population[0])) / max(f32(p.max_slots), 1.0);
+  let supply = p.sun_rate * c.w * (1.0 + p.biomass * fill);
+  out.x = min(out.x + supply * p.dt, p.food_max);
   out.w = c.w;
 
   // Deposits and grazing from the previous tick.
@@ -69,3 +75,4 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
 
   field_out[idx] = max(out, vec4f(0.0));
 }
+

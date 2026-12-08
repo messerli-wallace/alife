@@ -196,6 +196,10 @@ pub struct SimConfig {
     pub shell_repel: f32,
     /// Where attraction flips to repulsion, as a fraction of the radius.
     pub shell_mid: f32,
+    /// Food-supply gain proportional to how full the world is. 0 = off; a few
+    /// units lets density hold at capacity without anyone starving, which is what
+    /// lets bodies grow large enough to close into shells.
+    pub biomass: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -278,6 +282,7 @@ impl Default for SimConfig {
             zoom: 1.0,
             shell_repel: 0.0,
             shell_mid: 0.7,
+            biomass: 0.0,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -486,6 +491,10 @@ pub struct SimParams {
     pub shell_repel: f32,
     /// Fraction of the radius where attraction flips to repulsion.
     pub shell_mid: f32,
+    pub biomass: f32,
+    pub _pad11: f32,
+    pub _pad12: f32,
+    pub _pad13: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -555,6 +564,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("sprite_scale", "f32"),
     ("shell_repel", "f32"),
     ("shell_mid", "f32"),
+    ("biomass", "f32"),
+    ("_pad11", "f32"),
+    ("_pad12", "f32"),
+    ("_pad13", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -638,11 +651,17 @@ impl SimParams {
             sprite_scale: cfg.sprite_scale,
             shell_repel: cfg.shell_repel,
             shell_mid: cfg.shell_mid.clamp(0.05, 0.99),
+            biomass: cfg.biomass,
+            _pad11: 0.0,
+            _pad12: 0.0,
+            _pad13: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
 
 
 
