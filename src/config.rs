@@ -70,7 +70,22 @@ pub const OFF_SENSE: usize = 7;
 pub const OFF_WIDTH: usize = 8;
 /// Second hidden layer on (0.5 or above) or off.
 pub const OFF_LAYERS: usize = 9;
-pub const OFF_W1: usize = 12;
+// --- chemistry genes -------------------------------------------------------
+// What the field does to *this* particle, rather than what the field is. The
+// same concentration can feed one lineage and poison another, which is the
+// tradeoff that makes "colour = behaviour".
+/// Which colour channel this lineage writes to and reads. Evolvable, so colour
+/// is decoupled from kinship: lineages can feed each other (symbiogenesis).
+pub const OFF_AIM: usize = 10;
+/// Energy gained per unit absorbed from the aim channel. Negative = the cell is
+/// harmed by its own field, which is how "heat" emerges rather than being coded.
+pub const OFF_CHEM_E: usize = 11;
+/// Velocity response per unit gradient of the aim channel. Negative = repelled
+/// by its own field, which can hold a shell open instead of collapsing.
+pub const OFF_CHEM_V: usize = 12;
+/// Fraction of division energy the child gets (vs the parent).
+pub const OFF_SPLIT: usize = 13;
+pub const OFF_W1: usize = 16;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
 pub const OFF_B2: usize = OFF_W2 + BRAIN_HIDDEN * BRAIN_OUT;

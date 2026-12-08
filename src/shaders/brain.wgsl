@@ -27,6 +27,8 @@
 @group(0) @binding(5) var<storage, read_write> hidden: array<vec4f>;
 /// Division gate, read by the reproduction pass.
 @group(0) @binding(6) var<storage, read_write> gate: array<f32>;
+/// Cached chemistry, also written for newborns by the reproduction pass.
+@group(0) @binding(7) var<storage, read_write> chem: array<vec4f>;
 
 fn bit(mask: u32, i: u32) -> f32 {
   return f32((mask >> i) & 1u);
@@ -128,5 +130,11 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
 
   intent[i] = vec4f(force, attack, emit);
   gate[i] = (o[4] + 1.0) * 0.5;
+  chem[i] = vec4f(
+    G(base + OFF_AIM),
+    clamp(G(base + OFF_CHEM_E), -1.0, 1.0),
+    clamp(G(base + OFF_CHEM_V), -1.0, 1.0),
+    clamp(G(base + OFF_SPLIT), 0.05, 0.95),
+  );
   hidden[i] = vec4f(h[0], h[1], h[2], h[3]);
 }

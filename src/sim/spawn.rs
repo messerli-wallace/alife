@@ -141,6 +141,12 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     g[OFF_SENSE] = 1.0;
     g[OFF_WIDTH] = 1.0;
     g[OFF_LAYERS] = 0.0;
+    // Chemistry starts as the harmless default: aim at the lineage's own
+    // colour, absorb it as food, be attracted by it, split evenly.
+    g[OFF_AIM] = rng.range(0.0, 0.999);
+    g[OFF_CHEM_E] = 1.0;
+    g[OFF_CHEM_V] = 1.0;
+    g[OFF_SPLIT] = 0.5;
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.

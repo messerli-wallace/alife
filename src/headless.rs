@@ -371,6 +371,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         if !genomes.is_empty() && fn_ > 0.0 {
             let (mut rec, mut senses, mut widths, mut layered, mut m) =
                 (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            let (mut ce, mut cv, mut aims) = (0.0f64, 0.0f64, 0.0f64);
             for p in parts.iter().filter(|p| p.flags & crate::sim::FLAG_ALIVE != 0) {
                 let b = p.genome as usize * crate::config::GENOME_STRIDE;
                 let g = |off: usize| genomes.get(b + off).copied().unwrap_or(0.0);
@@ -384,6 +385,9 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 let wc = (g(crate::config::OFF_WIDTH).clamp(0.0, 1.0) * 4095.0) as u32;
                 senses += sc.count_ones() as f64;
                 widths += wc.count_ones() as f64;
+                ce += g(crate::config::OFF_CHEM_E) as f64;
+                cv += g(crate::config::OFF_CHEM_V) as f64;
+                aims += g(crate::config::OFF_AIM) as f64;
                 m += 1.0;
             }
             println!(
@@ -392,6 +396,12 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 senses / m,
                 widths / m,
                 100.0 * layered / m
+            );
+            println!(
+                "chem: energy {:+.2}  velocity {:+.2}  aim {:.2}",
+                ce / m,
+                cv / m,
+                aims / m
             );
         }
 

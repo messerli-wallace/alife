@@ -23,6 +23,8 @@
 @group(0) @binding(9) var<storage, read> gate: array<f32>;
 /// Recurrent state, cleared for the child so a newborn starts with no memory.
 @group(0) @binding(10) var<storage, read_write> hidden: array<vec4f>;
+/// Cached chemistry; the child gets its own immediately.
+@group(0) @binding(11) var<storage, read_write> chem: array<vec4f>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -95,7 +97,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     for (var g = 0u; g < GENOME_USED; g++) {
       var w = G(src + g);
       if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY
-          && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS) {
+          && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS
+          && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -149,6 +152,29 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       0.0,
       1.0,
     ));
+    // Chemistry: aim (which channel), energy response, velocity response, and
+    // how much of the estate the child gets. All signed where a sign means
+    // something (food vs heat, attraction vs repulsion).
+    setG(dst + OFF_AIM, clamp(
+      G(src + OFF_AIM) + (rand01(hash_u32(rng ^ 0x3A17u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      0.999,
+    ));
+    setG(dst + OFF_CHEM_E, clamp(
+      G(src + OFF_CHEM_E) + (rand01(hash_u32(rng ^ 0x0C4Du)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      -1.0,
+      1.0,
+    ));
+    setG(dst + OFF_CHEM_V, clamp(
+      G(src + OFF_CHEM_V) + (rand01(hash_u32(rng ^ 0x9F31u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      -1.0,
+      1.0,
+    ));
+    setG(dst + OFF_SPLIT, clamp(
+      G(src + OFF_SPLIT) + (rand01(hash_u32(rng ^ 0x5B2Du)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.05,
+      0.95,
+    ));
     // Fidelity drifts rarely: a trait that sets the error rate cannot itself
     // mutate as fast as the errors it controls, or it could never hold a value.
     if (rand01(hash_u32(rng ^ 0x71F1u)) < 0.01) {
@@ -181,7 +207,11 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.05);
   // Buds start at rest so they accrete onto the parent rather than drifting off.
   child.vel = pt.vel * 0.1;
-  child.energy = (pt.energy - div_cost) * 0.5;
+  // How the estate is split is a trait: a lineage can favour small cheap
+  // propagules or big well-provisioned ones.
+  let split = clamp(G(gbase + OFF_SPLIT), 0.05, 0.95);
+  let estate = pt.energy - div_cost;
+  child.energy = estate * split;
   child.genome = child_gid;
   child.seed = hash_u32(pt.seed ^ 0x9E3779B9u ^ p.tick);
   child.flags = FLAG_ALIVE;
@@ -197,10 +227,16 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   }
   child.age = 0u;
 
-  pt.energy = child.energy;
+  pt.energy = estate * (1.0 - split);
   particles[i] = pt;
   particles[child_slot] = child;
   hidden[child_slot] = vec4f(0.0);
+  chem[child_slot] = vec4f(
+    G(gbase + OFF_AIM),
+    clamp(G(gbase + OFF_CHEM_E), -1.0, 1.0),
+    clamp(G(gbase + OFF_CHEM_V), -1.0, 1.0),
+    split,
+  );
 }
 
 

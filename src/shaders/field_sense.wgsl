@@ -15,6 +15,9 @@
 @group(0) @binding(4) var<storage, read_write> accel: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
 @group(0) @binding(6) var<storage, read> intent: array<vec4f>;
+/// Cached per-slot chemistry: (aim gene, energy response, velocity response,
+/// split). Written by the brain pass, so this pass does not read the genome.
+@group(0) @binding(7) var<storage, read> chem: array<vec4f>;
 
 /// Sample one channel at a grid cell.
 fn at(cell: u32, ch: u32) -> f32 {
@@ -38,11 +41,13 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let signal_here = at(cell, CH_SIGNAL);
   let toxin_here = at(cell, CH_TOXIN);
   let fert_here = at(cell, CH_FERT);
-  // Which colour channel this lineage talks on. Channels 4..7 are free, so they
-  // are four colours; every lineage emits and listens on its own, and only its
-  // own, so unrelated clumps do not attract each other.
-  let cch = 4u + (pt.tag & 3u);
-  let colour_here = at(cell, cch);
+  // Which colour channel this lineage writes to and reads, and what the field
+  // does to it: both are evolved traits now, not properties of the tag.
+  let ch = chem[idx];
+  let aim_ch = 4u + min(u32(clamp(ch.x, 0.0, 1.0) * 4.0), 3u);
+  let chem_e = clamp(ch.y, -1.0, 1.0);
+  let chem_v = clamp(ch.z, -1.0, 1.0);
+  let colour_here = at(cell, aim_ch);
 
   let xm = u32(max(cellv.x - 1, 0));
   let xp = u32(min(cellv.x + 1, res - 1));
@@ -63,8 +68,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let sgy = (at(cyp, CH_SIGNAL) - at(cym, CH_SIGNAL)) * 0.5;
   let tgx = (at(cxp, CH_TOXIN) - at(cxm, CH_TOXIN)) * 0.5;
   let tgy = (at(cyp, CH_TOXIN) - at(cym, CH_TOXIN)) * 0.5;
-  let cgx = (at(cxp, cch) - at(cxm, cch)) * 0.5;
-  let cgy = (at(cyp, cch) - at(cym, cch)) * 0.5;
+  let cgx = (at(cxp, aim_ch) - at(cxm, aim_ch)) * 0.5;
+  let cgy = (at(cyp, aim_ch) - at(cym, aim_ch)) * 0.5;
 
   // --- eat ----------------------------------------------------------------
   // Saturating intake: a full cell feeds you at `graze_rate`, an emptying cell
@@ -93,7 +98,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // a body more than a crowd.
   let share = p.colour_share * intent[idx].w * bite;
   if (share > 0.0) {
-    atomicAdd(&delta[base + cch], bitcast<u32>(i32(share * FIELD_FIXED)));
+    atomicAdd(&delta[base + aim_ch], bitcast<u32>(i32(share * FIELD_FIXED)));
   }
 
   // --- emit ---------------------------------------------------------------
@@ -109,7 +114,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let emit = p.signal_rate * pt.emit * tracked * p.dt;
   // With a colour gain the lineage deposits into its own channel; otherwise the
   // shared signal keeps its old meaning.
-  let emit_ch = select(CH_SIGNAL, cch, p.colour_gain > 0.0);
+  let emit_ch = select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0);
   atomicAdd(&delta[base + emit_ch], bitcast<u32>(i32(emit * FIELD_FIXED)));
   // Cells eat their own attractant. Without this the signal is a pure
   // Keller-Segel attractant and any clump above critical mass collapses to a
@@ -123,9 +128,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let eaten_here = select(signal_here, colour_here, p.colour_gain > 0.0);
   let uptake = min(eaten_here, eaten_here * p.signal_uptake * p.dt);
   atomicAdd(&delta[base + emit_ch], bitcast<u32>(i32(-uptake * FIELD_FIXED)));
-  // Absorbed colour is food: recycling a neighbour's deposit is what turns
-  // spatial proximity into a shared economy.
-  pt.energy += uptake * p.uptake_gain;
+  // Chemistry: what absorbing the field does to this cell is a trait. Positive
+  // chem_e is food, negative is heat — a lineage that dumps into a channel can
+  // poison the cells that read it, which is how the "heat" in Fraser's runs
+  // emerges instead of being coded.
+  pt.energy += uptake * p.uptake_gain * chem_e;
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
   // Only the *deliberate* part is paid for; the basal odour is a free byproduct
@@ -147,7 +154,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let sat = 1.0 / (1.0 + signal_here * p.signal_saturation);
   let csat = 1.0 / (1.0 + colour_here * p.signal_saturation);
   let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
-             + vec2f(cgx, cgy) * (p.colour_gain * csat)
+             + vec2f(cgx, cgy) * (p.colour_gain * chem_v * csat)
              - vec2f(tgx, tgy) * p.toxin_repel;
   // How hard this lineage chases food is itself evolvable: 0 sits still, 1 runs.
   // Moving costs energy (move_cost), so the two are traded against each other.
