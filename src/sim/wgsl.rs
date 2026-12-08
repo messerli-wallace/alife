@@ -24,6 +24,7 @@ pub fn prelude() -> String {
     c!("BRAIN_OUT", BRAIN_OUT);
     c!("OFF_SPECIES", OFF_SPECIES);
     c!("OFF_GAIN", OFF_GAIN);
+    c!("OFF_EMIT", OFF_EMIT);
     c!("OFF_W1", OFF_W1);
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);
@@ -71,7 +72,7 @@ struct Particle {
   seed: u32,
   flags: u32,
   species: u32,
-  _pad: u32,
+  emit: f32,                // signal emission rate (evolved)
 };
 
 struct Instance {

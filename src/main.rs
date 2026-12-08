@@ -13,7 +13,9 @@ fn main() -> Result<()> {
     }
 
     let cfg = args.config();
-    if args.headless {
+    if args.video.is_some() {
+        alife::video::run(cfg, &args)
+    } else if args.headless {
         alife::headless::run(cfg, &args)
     } else {
         alife::render::run(cfg, &args)

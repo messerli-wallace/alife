@@ -11,12 +11,14 @@ headless-capable, which is what the T4 boxes will use.
 
 * **1M particles at ~180 ticks/s** (≈5.5 ms/tick) on a Radeon AI PRO R9700, with
   the field layer on. That is ~3× the headroom needed for 60 fps.
-* Every particle carries its own genome (a 16→12→2 MLP) held in a
+* Every particle carries its own genome (a 17→12→2 MLP) held in a
   reference-counted genome pool; at 1M particles ~280k distinct genomes are live.
 * **A four-channel chemistry grid**: food, signal, toxin, reserved. Particles
   graze it, excrete into it, and smell it. Sunlight regrows food everywhere.
+* **Signal is a real sensory channel and an evolvable, energy-costly trait.**
+  Whether a lineage talks at all is under selection — see the table below.
 * Energy in from grazing (saturating, Michaelis–Menten style), out from upkeep,
-  brain size, movement and toxin. Starve and you die.
+  brain size, movement, toxin and signalling. Starve and you die.
 * Reproduction splits energy with the child and mutates a fresh genome copy.
 * Coherent particle-life structure from a shared 4×4 affinity matrix; the brain
   steers on top of it, and its strength is itself an evolvable gene.
@@ -109,6 +111,44 @@ random matrix was the first thing I tried, and it produced uniform noise: random
 per-individual matrices average out, so nothing can phase-separate. Classic
 particle life works because everyone shares one asymmetric matrix. Evolution acts
 on the brain, not on the world's chemistry.
+
+## Video capture
+
+`--video out.mp4` renders a clip instead of a window: frames are drawn offscreen,
+read back, given a live HUD, and piped straight into ffmpeg as raw RGBA. No
+intermediate PNG sequence, no text-rendering dependency (the HUD font is a 5×7
+bitmap table).
+
+```powershell
+alife --video demo.mp4 --particles 40000 --frames 900 --seed 7
+alife --video demo.mp4 --video-size 1280x720 --video-fps 30
+```
+
+`--frames` is the number of *video* frames; the tick rate ramps from 2 to 13
+ticks per frame, so a 15 s clip covers ~5000 simulation ticks as a time-lapse.
+
+## Signals: what actually happened
+
+Signal is wired end to end: emitted per individual at a genome-scaled rate,
+diffused on the grid, sensed by the brain as input 16, and paid for in energy.
+Emission is a gene (`OFF_EMIT`, range 0–2), so the population can evolve to talk
+or to shut up.
+
+At the default cost it shuts up — emission decays from 1.0 to ~0.66 over 12k
+ticks, because a solution that pays for a signal nobody benefits from is a bad
+one. Making signal cheap reverses it, which is the check that the trait is
+genuinely under selection:
+
+| `--signal-cost` | mean emit after 12 000 ticks |
+| --- | --- |
+| 0.005 | 0.98 |
+| 0.05 (default) | 0.66 |
+| 0.20 | 0.08 |
+
+So the machinery is causal and tunable, not decorative. Pushing signalling to be
+*useful* needs a reason for receivers to benefit — e.g. a brain that can exploit
+signal for coordination, or signals that mark food. That is the next experiment,
+not a tuning fix.
 
 ## Dials that matter more than the rest
 

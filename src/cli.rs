@@ -26,11 +26,15 @@ OPTIONS:
   --sun-rate F         Food regrowth per cell per second (default 0.9)
   --graze-rate F       Max food a creature strips per second (default 0.5)
   --toxin-rate F       Toxin emitted per creature per second (default 0.02)
+  --signal-cost F      Energy per unit of signal emitted (default 0.05)
   --neighbours F       Expected neighbours per creature (default 22)
   --radius F           Interaction radius (default 0.012)
   --damping F          Velocity drag per second (default 3)
   --max-speed F        Velocity clamp (default 0.08)
   --render-out FILE    After the run, render one frame to a PNG (headless)
+  --video FILE         Render a clip to FILE (mp4) instead of simulating)
+  --video-size WxH     Clip size (default 1600x900)
+  --video-fps F        Clip frame rate (default 60)
   --render-size WxH    PNG size (default 1600x900)
   -h, --help           Show this message
 ";
@@ -54,10 +58,14 @@ pub struct Args {
     pub sun_rate: Option<f32>,
     pub graze_rate: Option<f32>,
     pub toxin_rate: Option<f32>,
+    pub signal_cost: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
     pub render_size: Option<(u32, u32)>,
+    pub video: Option<String>,
+    pub video_size: Option<(u32, u32)>,
+    pub video_fps: Option<f32>,
     pub hidden: bool,
     pub help: bool,
 }
@@ -90,9 +98,19 @@ impl Args {
                 "--sun-rate" => a.sun_rate = Some(need("--sun-rate")?.parse()?),
                 "--graze-rate" => a.graze_rate = Some(need("--graze-rate")?.parse()?),
                 "--toxin-rate" => a.toxin_rate = Some(need("--toxin-rate")?.parse()?),
+                "--signal-cost" => a.signal_cost = Some(need("--signal-cost")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
+                "--video" => a.video = Some(need("--video")?),
+                "--video-fps" => a.video_fps = Some(need("--video-fps")?.parse()?),
+                "--video-size" => {
+                    let v = need("--video-size")?;
+                    let (w, h) = v
+                        .split_once('x')
+                        .ok_or_else(|| anyhow::anyhow!("--video-size expects e.g. 1600x900"))?;
+                    a.video_size = Some((w.parse()?, h.parse()?));
+                }
                 "--render-size" => {
                     let v = need("--render-size")?;
                     let (w, h) = v
@@ -149,6 +167,9 @@ impl Args {
         }
         if let Some(v) = self.toxin_rate {
             cfg.toxin_rate = v;
+        }
+        if let Some(v) = self.signal_cost {
+            cfg.signal_cost = v;
         }
         if let Some(d) = self.damping {
             cfg.damping = d;

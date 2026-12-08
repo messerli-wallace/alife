@@ -18,7 +18,8 @@ pub struct Particle {
     pub seed: u32,
     pub flags: u32,
     pub species: u32,
-    pub _pad: u32,
+    /// Signal emission rate, scaled by this individual's emit gene.
+    pub emit: f32,
 }
 
 /// 16 bytes, mirrors the WGSL `Instance` struct.
@@ -71,6 +72,7 @@ pub fn random_genome(rng: &mut Rng) -> Vec<f32> {
 
     g[OFF_SPECIES] = rng.range(0.0, N_SPECIES as f32 - 0.001);
     g[OFF_GAIN] = 1.0;
+    g[OFF_EMIT] = 1.0;
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.
@@ -141,7 +143,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             seed: rng.next_u32(),
             flags: crate::sim::FLAG_ALIVE,
             species,
-            _pad: 0,
+            emit: 1.0,
         };
     }
 
@@ -173,4 +175,5 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
 

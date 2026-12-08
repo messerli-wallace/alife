@@ -50,10 +50,13 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   atomicAdd(&delta[base + CH_FOOD], bitcast<u32>(i32(-bite * FIELD_FIXED)));
 
   // --- emit ---------------------------------------------------------------
-  atomicAdd(&delta[base + CH_SIGNAL],
-            bitcast<u32>(i32(p.signal_rate * p.dt * FIELD_FIXED)));
+  // Emission is a genome-scaled trait that costs energy to run, so silence is a
+  // viable strategy and the population can evolve either way.
+  let emit = p.signal_rate * pt.emit * p.dt;
+  atomicAdd(&delta[base + CH_SIGNAL], bitcast<u32>(i32(emit * FIELD_FIXED)));
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
+  pt.energy -= pt.emit * p.signal_cost * p.dt;
 
   // --- suffer -------------------------------------------------------------
   pt.energy -= here.z * p.toxin_damage * p.dt;
@@ -67,5 +70,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     clamp(gx, -1.0, 1.0),
     clamp(gy, -1.0, 1.0),
     clamp(here.z, 0.0, 1.0),
+  );
+  perception[idx * PERCEPTION_STRIDE + 3u] = vec4f(
+    clamp(here.y * 0.5, 0.0, 2.0),
+    0.0,
+    0.0,
+    0.0,
   );
 }

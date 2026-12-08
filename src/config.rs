@@ -22,8 +22,9 @@ pub const GENOME_STRIDE: usize = 256;
 
 pub const N_SPECIES: usize = 4;
 
-/// 12 body/neighbour senses + 4 chemical senses (food, gradient x/y, toxin).
-pub const BRAIN_IN: usize = 16;
+/// 12 body/neighbour senses + 4 chemical senses (food, gradient x/y, toxin) + 1
+/// social sense (signal).
+pub const BRAIN_IN: usize = 17;
 pub const BRAIN_HIDDEN: usize = 12;
 pub const BRAIN_OUT: usize = 2;
 
@@ -31,6 +32,9 @@ pub const OFF_SPECIES: usize = 0;
 /// Per-individual scale on its neural output. Lets selection amplify or
 /// silence the brain instead of us guessing one global strength.
 pub const OFF_GAIN: usize = 1;
+/// Per-individual signal emission. Costs energy, so "stay silent" is a real
+/// alternative a lineage can evolve into.
+pub const OFF_EMIT: usize = 2;
 pub const OFF_W1: usize = 8;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
@@ -50,7 +54,7 @@ pub const CH_SIGNAL: u32 = 1;
 pub const CH_TOXIN: u32 = 2;
 
 /// Number of `vec4f` written per particle by the perception passes.
-pub const PERCEPTION_STRIDE: usize = 3;
+pub const PERCEPTION_STRIDE: usize = 4;
 
 /// Fixed-point scale for the atomic delta buffer (field deposits/eating).
 pub const FIELD_FIXED: f32 = 4096.0;
@@ -123,8 +127,10 @@ pub struct SimConfig {
     pub half_sat: f32,
     /// Energy per unit of food eaten.
     pub food_energy: f32,
-    /// Signal emitted per creature per second.
+    /// Signal emitted per creature per second (scaled by its `emit` gene).
     pub signal_rate: f32,
+    /// Energy cost per unit of signal emitted — what makes silence viable.
+    pub signal_cost: f32,
     /// Toxin emitted per creature per second.
     pub toxin_rate: f32,
     /// Energy lost per second per unit of toxin present.
@@ -188,7 +194,8 @@ impl Default for SimConfig {
             graze_rate: 0.5,
             half_sat: 0.5,
             food_energy: 1.0,
-            signal_rate: 0.15,
+            signal_rate: 0.5,
+            signal_cost: 0.05,
             toxin_rate: 0.02,
             toxin_damage: 0.30,
 
@@ -349,8 +356,8 @@ pub struct SimParams {
     pub toxin_rate: f32,
     pub toxin_damage: f32,
     pub signal_rate: f32,
+    pub signal_cost: f32,
     pub half_sat: f32,
-    pub _pad3: f32,
     pub _pad4: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
@@ -406,8 +413,8 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("toxin_rate", "f32"),
     ("toxin_damage", "f32"),
     ("signal_rate", "f32"),
+    ("signal_cost", "f32"),
     ("half_sat", "f32"),
-    ("_pad3", "f32"),
     ("_pad4", "f32"),
 ];
 
@@ -476,14 +483,15 @@ impl SimParams {
             toxin_rate: cfg.toxin_rate,
             toxin_damage: cfg.toxin_damage,
             signal_rate: cfg.signal_rate,
+            signal_cost: cfg.signal_cost,
             half_sat: cfg.half_sat.max(1e-4),
-            _pad3: 0.0,
             _pad4: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
 
 
 

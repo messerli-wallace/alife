@@ -24,6 +24,7 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   let p0 = perception[i * PERCEPTION_STRIDE];
   let p1 = perception[i * PERCEPTION_STRIDE + 1u];
   let p2 = perception[i * PERCEPTION_STRIDE + 2u];
+  let p3 = perception[i * PERCEPTION_STRIDE + 3u];
 
   // --- sensory vector -----------------------------------------------------
   var x: array<f32, BRAIN_IN>;
@@ -43,6 +44,7 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   x[13] = p2.y;             // food gradient x
   x[14] = p2.z;             // food gradient y
   x[15] = p2.w;             // toxin here
+  x[16] = p3.x;             // signal from neighbours (0..1, saturating)
 
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;

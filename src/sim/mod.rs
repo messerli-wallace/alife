@@ -248,7 +248,7 @@ impl Sim {
             &queue, "steer", &[], max * 8);
         let perception = crate::gpu::storage_init(
             device,
-            &queue, "perception", &[], max * 48);
+            &queue, "perception", &[], max * 64);
         let stats = crate::gpu::storage_init(
             device,
             &queue, "stats", &[], STATS_LEN as u64 * 4);
@@ -841,6 +841,7 @@ impl Sim {
         out
     }
 }
+
 
 
 

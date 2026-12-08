@@ -40,6 +40,7 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
     perception[i * PERCEPTION_STRIDE] = vec4f(0.0);
     perception[i * PERCEPTION_STRIDE + 1u] = vec4f(0.0);
     perception[i * PERCEPTION_STRIDE + 2u] = vec4f(0.0);
+    perception[i * PERCEPTION_STRIDE + 3u] = vec4f(0.0);
     return;
   }
 
