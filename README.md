@@ -16,8 +16,9 @@ headless-capable, which is what the T4 boxes will use.
 * **The brain outputs a decision vector, not just a force**: steering, attack,
   and signal emission. Decisions cost energy, so selection has something to act
   on besides drift.
-* **A four-channel chemistry grid**: food, signal, toxin, reserved. Particles
-  graze it, excrete into it, and smell it. Sunlight regrows food everywhere.
+* **A four-channel chemistry grid**: food, signal, toxin, and habitat fertility.
+  Particles graze it, excrete into it, and smell it. Sunlight regrows food at a
+  rate set by fertility, so the arena has rich and barren ground.
 * **Predation**: an attacker drains energy from neighbours in range, paying a
   per-second cost and keeping only part of what it takes.
 * **Ageing**: a hard lifespan, so turnover does not depend on how comfortable
@@ -197,6 +198,36 @@ A hard lifespan (`--lifespan`, default 900 ticks) decouples turnover from the
 food supply and forces reproduction before death. That lifts turnover to
 ~0.19 %/tick at `--lifespan 420`, roughly 4× faster generations. It is also
 straightforwardly how most of these systems get their evolutionary clock.
+
+## Niches: heterogeneous habitat
+
+Fertility rides in the chemistry grid's unused 4th channel, so the habitat map
+costs no extra buffer and no extra bind group (the interaction pass is already at
+the 8-storage-buffer limit). It is laid down once from 4 octaves of value noise,
+never diffuses, and only scales how fast food regrows. The brain gained an 18th
+input for it, so a lineage can evolve to prefer good ground.
+
+`--fertility` sets the contrast: 0 is a uniform pasture, 1 spans nearly-barren to
+twice-as-fertile.
+
+What actually happened, measured over 30k ticks at 50k slots:
+
+| | population | occupancy bias | diversity |
+| --- | --- | --- | --- |
+| uniform | 14.7k | — | 3.08 |
+| gentle patches (0.45) | 17.4k | +0.009 | 2.90 |
+| hard patches (0.95) | 16.1k | **+0.055** | 2.30 |
+
+Occupancy bias is occupancy-weighted fertility minus the global mean: positive
+means creatures are concentrating on good ground. Hard patches raise it ~6× and
+raise carrying capacity, so habitat selection does emerge.
+
+But **niches did not increase clade diversity**, and the reason is structural:
+all four clades forage identically. Species identity only changes *who attracts
+whom* in the affinity matrix — there is no gene for "how I make a living". A
+niche rewards a different strategy, not a different social network. The next step
+is a diet/tolerance gene (grazing rate vs toxin tolerance, say) so that rich,
+crowded patches and poor, quiet ones reward different specialists.
 
 ## Dials that matter more than the rest
 

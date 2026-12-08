@@ -51,6 +51,7 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   x[14] = p2.z;             // food gradient y
   x[15] = p2.w;             // toxin here
   x[16] = p3.x;             // signal from neighbours (0..1, saturating)
+  x[17] = p3.y;             // habitat fertility (-1..1 around the mean)
 
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;

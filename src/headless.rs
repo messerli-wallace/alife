@@ -40,7 +40,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 let tps = (i + 1) as f64 / elapsed;
                 println!(
                     "tick {:>7}  pop {:>8}  born {:>7}  died {:>7}  E {:.3}  \
-                     food {:.2} tox {:.3} sig {:.3}  atk {:.2} emit {:.2}  species [{},{},{},{}]  {:.0} ticks/s",
+                     food {:.2} tox {:.3} sig {:.3}  atk {:.2} emit {:.2}  div {:.2}  {:.0} ticks/s",
                     i + 1,
                     s.alive,
                     s.births,
@@ -51,10 +51,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                     signal,
                     attack,
                     emit,
-                    s.species[0],
-                    s.species[1],
-                    s.species[2],
-                    s.species[3],
+                    s.diversity(),
                     tps
                 );
             }
@@ -90,6 +87,37 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             distinct.len(),
             emit / n
         );
+
+        // Are creatures actually sitting on the good ground? Fertility is the
+        // 4th channel of the field. `bias` is occupancy-weighted fertility minus
+        // the global mean: positive means habitat selection has evolved.
+        let field = sim.read_field_raw();
+        let res = sim.cfg.field_grid().0 as usize;
+        if field.len() >= res * res * 4 && res > 0 {
+            let mut fert_sum = 0.0f64;
+            for c in 0..res * res {
+                fert_sum += field[c * 4 + 3] as f64;
+            }
+            let fert_mean = fert_sum / (res * res) as f64;
+
+            let mut occ = 0.0f64;
+            for p in &alive {
+                let cx = (((p.pos[0] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                let cy = (((p.pos[1] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                occ += field[(cy * res + cx) * 4 + 3] as f64;
+            }
+            let occ_mean = occ / n;
+            println!(
+                "habitat: mean fertility {:.3}  occupied {:.3}  bias {:+.3}",
+                fert_mean,
+                occ_mean,
+                occ_mean - fert_mean
+            );
+        }
     } else {
         println!("final: population extinct");
     }
@@ -105,4 +133,5 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
 

@@ -41,6 +41,25 @@ pub struct Stats {
     pub species: [u32; 4],
 }
 
+impl Stats {
+    /// Effective number of species: exp(Shannon entropy). 1.0 means one clade
+    /// has taken everything; near 4.0 means the four are evenly mixed.
+    pub fn diversity(&self) -> f32 {
+        let total: u32 = self.species.iter().sum();
+        if total == 0 {
+            return 0.0;
+        }
+        let mut h = 0.0f32;
+        for &c in &self.species {
+            if c > 0 {
+                let p = c as f32 / total as f32;
+                h -= p * p.ln();
+            }
+        }
+        h.exp()
+    }
+}
+
 #[allow(dead_code)]
 pub struct Sim {
     pub cfg: SimConfig,
@@ -833,6 +852,43 @@ impl Sim {
             (attack / n) as f32,
             (emit / n) as f32,
         )
+    }
+
+    /// Raw chemistry grid readback (4 floats per cell). Fertility lives in the
+    /// 4th channel, so this also reports the habitat map.
+    pub fn read_field_raw(&mut self) -> Vec<f32> {
+        let size = self.field.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("field_raw"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("field_raw"),
+            });
+        enc.copy_buffer_to_buffer(&self.field, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return Vec::new();
+        }
+        let out = match slice.get_mapped_range() {
+            Ok(d) => bytemuck::cast_slice(&d).to_vec(),
+            Err(_) => Vec::new(),
+        };
+        staging.unmap();
+        out
     }
 
     /// Mean food / signal / toxin across the grid (debug + headless reporting).

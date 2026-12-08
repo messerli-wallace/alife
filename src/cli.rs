@@ -62,6 +62,7 @@ pub struct Args {
     pub repro_energy: Option<f32>,
     pub predate_rate: Option<f32>,
     pub lifespan: Option<u32>,
+    pub fertility: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -105,6 +106,7 @@ impl Args {
                 "--repro-energy" => a.repro_energy = Some(need("--repro-energy")?.parse()?),
                 "--predate-rate" => a.predate_rate = Some(need("--predate-rate")?.parse()?),
                 "--lifespan" => a.lifespan = Some(need("--lifespan")?.parse()?),
+                "--fertility" => a.fertility = Some(need("--fertility")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -186,6 +188,9 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(v) = self.fertility {
+            cfg.fertility_contrast = v;
+        }
         if let Some(d) = self.damping {
             cfg.damping = d;
         }
@@ -196,6 +201,9 @@ impl Args {
         cfg
     }
 }
+
+
+
 
 
 

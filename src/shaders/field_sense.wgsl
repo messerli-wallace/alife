@@ -76,7 +76,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   );
   perception[idx * PERCEPTION_STRIDE + 3u] = vec4f(
     clamp(here.y * 0.5, 0.0, 2.0),
-    0.0,
+    (here.w - 1.0) * 2.0,
     0.0,
     0.0,
   );

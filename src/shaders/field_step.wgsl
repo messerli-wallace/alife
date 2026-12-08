@@ -4,6 +4,11 @@
 // 5-point Laplacian with clamped (zero-flux) borders, so chemicals do not
 // "leak" out of the arena.
 //
+// The 4th channel is habitat fertility rather than a chemical: it is laid down
+// once at init, never decays, never diffuses, and only scales how fast food
+// regrows. That is what makes the world have niches instead of one uniform
+// pasture — and it rides for free in a channel the chemistry was not using.
+//
 // The deltas themselves are accumulated by the particle pass with fixed-point
 // atomics — floats have no atomic add, and a per-cell spinlock would be far
 // more expensive than the rounding error this costs.
@@ -51,8 +56,10 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
   out.y *= 1.0 - p.decay_signal * p.dt;
   out.z *= 1.0 - p.decay_toxin * p.dt;
 
-  // Sunlight: food regrows everywhere, capped by what a cell can hold.
-  out.x = min(out.x + p.sun_rate * p.dt, p.food_max);
+  // Sunlight: food regrows everywhere, at a rate set by the cell's fertility
+  // (the 4th channel — habitat quality, never modified by chemistry).
+  out.x = min(out.x + p.sun_rate * c.w * p.dt, p.food_max);
+  out.w = c.w;
 
   // Deposits and grazing from the previous tick.
   let base = idx * 4u;

@@ -69,6 +69,53 @@ impl Rng {
     }
 }
 
+// --- habitat --------------------------------------------------------------
+
+fn lattice(x: i32, y: i32, seed: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(0x1F1F_1F1F) ^ (y as u32).wrapping_mul(0x9E37_79B9) ^ seed;
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^= h >> 16;
+    (h >> 8) as f32 / (1u32 << 24) as f32
+}
+
+/// Smooth 2D value noise in [0, 1].
+fn value_noise(x: f32, y: f32, seed: u32) -> f32 {
+    let xi = x.floor();
+    let yi = y.floor();
+    let (fx, fy) = (x - xi, y - yi);
+    let (ix, iy) = (xi as i32, yi as i32);
+    let u = fx * fx * (3.0 - 2.0 * fx);
+    let v = fy * fy * (3.0 - 2.0 * fy);
+    let a = lattice(ix, iy, seed);
+    let b = lattice(ix + 1, iy, seed);
+    let c = lattice(ix, iy + 1, seed);
+    let d = lattice(ix + 1, iy + 1, seed);
+    let top = a + (b - a) * u;
+    let bottom = c + (d - c) * u;
+    top + (bottom - top) * v
+}
+
+/// Multi-octave habitat map: a few large patches with finer detail on top, so
+/// fertility is structured at several spatial scales at once.
+fn fertility_at(cx: u32, cy: u32, res: u32, seed: u32) -> f32 {
+    let mut total = 0.0f32;
+    let mut amp = 1.0f32;
+    let mut norm = 0.0f32;
+    let mut freq = 4.0f32; // patches across the whole arena
+    for octave in 0..4u32 {
+        let u = cx as f32 / res as f32 * freq;
+        let v = cy as f32 / res as f32 * freq;
+        total += value_noise(u, v, seed ^ octave.wrapping_mul(0x9E37_79B9)) * amp;
+        norm += amp;
+        amp *= 0.5;
+        freq *= 2.0;
+    }
+    (total / norm).clamp(0.0, 1.0)
+}
+
 /// One random genome: a species tag, an affinity row, and small MLP weights.
 pub fn random_genome(rng: &mut Rng) -> Vec<f32> {
     let mut g = vec![0.0f32; GENOME_STRIDE];
@@ -161,12 +208,22 @@ pub fn build(cfg: &SimConfig) -> InitialState {
 
     let pfree: Vec<u32> = (pop..max).map(|i| i as u32).collect();
 
-    // Start in a riche world: every cell at full food, so the first generation
-    // has something to eat while the chemistry settles.
+    // Start with food proportional to fertility so rich regions start rich.
     let cells = cfg.field_cells() as usize;
+    let res = cfg.field_grid().0;
+    let contrast = cfg.fertility_contrast.clamp(0.0, 1.0);
     let mut field = vec![0.0f32; cells * 4];
-    for c in 0..cells {
-        field[c * 4] = cfg.food_max * 0.5;
+    for cy in 0..res {
+        for cx in 0..res {
+            let c = (cy * res + cx) as usize;
+            // Noise in [0,1] mapped around 1.0 with full contrast: at
+            // contrast 0.95 this spans nearly-barren to twice-as-fertile, so the
+            // map has refuges rather than a gentle gradient.
+            let n = fertility_at(cx, cy, res, cfg.seed ^ 0x1CE_5EED);
+            let fertility = 1.0 + contrast * (n * 2.0 - 1.0);
+            field[c * 4] = cfg.food_max * 0.5 * fertility;
+            field[c * 4 + 3] = fertility;
+        }
     }
 
     InitialState {

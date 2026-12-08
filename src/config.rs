@@ -23,8 +23,8 @@ pub const GENOME_STRIDE: usize = 320;
 pub const N_SPECIES: usize = 4;
 
 /// 12 body/neighbour senses + 4 chemical senses (food, gradient x/y, toxin) + 1
-/// social sense (signal).
-pub const BRAIN_IN: usize = 17;
+/// social sense (signal) + 1 habitat sense (fertility).
+pub const BRAIN_IN: usize = 18;
 pub const BRAIN_HIDDEN: usize = 12;
 /// Two steering components plus two decisions: attack and emit.
 pub const BRAIN_OUT: usize = 4;
@@ -141,6 +141,8 @@ pub struct SimConfig {
     pub predate_efficiency: f32,
     /// Energy per second spent at full attack intent.
     pub attack_cost: f32,
+    /// Habitat contrast: 0 = uniform fertility, 1 = strong patchiness.
+    pub fertility_contrast: f32,
     /// Hard lifespan in ticks; 0 disables ageing. Ageing makes turnover
     /// independent of food supply — without it a comfortable equilibrium
     /// breeds almost never, and nothing evolves.
@@ -214,6 +216,7 @@ impl Default for SimConfig {
             predate_efficiency: 0.45,
             attack_cost: 0.10,
             lifespan: 900,
+            fertility_contrast: 0.9,
             toxin_rate: 0.02,
             toxin_damage: 0.30,
 
@@ -533,6 +536,7 @@ impl SimParams {
         }
     }
 }
+
 
 
 
