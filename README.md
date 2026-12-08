@@ -397,6 +397,40 @@ Crawling is selected for exactly when standing still exhausts your patch, and
 selected away when it does not. That is the first clean demonstration in this
 project of an ecological parameter changing which behaviour evolves.
 
+## Watching Fraser's run, and what it took to get rings
+
+I scrubbed through [@fraserpricee's post](https://x.com/fraserpricee/status/2129988397209104788)
+frame by frame. Its overlay reads **`pop=3,000,033 63.8/64 steps/s  1748px  zoom 3.8x`** —
+three million particles, sixty-four steps per second, and a population pinned at
+*exactly* capacity, which is the first big structural difference from this project.
+
+Morphology, as observed:
+
+* **Hollow annuli.** Bodies are rings — a coloured shell with an empty centre —
+  not solid blobs. At one zoom the whole arena is a packed mosaic of them.
+* **Species-stratified shells.** A body is a magenta core inside a green rim (or
+  the reverse), i.e. a membrane of a different lineage.
+* **Two-phase coexistence.** Distinct condensed bodies plus a dilute gas of
+  loose particles filling the gaps between them.
+
+Reproducing the rings here took two changes *together*:
+
+```
+alife --headless --particles 12000 --pop-fill 1.0 --beta 0.7 \
+      --lifespan 700 --fertility 0.95 --seed 7
+```
+
+* `--beta 0.7` — a much larger hard core (the repulsive radius is 70 % of the
+  interaction radius instead of 30 %), so particles pile into a *shell* at a
+  preferred radius instead of collapsing to a solid centre.
+* `--pop-fill 1.0` — seed the arena at capacity so every birth needs a death.
+  A pinned population is constant competition; a half-empty world is not.
+
+Neither works alone. `beta 0.7` on a 30 %-seeded world just fragments into loose
+particles. And the regime is sensitive: when I changed both of those *as defaults*
+and re-ran, the different seeding produced a completely different trajectory and a
+dense mush — same flags, different starting population, different world.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

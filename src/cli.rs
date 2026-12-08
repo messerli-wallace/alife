@@ -69,6 +69,7 @@ pub struct Args {
     pub signal_basal: Option<f32>,
     pub signal_fed: Option<f32>,
     pub chemotaxis: Option<f32>,
+    pub pop_fill: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -119,6 +120,7 @@ impl Args {
                 "--signal-basal" => a.signal_basal = Some(need("--signal-basal")?.parse()?),
                 "--signal-fed" => a.signal_fed = Some(need("--signal-fed")?.parse()?),
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
+                "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -200,6 +202,12 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(v) = self.pop_fill {
+            // Seed the arena at this fraction of capacity. 1.0 pins the
+            // population: every birth then needs a death, which is a much
+            // harder selective regime than a half-empty world.
+            cfg.initial_population = ((cfg.max_particles as f32 * v.clamp(0.01, 1.0)) as u32).max(1);
+        }
         if let Some(v) = self.chemotaxis {
             cfg.chemotaxis = v;
         }
@@ -228,6 +236,9 @@ impl Args {
         cfg
     }
 }
+
+
+
 
 
 
