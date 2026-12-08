@@ -187,6 +187,11 @@ pub struct SimConfig {
     pub sprite_scale: f32,
     /// Ink-on-paper rendering: pale background, small hard specks, alpha blend.
     pub light: bool,
+    /// Self-attraction / cross-repulsion chemistry instead of a random matrix.
+    pub matrix_self: bool,
+    /// Camera magnification. >1 renders a sub-region of the world, so bodies
+    /// fill the frame the way a microscope view does.
+    pub zoom: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -265,6 +270,8 @@ impl Default for SimConfig {
             signal_fed: 0.6,
             sprite_scale: 1.0,
             light: false,
+            matrix_self: false,
+            zoom: 1.0,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -299,6 +306,21 @@ impl SimConfig {
             self.genome_capacity = self.max_particles.max(2048);
         }
         self.initial_genomes = self.initial_genomes.clamp(1, self.genome_capacity);
+
+        if self.matrix_self {
+            // Structured chemistry: every lineage pulls its own kind and pushes
+            // every other kind away. That is what keeps bodies *separate* — a
+            // random matrix lets everything merge into one connected sheet at
+            // high density, because nothing repels between bodies. It also gives
+            // coexistence for free: different lineages stop competing for the
+            // same patch instead of one excluding the others.
+            for i in 0..N_SPECIES {
+                for j in 0..N_SPECIES {
+                    self.attract[i][j] = if i == j { 1.0 } else { -0.85 };
+                }
+            }
+            return;
+        }
 
         // Deterministic random chemistry: asymmetric on purpose, because the
         // asymmetry (a != b for a pair) is what produces orbits and blobs
@@ -612,6 +634,9 @@ impl SimParams {
         }
     }
 }
+
+
+
 
 
 

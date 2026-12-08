@@ -252,7 +252,7 @@ impl Raster {
     }
 
     pub fn update(&self, queue: &wgpu::Queue, w: u32, h: u32, cfg: &crate::config::SimConfig) {
-        let half = cfg.world_half * 1.02;
+        let half = cfg.world_half * 1.02 / cfg.zoom.max(0.05);
         let aspect = w as f32 / h.max(1) as f32;
         let (hx, hy) = if aspect >= 1.0 {
             (half * aspect, half)
@@ -587,6 +587,7 @@ impl ApplicationHandler for App {
         }
     }
 }
+
 
 
 

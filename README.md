@@ -474,6 +474,35 @@ To get his morphology at his density we would have to either relax starvation
 (supply food proportional to live population) or give each lineage a distinct
 resource. Both are real design changes, not tuning.
 
+### The trick that actually closed the gap: zoom
+
+His bodies look large because the **camera is magnified 3.8×** onto a sub-region of
+a much larger world. Mine always fitted the entire arena, so bodies were always
+small and the frame always sparse. `--zoom 3.5` changes what fills the screen
+without touching any physics.
+
+Two more levers, both needed:
+
+* `--matrix self` — self-attraction (`A[i][i] = 1`) with cross-repulsion
+  (`A[i][j] = -0.85`) instead of a random matrix. A random matrix is net
+  attractive, so at high density *every* body merges into one connected sheet and
+  the best competitor takes the arena. Cross-repulsion keeps lineages apart and
+  gives coexistence for free — magenta and green end up as separate territories
+  with a clean boundary instead of a monoculture.
+* `--sun-rate 4` — enough supply that the population actually sits at capacity.
+
+Ten thousand ticks, then zoomed:
+
+```
+alife --particles 40000 --pop-fill 1.0 --beta 0.7 --sun-rate 4 \
+      --matrix self --theme light --zoom 3.5 --lifespan 700 --fertility 0.95
+```
+
+That gives dense coloured bodies interleaved with voids at microscope scale —
+a tissue mosaic rather than a nebula. Still not his rings: rings need bodies that
+can grow large without starving, which needs the energy economy to stop binding
+(see above).
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

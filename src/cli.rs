@@ -71,6 +71,8 @@ pub struct Args {
     pub chemotaxis: Option<f32>,
     pub pop_fill: Option<f32>,
     pub theme: Option<String>,
+    pub matrix: Option<String>,
+    pub zoom: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -123,6 +125,8 @@ impl Args {
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
                 "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
                 "--theme" => a.theme = Some(need("--theme")?),
+                "--matrix" => a.matrix = Some(need("--matrix")?),
+                "--zoom" => a.zoom = Some(need("--zoom")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -204,6 +208,12 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(z) = self.zoom {
+            cfg.zoom = z.max(0.05);
+        }
+        if let Some(m) = &self.matrix {
+            cfg.matrix_self = m == "self";
+        }
         if let Some(t) = &self.theme {
             if t == "light" {
                 cfg.light = true;
@@ -244,6 +254,8 @@ impl Args {
         cfg
     }
 }
+
+
 
 
 
