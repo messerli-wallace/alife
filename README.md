@@ -503,6 +503,27 @@ a tissue mosaic rather than a nebula. Still not his rings: rings need bodies tha
 can grow large without starving, which needs the energy economy to stop binding
 (see above).
 
+### A repulsive tail: why bodies were always solid
+
+Attraction that never dies out inside the radius means a body can never stop
+growing — it becomes a solid disc. `--shell` adds a **repulsive tail** beyond
+`shell_mid` (default 0.7 of the radius), so a body reaches a preferred radius and
+has to hollow out. That is the mechanism behind shells and rings.
+
+Measured effect at 40 000 particles, 9 000 ticks, zoomed 3.5×:
+
+| setting | clumping | look |
+| --- | --- | --- |
+| `--shell 0` | 22.9 % | solid sheets, one lineage wins |
+| `--shell 1.0` | 23.7 % | loose filigree, three lineages interwoven |
+
+It made structures *looser and more intricate* rather than closing them into
+rings: the tail stops growth but the cross-repulsion from `--matrix self` keeps
+tearing the shells open. Rings need a shell that is cohesive against itself and
+repulsive only at long range, which means the tail has to be gentler than the
+attraction band and the body has to be large — and bodies only get large when they
+stop starving.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

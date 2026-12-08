@@ -24,12 +24,19 @@
 
 // Classic particle-life force curve: repulsive core, tunable mid-range, zero
 // beyond the radius.
+// Particle-life force curve: repulsive core, an attraction band, and then —
+// optionally — a repulsive tail. Without the tail, attraction never dies out
+// inside the radius, so bodies grow without limit and end as solid discs. With
+// it, a body stops at a preferred radius and hollows out: shells and rings.
 fn curve(r: f32, a: f32, beta: f32) -> f32 {
   if (r < beta) {
     return r / beta - 1.0;
   }
   if (r < 1.0) {
-    return a * (1.0 - abs(2.0 * r - 1.0 - beta) / (1.0 - beta));
+    let pull = a * (1.0 - abs(2.0 * r - 1.0 - beta) / (1.0 - beta));
+    let span = max(1.0 - p.shell_mid, 1e-3);
+    let over = max(r - p.shell_mid, 0.0) / span;
+    return pull - p.shell_repel * over * over;
   }
   return 0.0;
 }

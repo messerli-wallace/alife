@@ -73,6 +73,7 @@ pub struct Args {
     pub theme: Option<String>,
     pub matrix: Option<String>,
     pub zoom: Option<f32>,
+    pub shell: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -127,6 +128,7 @@ impl Args {
                 "--theme" => a.theme = Some(need("--theme")?),
                 "--matrix" => a.matrix = Some(need("--matrix")?),
                 "--zoom" => a.zoom = Some(need("--zoom")?.parse()?),
+                "--shell" => a.shell = Some(need("--shell")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -208,6 +210,9 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(v) = self.shell {
+            cfg.shell_repel = v;
+        }
         if let Some(z) = self.zoom {
             cfg.zoom = z.max(0.05);
         }
@@ -254,6 +259,7 @@ impl Args {
         cfg
     }
 }
+
 
 
 

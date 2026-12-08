@@ -192,6 +192,10 @@ pub struct SimConfig {
     /// Camera magnification. >1 renders a sub-region of the world, so bodies
     /// fill the frame the way a microscope view does.
     pub zoom: f32,
+    /// Repulsive tail strength (0 = plain particle life).
+    pub shell_repel: f32,
+    /// Where attraction flips to repulsion, as a fraction of the radius.
+    pub shell_mid: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -272,6 +276,8 @@ impl Default for SimConfig {
             light: false,
             matrix_self: false,
             zoom: 1.0,
+            shell_repel: 0.0,
+            shell_mid: 0.7,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -475,8 +481,11 @@ pub struct SimParams {
     pub signal_fed: f32,
     /// Sprite size multiplier; the ink-on-paper theme uses small specks.
     pub sprite_scale: f32,
-    pub _pad9: f32,
-    pub _pad10: f32,
+    /// Repulsive tail beyond `shell_mid`: makes bodies hold a preferred radius
+    /// instead of collapsing into a solid disc.
+    pub shell_repel: f32,
+    /// Fraction of the radius where attraction flips to repulsion.
+    pub shell_mid: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -544,8 +553,8 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("signal_basal", "f32"),
     ("signal_fed", "f32"),
     ("sprite_scale", "f32"),
-    ("_pad9", "f32"),
-    ("_pad10", "f32"),
+    ("shell_repel", "f32"),
+    ("shell_mid", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -627,13 +636,16 @@ impl SimParams {
             signal_basal: cfg.signal_basal,
             signal_fed: cfg.signal_fed,
             sprite_scale: cfg.sprite_scale,
-            _pad9: 0.0,
-            _pad10: 0.0,
+            shell_repel: cfg.shell_repel,
+            shell_mid: cfg.shell_mid.clamp(0.05, 0.99),
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
 
 
 
