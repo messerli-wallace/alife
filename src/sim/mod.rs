@@ -67,6 +67,8 @@ impl Stats {
 pub struct Sim {
     pub cfg: SimConfig,
     pub params: SimParams,
+    /// Genome pool element type, needed to decode readbacks.
+    use_f16: bool,
 
     // --- buffers ---------------------------------------------------------
     // These are the canonical handles for every GPU resource. Bind groups hold
@@ -574,6 +576,7 @@ impl Sim {
         let sim = Self {
             cfg,
             params,
+            use_f16: gpu.use_f16,
             particles,
             accel,
             intent,
@@ -1053,8 +1056,70 @@ impl Sim {
         out
     }
 
+    /// Read back the genome pool (debugging / headless metrics).
+    ///
+    /// Guard this by pool size: at 1 M slots it is ~1.5 GB of f32.
+    pub fn read_genomes(&mut self) -> Vec<f32> {
+        let size = self.genomes.size();
+        if size > 64 << 20 {
+            return Vec::new();
+        }
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("genomes_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("genomes_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.genomes, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return Vec::new();
+        }
+        let out = match slice.get_mapped_range() {
+            Ok(d) => {
+                if self.use_f16 {
+                    d.chunks_exact(2)
+                        .map(|b| half::f16::from_bits(u16::from_le_bytes([b[0], b[1]])).to_f32())
+                        .collect()
+                } else {
+                    bytemuck::cast_slice(&d).to_vec()
+                }
+            }
+            Err(_) => Vec::new(),
+        };
+        staging.unmap();
+        out
+    }
+
     /// Read back the whole particle array (debugging / headless metrics).
+    ///
+    /// Retries once: a mapped read can fail transiently, and returning an empty
+    /// vector made the headless summary report "population extinct" on a run
+    /// that was perfectly healthy.
     pub fn read_particles(&mut self) -> Vec<Particle> {
+        let first = self.read_particles_once();
+        if first.is_empty() {
+            self.read_particles_once()
+        } else {
+            first
+        }
+    }
+
+    fn read_particles_once(&mut self) -> Vec<Particle> {
         let size = self.particles.size();
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles_read"),

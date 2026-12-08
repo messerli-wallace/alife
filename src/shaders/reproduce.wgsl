@@ -49,6 +49,16 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   // act on *when* a lineage divides, not just on whether it can afford to.
   if (gate[i] < p.div_gate) { return; }
 
+  // Copy fidelity: the lineage pays energy for a lower error rate, so the
+  // mutation rate is a phenotype under selection rather than a constant.
+  let fid = clamp(G(pt.genome * GENOME_STRIDE + OFF_FIDELITY), 0.0, 1.0);
+  let div_cost = p.repro_cost + p.fidelity_cost * fid;
+  if (pt.energy <= div_cost) { return; }
+  let mrate = p.mutation_rate * (1.0 - p.fidelity_mutation * fid);
+  // Traits mutate at a lower *magnitude* rather than less often: frequent small
+  // moves still allow drift and recovery, while high fidelity narrows the step.
+  let mfac = 1.0 - p.fidelity_mutation * fid;
+
   let roll = rand01(pt.seed ^ (p.tick * 0x9E3779B9u) ^ 0xA5A5A5A5u);
   if (roll >= p.repro_rate * p.dt) { return; }
 
@@ -84,37 +94,46 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     let dst = child_gid * GENOME_STRIDE;
     for (var g = 0u; g < GENOME_USED; g++) {
       var w = G(src + g);
-      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL) {
+      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
-        if (rand01(h) < p.mutation_rate) {
+        if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
           w = clamp(w + mag * p.mutation_scale, -6.0, 6.0);
         }
       }
       setG(dst + g, w);
     }
-    // Expression genes mutate too, so a lineage can amplify or mute its brain
-    // and its voice. Both are clamped to a sane range.
+    // Expression genes drift every birth, scaled by copy fidelity: a faithful
+    // lineage takes small steps, a sloppy one takes big ones.
     setG(dst + OFF_GAIN, clamp(
-      G(src + OFF_GAIN) + (rand01(hash_u32(rng ^ 0x6A1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+      G(src + OFF_GAIN) + (rand01(hash_u32(rng ^ 0x6A1Eu)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       2.0,
     ));
     setG(dst + OFF_EMIT, clamp(
-      G(src + OFF_EMIT) + (rand01(hash_u32(rng ^ 0x5187u)) * 2.0 - 1.0) * p.mutation_scale,
+      G(src + OFF_EMIT) + (rand01(hash_u32(rng ^ 0x5187u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       2.0,
     ));
     setG(dst + OFF_DIET, clamp(
-      G(src + OFF_DIET) + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+      G(src + OFF_DIET) + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       1.0,
     ));
     setG(dst + OFF_CRAWL, clamp(
-      G(src + OFF_CRAWL) + (rand01(hash_u32(rng ^ 0xC2A1u)) * 2.0 - 1.0) * p.mutation_scale,
+      G(src + OFF_CRAWL) + (rand01(hash_u32(rng ^ 0xC2A1u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       1.0,
     ));
+    // Fidelity drifts rarely: a trait that sets the error rate cannot itself
+    // mutate as fast as the errors it controls, or it could never hold a value.
+    if (rand01(hash_u32(rng ^ 0x71F1u)) < 0.01) {
+      setG(dst + OFF_FIDELITY, clamp(
+        G(src + OFF_FIDELITY) + (rand01(hash_u32(rng ^ 0x4C1Fu)) * 2.0 - 1.0) * p.mutation_scale,
+        0.0,
+        1.0,
+      ));
+    }
     // Species drifts rarely and only a little, so clades stay recognisable.
     var sp = G(src + OFF_SPECIES);
     if (rand01(hash_u32(rng ^ 0xDEADBEEFu)) < 0.01) {
@@ -138,7 +157,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.05);
   // Buds start at rest so they accrete onto the parent rather than drifting off.
   child.vel = pt.vel * 0.1;
-  child.energy = (pt.energy - p.repro_cost) * 0.5;
+  child.energy = (pt.energy - div_cost) * 0.5;
   child.genome = child_gid;
   child.seed = hash_u32(pt.seed ^ 0x9E3779B9u ^ p.tick);
   child.flags = FLAG_ALIVE;

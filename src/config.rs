@@ -54,6 +54,10 @@ pub const OFF_EMIT: usize = 2;
 pub const OFF_DIET: usize = 3;
 /// How hard this lineage chases food. 0 = drifter, 1 = committed crawler.
 pub const OFF_CRAWL: usize = 4;
+/// Copy fidelity, 0..1. Higher costs energy at every division and suppresses
+/// mutation, so a lineage can buy a lower error rate — the error threshold is
+/// something selection sets rather than something the simulation imposes.
+pub const OFF_FIDELITY: usize = 5;
 pub const OFF_W1: usize = 8;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
@@ -152,6 +156,12 @@ pub struct SimConfig {
 
     pub mutation_rate: f32,
     pub mutation_scale: f32,
+    /// Energy charged per division per unit of the lineage's fidelity gene.
+    pub fidelity_cost: f32,
+    /// Fraction of the mutation rate removed at fidelity = 1.
+    pub fidelity_mutation: f32,
+    /// Starting value of the fidelity gene for every founder (0..1).
+    pub fidelity_init: f32,
 
     // --- field layer --------------------------------------------------------
     /// Field cell size as a multiple of the interaction radius.
@@ -302,6 +312,13 @@ impl Default for SimConfig {
 
             mutation_rate: 0.02,
             mutation_scale: 0.15,
+            // Mild by default: 5% of a division's energy at full fidelity for
+            // half the mutation rate. Stronger settings are a real tradeoff, but
+            // at 0.25 / 0.9 the default ecology starves out (the extra cost
+            // throttles births).
+            fidelity_cost: 0.05,
+            fidelity_mutation: 0.5,
+            fidelity_init: 0.5,
 
             field_cell_scale: 1.0,
             diffusion: [0.20, 1.20, 0.15],
@@ -489,6 +506,10 @@ pub struct SimParams {
 
     pub mutation_rate: f32,
     pub mutation_scale: f32,
+    pub fidelity_cost: f32,
+    pub fidelity_mutation: f32,
+    pub _padm0: f32,
+    pub _padm1: f32,
     pub genome_capacity: u32,
     pub grid_w: u32,
 
@@ -613,6 +634,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("repro_cost", "f32"),
     ("mutation_rate", "f32"),
     ("mutation_scale", "f32"),
+    ("fidelity_cost", "f32"),
+    ("fidelity_mutation", "f32"),
+    ("_padm0", "f32"),
+    ("_padm1", "f32"),
     ("genome_capacity", "u32"),
     ("grid_w", "u32"),
     ("grid_h", "u32"),
@@ -701,6 +726,10 @@ impl SimParams {
 
             mutation_rate: cfg.mutation_rate,
             mutation_scale: cfg.mutation_scale,
+            fidelity_cost: cfg.fidelity_cost,
+            fidelity_mutation: cfg.fidelity_mutation,
+            _padm0: 0.0,
+            _padm1: 0.0,
             genome_capacity: cfg.genome_capacity,
             grid_w: cfg.grid_dim(),
 

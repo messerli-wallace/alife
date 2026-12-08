@@ -31,6 +31,9 @@ OPTIONS:
   --signal-diffusion F Diffusion of the signal channel per second
   --signal-decay F     Decay of the signal channel per second
   --colour-gain F      Attraction to a lineage's own colour channel (4..7)
+  --div-gate F         Division gate threshold (default 0.5)
+  --fidelity-cost F    Energy per division per unit of copy fidelity
+  --fidelity-mutation F Fraction of mutation removed at fidelity 1
   --neighbours F       Expected neighbours per creature (default 22)
   --radius F           Interaction radius (default 0.012)
   --damping F          Velocity drag per second (default 3)
@@ -77,6 +80,9 @@ pub struct Args {
     pub signal_decay: Option<f32>,
     pub colour_gain: Option<f32>,
     pub div_gate: Option<f32>,
+    pub fidelity_cost: Option<f32>,
+    pub fidelity_mutation: Option<f32>,
+    pub fidelity_init: Option<f32>,
     pub chemotaxis: Option<f32>,
     pub pop_fill: Option<f32>,
     pub theme: Option<String>,
@@ -141,6 +147,11 @@ impl Args {
                 "--signal-decay" => a.signal_decay = Some(need("--signal-decay")?.parse()?),
                 "--colour-gain" => a.colour_gain = Some(need("--colour-gain")?.parse()?),
                 "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
+                "--fidelity-cost" => a.fidelity_cost = Some(need("--fidelity-cost")?.parse()?),
+                "--fidelity-mutation" => {
+                    a.fidelity_mutation = Some(need("--fidelity-mutation")?.parse()?)
+                }
+                "--fidelity-init" => a.fidelity_init = Some(need("--fidelity-init")?.parse()?),
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
                 "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
                 "--theme" => a.theme = Some(need("--theme")?),
@@ -283,6 +294,15 @@ impl Args {
         }
         if let Some(v) = self.div_gate {
             cfg.div_gate = v;
+        }
+        if let Some(v) = self.fidelity_cost {
+            cfg.fidelity_cost = v;
+        }
+        if let Some(v) = self.fidelity_mutation {
+            cfg.fidelity_mutation = v;
+        }
+        if let Some(v) = self.fidelity_init {
+            cfg.fidelity_init = v;
         }
         if let Some(v) = self.beta {
             cfg.beta = v.clamp(0.05, 0.95);

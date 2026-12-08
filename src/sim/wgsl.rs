@@ -30,6 +30,7 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("OFF_EMIT", OFF_EMIT);
     c!("OFF_DIET", OFF_DIET);
     c!("OFF_CRAWL", OFF_CRAWL);
+    c!("OFF_FIDELITY", OFF_FIDELITY);
     c!("OFF_W1", OFF_W1);
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);

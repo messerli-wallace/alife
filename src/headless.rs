@@ -308,13 +308,16 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     }
 
     let gates = sim.read_gate();
+    // Fidelity is a gene, not a Particle field, so read the pool (small pools
+    // only; read_genomes returns empty above 64 MB).
+    let genomes = sim.read_genomes();
     let alive: Vec<_> = parts
         .iter()
         .filter(|p| (p.flags & crate::sim::FLAG_ALIVE) != 0)
         .collect();
     if !alive.is_empty() {
         let (mut sx, mut sy, mut ss) = (0.0f64, 0.0f64, 0.0f64);
-        let (mut emit, mut crawl) = (0.0f64, 0.0f64);
+        let (mut emit, mut crawl, mut crawl2) = (0.0f64, 0.0f64, 0.0f64);
         let mut distinct = std::collections::HashSet::new();
         for p in &alive {
             sx += p.pos[0] as f64;
@@ -322,12 +325,14 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             ss += (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]) as f64;
             emit += p.emit as f64;
             crawl += p.crawl as f64;
+            crawl2 += (p.crawl * p.crawl) as f64;
             distinct.insert(p.genome);
         }
         let n = alive.len() as f64;
         // Division gate: how open is it on average, and what share of cells is
         // above the threshold? A gate that evolves shut is a real outcome.
         let (mut gsum, mut gfire, mut gn) = (0.0f64, 0.0f64, 0.0f64);
+        let (mut fsum, mut fn_) = (0.0f64, 0.0f64);
         for (i, p) in parts.iter().enumerate() {
             if p.flags & crate::sim::FLAG_ALIVE == 0 {
                 continue;
@@ -339,10 +344,16 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                     gfire += 1.0;
                 }
             }
+            let gi = p.genome as usize * crate::config::GENOME_STRIDE
+                + crate::config::OFF_FIDELITY;
+            if let Some(f) = genomes.get(gi) {
+                fsum += *f as f64;
+                fn_ += 1.0;
+            }
         }
         println!(
             "final: pop {} centroid ({:.3}, {:.3}) mean |v| {:.4} distinct genomes {} \
-             mean emit {:.3} crawl {:.3} gate {:.3} firing {:.0}%",
+             mean emit {:.3} crawl {:.3} sd(crawl) {:.3} gate {:.3} firing {:.0}% fid {:.2}",
             alive.len(),
             sx / n,
             sy / n,
@@ -350,8 +361,10 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             distinct.len(),
             emit / n,
             crawl / n,
+            (crawl2 / n - (crawl / n) * (crawl / n)).max(0.0).sqrt(),
             if gn > 0.0 { gsum / gn } else { 0.0 },
-            if gn > 0.0 { 100.0 * gfire / gn } else { 0.0 }
+            if gn > 0.0 { 100.0 * gfire / gn } else { 0.0 },
+            if fn_ > 0.0 { fsum / fn_ } else { 0.0 }
         );
 
         // Are creatures actually sitting on the good ground? Fertility is the

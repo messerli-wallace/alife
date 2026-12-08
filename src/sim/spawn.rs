@@ -122,7 +122,7 @@ fn fertility_at(cx: u32, cy: u32, res: u32, seed: u32) -> f32 {
 }
 
 /// One random genome: a species tag, an affinity row, and small MLP weights.
-pub fn random_genome(rng: &mut Rng) -> Vec<f32> {
+pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     let mut g = vec![0.0f32; GENOME_STRIDE];
 
     g[OFF_SPECIES] = rng.range(0.0, N_SPECIES as f32 - 0.001);
@@ -130,6 +130,9 @@ pub fn random_genome(rng: &mut Rng) -> Vec<f32> {
     g[OFF_EMIT] = 1.0;
     g[OFF_DIET] = 0.5;
     g[OFF_CRAWL] = 0.5;
+    // Start at the configured fidelity: accurate copies cost energy, so the
+    // value a lineage settles on is something selection decides.
+    g[OFF_FIDELITY] = fidelity.clamp(0.0, 1.0);
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.
@@ -173,7 +176,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
     // --- genomes ------------------------------------------------------------
     let mut genomes = vec![0.0f32; cap * GENOME_STRIDE];
     for g in 0..n_gen {
-        let dna = random_genome(&mut rng);
+        let dna = random_genome(&mut rng, cfg.fidelity_init);
         genomes[g * GENOME_STRIDE..(g + 1) * GENOME_STRIDE].copy_from_slice(&dna);
     }
 

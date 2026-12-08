@@ -148,6 +148,20 @@ population then ages out to a couple of hundred instead of growing to 10k, which
 is how the gate is tested. On the field-only world it evolves open — mean 0.66,
 75% firing — and on the default world it sits near 0.53.
 
+### Copy fidelity
+
+Every genome carries a `fidelity` gene in `[0, 1]`. Dividing costs
+`repro_cost + fidelity_cost × fidelity` extra energy, and mutations shrink with
+fidelity: weight mutations get rarer, trait mutations get smaller. The gene
+itself drifts on only 1% of births, because a trait that sets the error rate
+cannot mutate as fast as the errors it controls.
+
+Measured with `--mutation-rate 0.3 --fidelity-init 1.0 --fidelity-cost 0`:
+`--fidelity-mutation 0.9` gives `sd(crawl) 0.043`, `0.0` gives `0.219` — a 5×
+narrowing of the trait distribution for the lineages that pay. The defaults are
+mild (`fidelity_cost 0.05`, `fidelity_mutation 0.5`, init 0.5); at `0.25 / 0.9`
+the extra division cost throttles births and the default ecology dies out.
+
 ### The genome pool
 
 Each creature's genome lives in a pool slot, referenced by `genome_id`. A
