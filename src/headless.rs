@@ -156,6 +156,79 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
     })
 }
 
+/// Kinship-clustered structure: group by lineage tag, then measure how far each
+/// clade is spread out. This separates "is this connected blob one family" (no)
+/// from "does a family hold together as a body" (the actual question).
+struct CladeStats {
+    clades: usize,
+    median_size: f32,
+    /// Median clade radius of gyration, normalised by the world half-extent.
+    median_spread: f32,
+    /// Share of particles belonging to a clade tighter than a quarter of the world.
+    compact_share: f32,
+}
+
+fn analyse_clades(cfg: &SimConfig, ps: &[Particle]) -> Option<CladeStats> {
+    #[derive(Default, Clone, Copy)]
+    struct Acc {
+        n: f64,
+        sx: f64,
+        sy: f64,
+    }
+    let mut groups: HashMap<u32, Acc> = HashMap::new();
+    for p in ps.iter().filter(|p| p.flags & FLAG_ALIVE != 0) {
+        let e = groups.entry(p.tag).or_default();
+        e.n += 1.0;
+        e.sx += p.pos[0] as f64;
+        e.sy += p.pos[1] as f64;
+    }
+    if groups.is_empty() {
+        return None;
+    }
+
+    // Second pass for variance around each clade's centroid.
+    let centroids: HashMap<u32, [f64; 2]> = groups
+        .iter()
+        .map(|(t, a)| (*t, [a.sx / a.n, a.sy / a.n]))
+        .collect();
+    let mut var: HashMap<u32, f64> = HashMap::new();
+    for p in ps.iter().filter(|p| p.flags & FLAG_ALIVE != 0) {
+        let c = centroids[&p.tag];
+        let dx = p.pos[0] as f64 - c[0];
+        let dy = p.pos[1] as f64 - c[1];
+        *var.entry(p.tag).or_insert(0.0) += dx * dx + dy * dy;
+    }
+
+    let world = cfg.world_half.max(1e-6) as f64;
+    let mut sizes: Vec<f64> = Vec::new();
+    let mut spreads: Vec<f64> = Vec::new();
+    let mut compact_particles = 0.0f64;
+    let mut total = 0.0f64;
+    for (t, a) in &groups {
+        let r = (var.get(t).copied().unwrap_or(0.0) / a.n).sqrt() / world;
+        sizes.push(a.n);
+        spreads.push(r);
+        total += a.n;
+        if r < 0.25 {
+            compact_particles += a.n;
+        }
+    }
+    sizes.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    spreads.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let med = |v: &[f64]| v.get(v.len() / 2).copied().unwrap_or(0.0);
+
+    Some(CladeStats {
+        clades: groups.len(),
+        median_size: med(&sizes) as f32,
+        median_spread: med(&spreads) as f32,
+        compact_share: if total > 0.0 {
+            (compact_particles / total) as f32
+        } else {
+            0.0
+        },
+    })
+}
+
 pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     let backend = Backend::parse(args.backend.as_deref().unwrap_or("auto"))?;
     let gpu = Gpu::new(backend)?;
@@ -188,6 +261,12 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 // Body structure: sampled far less often than the counters.
                 if (i + 1) % body_every == 0 {
                     let snap = sim.read_particles();
+                    if let Some(cl) = analyse_clades(&cfg, &snap) {
+                        println!(
+                            "  clades {}  median size {:.0}  median spread {:.2}  compact {:.0}%",
+                            cl.clades, cl.median_size, cl.median_spread, cl.compact_share * 100.0
+                        );
+                    }
                     if let Some(b) = analyse_bodies(&cfg, &snap) {
                         println!(
                             "  bodies {}  mean size {:.1}  largest {}  Fst(crawl) {:.2}  Fst(diet) {:.2}",
@@ -368,6 +447,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
 
 
 
