@@ -60,7 +60,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     let dst = child_gid * GENOME_STRIDE;
     for (var g = 0u; g < GENOME_USED; g++) {
       var w = G(src + g);
-      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET) {
+      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < p.mutation_rate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -83,6 +83,11 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     ));
     setG(dst + OFF_DIET, clamp(
       G(src + OFF_DIET) + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_CRAWL, clamp(
+      G(src + OFF_CRAWL) + (rand01(hash_u32(rng ^ 0xC2A1u)) * 2.0 - 1.0) * p.mutation_scale,
       0.0,
       1.0,
     ));
@@ -117,6 +122,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.species = species;
   child.emit = clamp(G(gbase + OFF_EMIT), 0.0, 2.0);
   child.diet = clamp(G(gbase + OFF_DIET), 0.0, 1.0);
+  child.crawl = clamp(G(gbase + OFF_CRAWL), 0.0, 1.0);
   child.age = 0u;
 
   pt.energy = child.energy;
@@ -129,6 +135,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   atomicAdd(&stats[STAT_BIRTHS], 1u);
 }
+
 
 
 

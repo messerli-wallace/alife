@@ -374,6 +374,29 @@ the same time — which is the first time this project has improved structure an
 population together. At 6 000 ticks on 12 000 slots the result reads as colonies
 of distinct rounded bodies with voids between them.
 
+### Crawl strength is now a gene
+
+`crawl` ∈ [0,1] scales how hard a lineage follows the food gradient (0 = drifter,
+1 = committed crawler), stored on the particle like `diet` so the hot loop needs no
+genome read. Moving already costs energy through `move_cost`, so speed and economy
+are traded against each other.
+
+It is heritable and it moves — but *down* at the default settings: mean crawl
+falls 0.50 → 0.31 over 12 000 ticks, because food regrows where you already stand,
+so sitting still is the winning strategy.
+
+That is not a dead end, it is a switch, and the switch is food renewal:
+
+| `--sun-rate` (renewal) | mean crawl after 12k ticks |
+| --- | --- |
+| 0.90 (fast) | 0.31 |
+| 0.45 | 0.70 |
+| 0.25 (slow) | 0.86 |
+
+Crawling is selected for exactly when standing still exhausts your patch, and
+selected away when it does not. That is the first clean demonstration in this
+project of an ecological parameter changing which behaviour evolves.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

@@ -270,6 +270,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     let mut stats = crate::sim::Stats::default();
     let (mut attack, mut emit) = (0.5f32, 0.5f32);
     let mut diet = 0.5f32;
+    let mut crawl = 0.5f32;
 
     for f in 0..frames {
         let ticks = ticks_for(f, frames);
@@ -280,10 +281,11 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if let Some(s) = sim.read_stats() {
                 stats = s;
             }
-            let (_force, a, e, d) = sim.read_intent_means();
+            let (_force, a, e, d, cr) = sim.read_intent_means();
             attack = a;
             emit = e;
             diet = d;
+            crawl = cr;
         }
 
         // --- render -------------------------------------------------------
@@ -375,6 +377,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             ("ATTACK", line(attack)),
             ("EMIT", line(emit)),
             ("DIET", line(diet)),
+            ("CRAWL", line(crawl)),
         ];
 
         // Panel spans the widest line plus the title block.
@@ -453,3 +456,4 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     println!("wrote {}", Path::new(&out).display());
     Ok(())
 }
+

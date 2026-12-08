@@ -35,7 +35,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         if (i + 1) % every == 0 {
             if let Some(s) = sim.read_stats() {
                 let (food, signal, toxin) = sim.read_field_means();
-                let (_force, attack, emit, _diet) = sim.read_intent_means();
+                let (_force, attack, emit, _diet, _crawl) = sim.read_intent_means();
                 let elapsed = start.elapsed().as_secs_f64();
                 let tps = (i + 1) as f64 / elapsed;
                 println!(
@@ -66,26 +66,27 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         .collect();
     if !alive.is_empty() {
         let (mut sx, mut sy, mut ss) = (0.0f64, 0.0f64, 0.0f64);
-        let (mut emit, mut gain) = (0.0f64, 0.0f64);
+        let (mut emit, mut crawl) = (0.0f64, 0.0f64);
         let mut distinct = std::collections::HashSet::new();
         for p in &alive {
             sx += p.pos[0] as f64;
             sy += p.pos[1] as f64;
             ss += (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]) as f64;
             emit += p.emit as f64;
+            crawl += p.crawl as f64;
             distinct.insert(p.genome);
         }
         let n = alive.len() as f64;
-        let _ = &mut gain;
         println!(
             "final: pop {} centroid ({:.3}, {:.3}) mean |v| {:.4} distinct genomes {} \
-             mean emit {:.3}",
+             mean emit {:.3} crawl {:.3}",
             alive.len(),
             sx / n,
             sy / n,
             (ss / n).sqrt(),
             distinct.len(),
-            emit / n
+            emit / n,
+            crawl / n
         );
 
         // Are creatures actually sitting on the good ground? Fertility is the
@@ -199,6 +200,9 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
+
+
 
 
 

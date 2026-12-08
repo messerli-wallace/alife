@@ -42,6 +42,8 @@ pub const OFF_EMIT: usize = 2;
 /// Foraging tradeoff: high = eats fast but is toxin-sensitive, low = slow but
 /// tolerant. This is what gives a niche something to reward.
 pub const OFF_DIET: usize = 3;
+/// How hard this lineage chases food. 0 = drifter, 1 = committed crawler.
+pub const OFF_CRAWL: usize = 4;
 pub const OFF_W1: usize = 8;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
@@ -602,6 +604,9 @@ impl SimParams {
         }
     }
 }
+
+
+
 
 
 

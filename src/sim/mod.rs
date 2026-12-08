@@ -822,7 +822,7 @@ impl Sim {
     /// Mean attack and emit intent across live particles, plus mean steering
     /// magnitude. This is the readout that says whether brains are actually
     /// deciding anything.
-    pub fn read_intent_means(&mut self) -> (f32, f32, f32, f32) {
+    pub fn read_intent_means(&mut self) -> (f32, f32, f32, f32, f32) {
         let size = self.intent.size();
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("intent_read"),
@@ -863,16 +863,16 @@ impl Sim {
         };
 
         let Some(intent_bytes) = read(&staging) else {
-            return (0.0, 0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0, 0.0);
         };
         let Some(part_bytes) = read(&parts_staging) else {
-            return (0.0, 0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0, 0.0);
         };
         let intents: &[[f32; 4]] = bytemuck::cast_slice(&intent_bytes);
         let parts: &[Particle] = bytemuck::cast_slice(&part_bytes);
 
-        let (mut attack, mut emit, mut force, mut diet, mut n) =
-            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (mut attack, mut emit, mut force, mut diet, mut crawl, mut n) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for (p, it) in parts.iter().zip(intents.iter()) {
             if (p.flags & FLAG_ALIVE) == 0 {
                 continue;
@@ -881,16 +881,18 @@ impl Sim {
             attack += it[2] as f64;
             emit += it[3] as f64;
             diet += p.diet as f64;
+            crawl += p.crawl as f64;
             n += 1.0;
         }
         if n == 0.0 {
-            return (0.0, 0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0, 0.0);
         }
         (
             (force / n) as f32,
             (attack / n) as f32,
             (emit / n) as f32,
             (diet / n) as f32,
+            (crawl / n) as f32,
         )
     }
 
@@ -1020,6 +1022,7 @@ impl Sim {
         out
     }
 }
+
 
 
 

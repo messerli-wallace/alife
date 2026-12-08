@@ -22,6 +22,9 @@ pub struct Particle {
     pub emit: f32,
     /// Foraging strategy in [0,1]: fast-and-fragile to slow-and-tough.
     pub diet: f32,
+    /// How hard this lineage chases food in [0,1] (0 = drifter, 1 = crawler).
+    pub crawl: f32,
+    pub _pad3: u32,
     /// Ticks lived; drives ageing death.
     pub age: u32,
 }
@@ -35,7 +38,7 @@ pub struct Instance {
     pub color: [u8; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<Particle>() == 64);
+const _: () = assert!(std::mem::size_of::<Particle>() == 72);
 const _: () = assert!(std::mem::size_of::<Instance>() == 16);
 
 /// Small, fast, deterministic RNG so runs are reproducible from `--seed`.
@@ -125,6 +128,7 @@ pub fn random_genome(rng: &mut Rng) -> Vec<f32> {
     g[OFF_GAIN] = 1.0;
     g[OFF_EMIT] = 1.0;
     g[OFF_DIET] = 0.5;
+    g[OFF_CRAWL] = 0.5;
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.
@@ -198,6 +202,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             emit: 1.0,
             age: rng.next_u32() % cfg.lifespan.max(1),
             diet: 0.5,
+            crawl: 0.5,
+            _pad3: 0,
         };
     }
 
@@ -239,6 +245,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
 
 
 

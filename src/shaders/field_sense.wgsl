@@ -102,7 +102,10 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let sat = 1.0 / (1.0 + here.y * p.signal_saturation);
   let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
              - vec2f(tgx, tgy) * p.toxin_repel;
-  accel[idx] += vec2f(gx, gy) * p.chemotaxis + social;
+  // How hard this lineage chases food is itself evolvable: 0 sits still, 1 runs.
+  // Moving costs energy (move_cost), so the two are traded against each other.
+  let crawl = p.chemotaxis * (2.0 * pt.crawl);
+  accel[idx] += vec2f(gx, gy) * crawl + social;
 
   perception[idx * PERCEPTION_STRIDE + 2u] = vec4f(
     here.x / p.food_max,

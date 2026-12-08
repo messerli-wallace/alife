@@ -29,6 +29,7 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("OFF_GAIN", OFF_GAIN);
     c!("OFF_EMIT", OFF_EMIT);
     c!("OFF_DIET", OFF_DIET);
+    c!("OFF_CRAWL", OFF_CRAWL);
     c!("OFF_W1", OFF_W1);
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);
@@ -111,6 +112,8 @@ struct Particle {
   species: u32,
   emit: f32,                // signal emission rate (evolved)
   diet: f32,                // foraging tradeoff: fast-and-fragile .. slow-and-tough
+  crawl: f32,               // how hard this lineage chases food (evolved)
+  _pad3: u32,
   age: u32,                 // ticks lived; drives ageing death
 };
 
@@ -146,6 +149,7 @@ fn field_cell(pos: vec2f) -> u32 {
   return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;
+
 
 
 
