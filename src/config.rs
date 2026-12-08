@@ -55,12 +55,24 @@ pub const GENOME_USED: usize = OFF_B2 + BRAIN_OUT;
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 
 // --- field channels --------------------------------------------------------
-// A cell holds four chemicals. Food is consumed by grazing; signal and toxin
-// are emitted by metabolism and only matter as things a nervous system can
-// smell.
+// The field is a tensor: every cell holds FIELD_CHANNELS floats laid out
+// contiguously (`cell * FIELD_CHANNELS + channel`). It is a communication
+// substrate, not just four chemicals — a particle can deposit into any channel
+// and its neighbours pick it up by diffusion. That is what gives structure a
+// length scale set by sqrt(diffusion / decay) rather than by the interaction
+// radius.
+//
+// Channels 0..3 keep the original roles so the existing ecology is unchanged:
+// food is consumed by grazing, signal and toxin are emitted by metabolism, and
+// the 4th is habitat fertility. 4..8 are free: nothing writes them until the
+// brain learns to (see TODO.md step 3).
+pub const FIELD_CHANNELS: u32 = 8;
+
 pub const CH_FOOD: u32 = 0;
 pub const CH_SIGNAL: u32 = 1;
 pub const CH_TOXIN: u32 = 2;
+/// Habitat fertility. Not a chemical: set once at init, never diffuses or decays.
+pub const CH_FERT: u32 = 3;
 
 /// Number of `vec4f` written per particle by the perception passes.
 pub const PERCEPTION_STRIDE: usize = 4;
@@ -134,6 +146,9 @@ pub struct SimConfig {
     pub diffusion: [f32; 3],
     /// Decay per second, per channel.
     pub decay: [f32; 3],
+    /// Diffusion and decay for the free field channels (4..8).
+    pub diffusion_extra: f32,
+    pub decay_extra: f32,
     /// Maximum food a single cell can hold.
     pub food_max: f32,
     /// Food a creature can strip from its cell per second (capped by supply).
@@ -246,7 +261,7 @@ impl Default for SimConfig {
             radius: 0.012,
             beta: 0.3,
 
-            force_scale: 0.0,
+            force_scale: 0.4,
             brain_scale: 0.25,
             max_speed: 0.08,
             damping: 3.0,
@@ -266,25 +281,29 @@ impl Default for SimConfig {
             mutation_scale: 0.15,
 
             field_cell_scale: 1.0,
-            diffusion: [0.20, 0.10, 2.0],
-            decay: [0.02, 0.5, 0.15],
+            diffusion: [0.20, 1.20, 0.15],
+            decay: [0.02, 1.80, 0.50],
+            // Free channels: a slow, long-range default so a deposited signal
+            // spreads several cells before fading (length ~ sqrt(D/decay)).
+            diffusion_extra: 0.20,
+            decay_extra: 0.25,
             food_max: 4.0,
             graze_rate: 0.5,
             half_sat: 0.5,
             food_energy: 1.0,
-            signal_rate: 1.0,
+            signal_rate: 0.5,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
             attack_cost: 0.10,
             lifespan: 900,
             fertility_contrast: 0.9,
-            toxin_rate: 0.25,
+            toxin_rate: 0.02,
             toxin_damage: 0.5,
             toxin_threshold: 0.18,
             signal_attract: 2.0,
-            signal_saturation: 0.5,
-            toxin_repel: 3.0,
+            signal_saturation: 2.0,
+            toxin_repel: 0.8,
             signal_basal: 1.0,
             signal_fed: 0.6,
             sprite_scale: 1.0,
@@ -296,8 +315,8 @@ impl Default for SimConfig {
             biomass: 0.0,
             bud_density: 0.0,
             bud_energy: 0.25,
-            kin_attract: 0.0,
-            kin_repel: 0.0,
+            kin_attract: 1.0,
+            kin_repel: 1.1,
             crawl_ramp: 80.0,
 
             gc_interval: 10,
@@ -461,6 +480,10 @@ pub struct SimParams {
     // --- field layer --------------------------------------------------------
     pub field_res: u32,
     pub field_cells: u32,
+    pub field_channels: u32,
+    pub _padf0: u32,
+    pub _padf1: u32,
+    pub _padf2: u32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -517,8 +540,11 @@ pub struct SimParams {
     /// Repulsion between unrelated lineages.
     pub kin_repel: f32,
     pub crawl_ramp: f32,
-    pub _pad15: f32,
-    pub _pad16: f32,
+    /// Diffusion and decay for the free field channels (4..8). Kept separate
+    /// from the three chemistry channels so the tensor can hold slow, long-range
+    /// signals without changing food/toxin behaviour.
+    pub diffusion_extra: f32,
+    pub decay_extra: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -560,6 +586,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("inv_neighbours", "f32"),
     ("field_res", "u32"),
     ("field_cells", "u32"),
+    ("field_channels", "u32"),
+    ("_padf0", "u32"),
+    ("_padf1", "u32"),
+    ("_padf2", "u32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -594,8 +624,8 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("kin_attract", "f32"),
     ("kin_repel", "f32"),
     ("crawl_ramp", "f32"),
-    ("_pad15", "f32"),
-    ("_pad16", "f32"),
+    ("diffusion_extra", "f32"),
+    ("decay_extra", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -647,6 +677,10 @@ impl SimParams {
 
             field_res: fgrid.0,
             field_cells: fgrid.0 * fgrid.0,
+            field_channels: FIELD_CHANNELS,
+            _padf0: 0,
+            _padf1: 0,
+            _padf2: 0,
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 
@@ -685,13 +719,14 @@ impl SimParams {
             kin_attract: cfg.kin_attract,
             kin_repel: cfg.kin_repel,
             crawl_ramp: cfg.crawl_ramp.max(1.0),
-            _pad15: 0.0,
-            _pad16: 0.0,
+            diffusion_extra: cfg.diffusion_extra,
+            decay_extra: cfg.decay_extra.max(0.0),
 
             attract: cfg.attract,
         }
     }
 }
+
 
 
 

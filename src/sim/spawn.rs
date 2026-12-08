@@ -230,7 +230,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
     let cells = cfg.field_cells() as usize;
     let res = cfg.field_grid().0;
     let contrast = cfg.fertility_contrast.clamp(0.0, 1.0);
-    let mut field = vec![0.0f32; cells * 4];
+    let stride = FIELD_CHANNELS as usize;
+    let mut field = vec![0.0f32; cells * stride];
     for cy in 0..res {
         for cx in 0..res {
             let c = (cy * res + cx) as usize;
@@ -239,8 +240,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             // map has refuges rather than a gentle gradient.
             let n = fertility_at(cx, cy, res, cfg.seed ^ 0x1CE_5EED);
             let fertility = 1.0 + contrast * (n * 2.0 - 1.0);
-            field[c * 4] = cfg.food_max * 0.5 * fertility;
-            field[c * 4 + 3] = fertility;
+            field[c * stride + CH_FOOD as usize] = cfg.food_max * 0.5 * fertility;
+            field[c * stride + CH_FERT as usize] = fertility;
         }
     }
 

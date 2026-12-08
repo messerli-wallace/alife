@@ -7,7 +7,7 @@
 pub mod spawn;
 pub mod wgsl;
 
-use crate::config::{SimConfig, SimParams, GENOME_STRIDE};
+use crate::config::{SimConfig, SimParams, FIELD_CHANNELS, GENOME_STRIDE, CH_FOOD, CH_SIGNAL, CH_TOXIN};
 use crate::gpu::{Gpu, storage_entry, uniform_entry};
 use spawn::{Instance, Particle};
 use std::sync::mpsc;
@@ -77,8 +77,8 @@ pub struct Sim {
     /// Predation ledger: `[2i]` energy gained this tick, `[2i+1]` energy lost.
     bite: wgpu::Buffer,
     perception: wgpu::Buffer,
-    /// Current chemistry grid (`vec4f` per cell) — read by particles and the
-    /// field renderer.
+    /// Current field tensor, `FIELD_CHANNELS` floats per cell — read by particles
+    /// and the field renderer.
     pub field: wgpu::Buffer,
     /// Scratch grid written by the diffusion pass, then copied back into
     /// `field`. A copy is cheaper than ping-ponging every bind group.
@@ -328,7 +328,8 @@ impl Sim {
             n_cells * cfg.cell_capacity as u64 * 4,
         );
 
-        let field_bytes = cfg.field_grid().0 as u64 * cfg.field_grid().0 as u64 * 16;
+        let field_floats = cfg.field_cells() as u64 * FIELD_CHANNELS as u64;
+        let field_bytes = field_floats * 4;
         let field = crate::gpu::storage_init(
             device,
             &queue,
@@ -337,14 +338,8 @@ impl Sim {
             field_bytes,
         );
         let field_next = crate::gpu::storage_init(device, &queue, "field_next", &[], field_bytes);
-        // Four fixed-point accumulators per cell (food/signal/toxin/reserved).
-        let delta = crate::gpu::storage_init(
-            device,
-            &queue,
-            "delta",
-            &[],
-            cfg.field_grid().0 as u64 * cfg.field_grid().0 as u64 * 16,
-        );
+        // One fixed-point accumulator per (cell, channel).
+        let delta = crate::gpu::storage_init(device, &queue, "delta", &[], field_bytes);
 
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
@@ -663,7 +658,7 @@ impl Sim {
             pass.dispatch_workgroups(self.cfg.field_cells().div_ceil(64), 1, 1);
         }
         // 2. publish it, then start a fresh delta accumulation
-        let field_bytes = self.cfg.field_cells() as u64 * 16;
+        let field_bytes = self.cfg.field_cells() as u64 * FIELD_CHANNELS as u64 * 4;
         enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, field_bytes);
         enc.clear_buffer(&self.delta, 0, None);
 
@@ -906,8 +901,20 @@ impl Sim {
         )
     }
 
-    /// Raw chemistry grid readback (4 floats per cell). Fertility lives in the
-    /// 4th channel, so this also reports the habitat map.
+    /// Write one channel of one field cell straight from the host.
+    ///
+    /// Nothing in the sim writes the free channels (4..8) yet, so this is how a
+    /// test can prove they exist and diffuse. It is also the seam a diagnostic
+    /// or an interactive brush tool would use.
+    pub fn poke_field(&self, cell: u32, channel: u32, value: f32) {
+        debug_assert!(channel < FIELD_CHANNELS);
+        let off = (cell * FIELD_CHANNELS + channel) as u64 * 4;
+        self.queue
+            .write_buffer(&self.field, off, bytemuck::bytes_of(&value));
+    }
+
+    /// Raw field tensor readback (`FIELD_CHANNELS` floats per cell). Channel 3 is
+    /// habitat fertility, so this also reports the habitat map.
     pub fn read_field_raw(&mut self) -> Vec<f32> {
         let size = self.field.size();
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -977,12 +984,13 @@ impl Sim {
             Err(_) => return (0.0, 0.0, 0.0),
         };
         let cells: &[f32] = bytemuck::cast_slice(&data);
-        let n = (cells.len() / 4).max(1) as f32;
+        let stride = FIELD_CHANNELS as usize;
+        let n = (cells.len() / stride).max(1) as f32;
         let (mut food, mut signal, mut toxin) = (0.0f64, 0.0f64, 0.0f64);
-        for c in cells.chunks_exact(4) {
-            food += c[0] as f64;
-            signal += c[1] as f64;
-            toxin += c[2] as f64;
+        for c in cells.chunks_exact(stride) {
+            food += c[CH_FOOD as usize] as f64;
+            signal += c[CH_SIGNAL as usize] as f64;
+            toxin += c[CH_TOXIN as usize] as f64;
         }
         drop(data);
         staging.unmap();

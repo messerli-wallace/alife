@@ -98,6 +98,20 @@ this tick. Field deposits and grazing are written to an atomic delta buffer and
 applied on the next field step: one tick of latency nobody can see, and the
 field grid itself stays free of atomics.
 
+### The field tensor
+
+The grid is `array<f32>` with stride `FIELD_CHANNELS` (8), indexed
+`cell * FIELD_CHANNELS + channel` — not a `vec4f` array. Channels 0–3 are the
+original chemistry (food, signal, toxin, fertility). Channels 4–7 are free:
+nothing writes them yet, and they exist so a particle can deposit a signal that
+its neighbours read. Each channel has its own diffusion and decay, so a
+channel's spread is `sqrt(D/decay)` cells — a length scale set by the medium,
+not by the interaction radius.
+
+`tests/field_tensor.rs` is the acceptance test: poke `1.0` into channel 5 of one
+cell, run 300 ticks, and check that all four neighbours see it while an unrelated
+corner stays exactly zero.
+
 ### The genome pool
 
 Each creature's genome lives in a pool slot, referenced by `genome_id`. A

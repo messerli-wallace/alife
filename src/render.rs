@@ -65,6 +65,11 @@ pub struct Camera {
     gain: f32,
     /// 0 = additive glow on black, 1 = ink on paper.
     theme: f32,
+    /// Floats per field cell (the tensor stride).
+    field_channels: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
 }
 
 pub struct Raster {
@@ -268,6 +273,10 @@ impl Raster {
             food_max: cfg.food_max.max(1e-6),
             gain: 1.0,
             theme: if self.light { 1.0 } else { 0.0 },
+            field_channels: crate::config::FIELD_CHANNELS as f32,
+            _pad0: 0.0,
+            _pad1: 0.0,
+            _pad2: 0.0,
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&cam));
     }

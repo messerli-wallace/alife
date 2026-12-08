@@ -10,11 +10,16 @@
 // free of atomics.
 
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
-@group(0) @binding(2) var<storage, read> field: array<vec4f>;
+@group(0) @binding(2) var<storage, read> field: array<f32>;
 @group(0) @binding(3) var<storage, read_write> delta: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> accel: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
 @group(0) @binding(6) var<storage, read> intent: array<vec4f>;
+
+/// Sample one channel at a grid cell.
+fn at(cell: u32, ch: u32) -> f32 {
+  return field[cell * FIELD_CHANNELS + ch];
+}
 
 @compute @workgroup_size(256)
 fn sense(@builtin(global_invocation_id) gid: vec3u) {
@@ -29,23 +34,30 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let cx = u32(cellv.x);
   let cy = u32(cellv.y);
   let cell = cy * p.field_res + cx;
-  let here = field[cell];
+  let food_here = at(cell, CH_FOOD);
+  let signal_here = at(cell, CH_SIGNAL);
+  let toxin_here = at(cell, CH_TOXIN);
+  let fert_here = at(cell, CH_FERT);
 
   let xm = u32(max(cellv.x - 1, 0));
   let xp = u32(min(cellv.x + 1, res - 1));
   let ym = u32(max(cellv.y - 1, 0));
   let yp = u32(min(cellv.y + 1, res - 1));
   let row = cy * p.field_res;
-  let gx = (field[row + xp].x - field[row + xm].x) * 0.5;
-  let gy = (field[yp * p.field_res + cx].x - field[ym * p.field_res + cx].x) * 0.5;
+  let cxm = row + xm;
+  let cxp = row + xp;
+  let cym = ym * p.field_res + cx;
+  let cyp = yp * p.field_res + cx;
+  let gx = (at(cxp, CH_FOOD) - at(cxm, CH_FOOD)) * 0.5;
+  let gy = (at(cyp, CH_FOOD) - at(cym, CH_FOOD)) * 0.5;
 
   // Gradients of the *social* channels too: signal is a self-emitted attractant,
   // toxin a repellent. These are what let bodies hold together and push apart,
   // rather than everything depending on the pairwise table.
-  let sgx = (field[row + xp].y - field[row + xm].y) * 0.5;
-  let sgy = (field[yp * p.field_res + cx].y - field[ym * p.field_res + cx].y) * 0.5;
-  let tgx = (field[row + xp].z - field[row + xm].z) * 0.5;
-  let tgy = (field[yp * p.field_res + cx].z - field[ym * p.field_res + cx].z) * 0.5;
+  let sgx = (at(cxp, CH_SIGNAL) - at(cxm, CH_SIGNAL)) * 0.5;
+  let sgy = (at(cyp, CH_SIGNAL) - at(cym, CH_SIGNAL)) * 0.5;
+  let tgx = (at(cxp, CH_TOXIN) - at(cxm, CH_TOXIN)) * 0.5;
+  let tgy = (at(cyp, CH_TOXIN) - at(cym, CH_TOXIN)) * 0.5;
 
   // --- eat ----------------------------------------------------------------
   // Saturating intake: a full cell feeds you at `graze_rate`, an emptying cell
@@ -59,14 +71,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // toxin above a threshold cuts foraging efficiency instead of burning energy:
   // that caps competition in crowded water without a death spiral, and it hits
   // fast eaters harder, so tolerance becomes a genuine niche rather than a tax.
-  let over = max(here.z - p.toxin_threshold, 0.0);
+  let over = max(toxin_here - p.toxin_threshold, 0.0);
   let sick = 1.0 / (1.0 + over * p.toxin_damage * (0.5 + pt.diet));
   let graze = p.graze_rate * (0.75 + 0.5 * pt.diet) * sick;
-  let available = here.x;
+  let available = food_here;
   let bite = min(available, graze * p.dt * (available / (available + p.half_sat)));
   pt.energy += bite * p.food_energy;
 
-  let base = cell * 4u;
+  let base = cell * FIELD_CHANNELS;
   atomicAdd(&delta[base + CH_FOOD], bitcast<u32>(i32(-bite * FIELD_FIXED)));
 
   // --- emit ---------------------------------------------------------------
@@ -77,7 +89,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let loud = p.signal_basal + (1.0 - p.signal_basal) * intent[idx].w;
   // Locomotion: emission tracks local food, so the fed edge of a body out-signals
   // the depleted edge and the whole mass is dragged toward fresh ground.
-  let fed = clamp(here.x / p.food_max, 0.0, 1.0);
+  let fed = clamp(food_here / p.food_max, 0.0, 1.0);
   let tracked = loud * (1.0 - p.signal_fed + p.signal_fed * fed);
   let emit = p.signal_rate * pt.emit * tracked * p.dt;
   atomicAdd(&delta[base + CH_SIGNAL], bitcast<u32>(i32(emit * FIELD_FIXED)));
@@ -99,7 +111,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   //   toxin gradient  -> flee
   // The signal response saturates as concentration rises, because an unbounded
   // "climb the attractant" force collapses everything into a single point.
-  let sat = 1.0 / (1.0 + here.y * p.signal_saturation);
+  let sat = 1.0 / (1.0 + signal_here * p.signal_saturation);
   let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
              - vec2f(tgx, tgy) * p.toxin_repel;
   // How hard this lineage chases food is itself evolvable: 0 sits still, 1 runs.
@@ -112,14 +124,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   accel[idx] += vec2f(gx, gy) * crawl + social;
 
   perception[idx * PERCEPTION_STRIDE + 2u] = vec4f(
-    here.x / p.food_max,
+    food_here / p.food_max,
     clamp(gx, -1.0, 1.0),
     clamp(gy, -1.0, 1.0),
-    clamp(here.z, 0.0, 1.0),
+    clamp(toxin_here, 0.0, 1.0),
   );
   perception[idx * PERCEPTION_STRIDE + 3u] = vec4f(
-    clamp(here.y * 0.5, 0.0, 2.0),
-    (here.w - 1.0) * 2.0,
+    clamp(signal_here * 0.5, 0.0, 2.0),
+    (fert_here - 1.0) * 2.0,
     0.0,
     0.0,
   );

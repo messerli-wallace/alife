@@ -1,25 +1,46 @@
 // Field step: diffusion + decay + regrowth, then fold in last tick's deltas.
 //
-// One pass over the grid, ping-ponged through a scratch buffer. Diffusion is a
-// 5-point Laplacian with clamped (zero-flux) borders, so chemicals do not
-// "leak" out of the arena.
+// The field is a tensor: FIELD_CHANNELS floats per cell, contiguous
+// (`cell * FIELD_CHANNELS + channel`). One pass over the grid, ping-ponged
+// through a scratch buffer. Diffusion is a 5-point Laplacian with clamped
+// (zero-flux) borders, so chemicals do not "leak" out of the arena.
 //
-// The 4th channel is habitat fertility rather than a chemical: it is laid down
-// once at init, never decays, never diffuses, and only scales how fast food
-// regrows. That is what makes the world have niches instead of one uniform
-// pasture — and it rides for free in a channel the chemistry was not using.
+// Channel roles are fixed in `config.rs`:
+//   0 food, 1 signal, 2 toxin  -- the original chemistry
+//   3 fertility                -- habitat quality, never diffuses or decays
+//   4..8                       -- free: nothing writes them but a depositor, so
+//                                 they exist to be found and used.
+//
+// Diffusion per channel is what gives the field a length scale: a signal
+// spreads about sqrt(D / decay) cells before fading, independent of the
+// pairwise interaction radius. That is the whole point of the tensor.
 //
 // The deltas themselves are accumulated by the particle pass with fixed-point
 // atomics — floats have no atomic add, and a per-cell spinlock would be far
 // more expensive than the rounding error this costs.
 
-@group(0) @binding(1) var<storage, read> field_in: array<vec4f>;
-@group(0) @binding(2) var<storage, read_write> field_out: array<vec4f>;
+@group(0) @binding(1) var<storage, read> field_in: array<f32>;
+@group(0) @binding(2) var<storage, read_write> field_out: array<f32>;
 @group(0) @binding(3) var<storage, read> delta: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> population: array<atomic<u32>>;
 
 fn fixed(u: u32) -> f32 {
   return f32(bitcast<i32>(u)) * FIX_INV;
+}
+
+/// Diffusion coefficient for a channel, clamped to the 5-point stability bound.
+fn diffusion_of(ch: u32) -> f32 {
+  if (ch == CH_FOOD) { return clamp(p.diffusion_food * p.dt, 0.0, 0.24); }
+  if (ch == CH_SIGNAL) { return clamp(p.diffusion_signal * p.dt, 0.0, 0.24); }
+  if (ch == CH_TOXIN) { return clamp(p.diffusion_toxin * p.dt, 0.0, 0.24); }
+  return clamp(p.diffusion_extra * p.dt, 0.0, 0.24);
+}
+
+fn decay_of(ch: u32) -> f32 {
+  if (ch == CH_FOOD) { return p.decay_food * p.dt; }
+  if (ch == CH_SIGNAL) { return p.decay_signal * p.dt; }
+  if (ch == CH_TOXIN) { return p.decay_toxin * p.dt; }
+  return p.decay_extra * p.dt;
 }
 
 @compute @workgroup_size(64)
@@ -38,41 +59,50 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
   let yp = u32(min(y + 1, res - 1));
 
   let row = cy * p.field_res;
-  let c = field_in[idx];
-  let horizontal = field_in[row + xm] + field_in[row + xp];
-  let vertical = field_in[ym * p.field_res + cx] + field_in[yp * p.field_res + cx];
-  let lap = (horizontal + vertical) - 4.0 * c;
+  let nbr = array<u32, 4>(
+    row + xm,
+    row + xp,
+    ym * p.field_res + cx,
+    yp * p.field_res + cx,
+  );
 
-  // Diffusion coefficients are clamped to the 5-point stability bound (0.25).
-  let df = clamp(p.diffusion_food * p.dt, 0.0, 0.24);
-  let ds = clamp(p.diffusion_signal * p.dt, 0.0, 0.24);
-  let dt_ = clamp(p.diffusion_toxin * p.dt, 0.0, 0.24);
+  let base = idx * FIELD_CHANNELS;
+  let nb = array<u32, 4>(
+    nbr[0] * FIELD_CHANNELS,
+    nbr[1] * FIELD_CHANNELS,
+    nbr[2] * FIELD_CHANNELS,
+    nbr[3] * FIELD_CHANNELS,
+  );
 
-  var out = vec4f(0.0);
-  out.x = c.x + df * lap.x;
-  out.y = c.y + ds * lap.y;
-  out.z = c.z + dt_ * lap.z;
-
-  out.x *= 1.0 - p.decay_food * p.dt;
-  out.y *= 1.0 - p.decay_signal * p.dt;
-  out.z *= 1.0 - p.decay_toxin * p.dt;
-
-  // Sunlight: food regrows everywhere, at a rate set by the cell's fertility
-  // (the 4th channel — habitat quality, never modified by chemistry).
   // Biomass feedback: supply scales with how full the world is. Without it a
   // dense body eats its patch and stops growing before it can close into a
   // shell; with it, density can hold at capacity without anyone starving.
   let fill = f32(atomicLoad(&population[0])) / max(f32(p.max_slots), 1.0);
-  let supply = p.sun_rate * c.w * (1.0 + p.biomass * fill);
-  out.x = min(out.x + supply * p.dt, p.food_max);
-  out.w = c.w;
 
-  // Deposits and grazing from the previous tick.
-  let base = idx * 4u;
-  out.x += fixed(atomicLoad(&delta[base]));
-  out.y += fixed(atomicLoad(&delta[base + 1u]));
-  out.z += fixed(atomicLoad(&delta[base + 2u]));
+  for (var ch = 0u; ch < FIELD_CHANNELS; ch++) {
+    let c = field_in[base + ch];
+    let d = base + ch;
 
-  field_out[idx] = max(out, vec4f(0.0));
+    // Fertility is a map, not a chemical: carried through untouched.
+    if (ch == CH_FERT) {
+      field_out[d] = c;
+      continue;
+    }
+
+    let lap = (field_in[nb[0] + ch] + field_in[nb[1] + ch]
+             + field_in[nb[2] + ch] + field_in[nb[3] + ch]) - 4.0 * c;
+
+    var out = c + diffusion_of(ch) * lap;
+    out *= 1.0 - decay_of(ch);
+
+    // Sunlight: food regrows everywhere, at a rate set by the cell's fertility.
+    if (ch == CH_FOOD) {
+      let supply = p.sun_rate * field_in[base + CH_FERT] * (1.0 + p.biomass * fill);
+      out = min(out + supply * p.dt, p.food_max);
+    }
+
+    // Deposits and grazing from the previous tick.
+    out += fixed(atomicLoad(&delta[d]));
+    field_out[d] = max(out, 0.0);
+  }
 }
-

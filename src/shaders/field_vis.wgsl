@@ -13,11 +13,17 @@ struct Camera {
   field_res: f32,
   food_max: f32,
   gain: f32,
-  _pad: f32,
+  theme: f32,
+  // Floats per field cell. The tensor is `array<f32>` with this stride, so the
+  // renderer has to know where a cell's channels start.
+  field_channels: f32,
+  _pad0: f32,
+  _pad1: f32,
+  _pad2: f32,
 };
 
 @group(0) @binding(0) var<uniform> cam: Camera;
-@group(0) @binding(1) var<storage, read> field: array<vec4f>;
+@group(0) @binding(1) var<storage, read> field: array<f32>;
 
 struct VOut {
   @builtin(position) clip: vec4f,
@@ -44,9 +50,10 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let cellv = clamp(vec2i(uv * f32(res)), vec2i(0, 0), vec2i(res - 1, res - 1));
   let cell = u32(cellv.y) * u32(res) + u32(cellv.x);
 
-  let c = field[cell];
-  let food = clamp(c.x / cam.food_max, 0.0, 1.0);
-  let toxin = clamp(c.z, 0.0, 1.0);
+  let stride = u32(cam.field_channels);
+  let base = cell * stride;
+  let food = clamp(field[base] / cam.food_max, 0.0, 1.0);
+  let toxin = clamp(field[base + 2u], 0.0, 1.0);
 
   // Food reads as a dim teal underlay. Squared and scaled down so a rich field
   // glows faintly instead of washing the particles out — at equilibrium food is

@@ -341,10 +341,13 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         // the global mean: positive means habitat selection has evolved.
         let field = sim.read_field_raw();
         let res = sim.cfg.field_grid().0 as usize;
-        if field.len() >= res * res * 4 && res > 0 {
+        let stride = crate::config::FIELD_CHANNELS as usize;
+        let (ch_toxin,) = (crate::config::CH_TOXIN as usize,);
+        let ch_fert = crate::config::CH_FERT as usize;
+        if field.len() >= res * res * stride && res > 0 {
             let mut fert_sum = 0.0f64;
             for c in 0..res * res {
-                fert_sum += field[c * 4 + 3] as f64;
+                fert_sum += field[c * stride + ch_fert] as f64;
             }
             let fert_mean = fert_sum / (res * res) as f64;
 
@@ -356,7 +359,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 let cy = (((p.pos[1] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
                     * res as f32)
                     .clamp(0.0, (res - 1) as f32) as usize;
-                occ += field[(cy * res + cx) * 4 + 3] as f64;
+                occ += field[(cy * res + cx) * stride + ch_fert] as f64;
             }
             let occ_mean = occ / n;
             println!(
@@ -404,7 +407,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 let cy = (((p.pos[1] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
                     * res as f32)
                     .clamp(0.0, (res - 1) as f32) as usize;
-                let tox = field[(cy * res + cx) * 4 + 2] as f64;
+                let tox = field[(cy * res + cx) * stride + ch_toxin] as f64;
                 diet_total += p.diet as f64;
                 // Split at the mean toxin the population actually experiences.
                 if tox >= 0.12 {
