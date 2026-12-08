@@ -33,7 +33,7 @@ fn compute_shaders_parse_and_validate() {
         "field_sense",
         "prep",
     ] {
-        parse(name, &shader_source(name, false));
+        parse(name, &shader_source(name, false, 64));
     }
 }
 
@@ -43,7 +43,7 @@ fn genome_shaders_validate_for_both_element_types() {
     // variants have to compile.
     for f16 in [false, true] {
         for name in ["brain", "reproduce"] {
-            parse(&format!("{name}(f16={f16})"), &shader_source(name, f16));
+            parse(&format!("{name}(f16={f16})"), &shader_source(name, f16, 64));
         }
     }
 }
@@ -57,3 +57,4 @@ fn render_shaders_parse_and_validate() {
         parse(name, src);
     }
 }
+

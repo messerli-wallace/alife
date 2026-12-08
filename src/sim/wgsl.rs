@@ -7,7 +7,7 @@
 use crate::config::*;
 use std::fmt::Write as _;
 
-pub fn prelude(f16: bool) -> String {
+pub fn prelude(f16: bool, cell_cap: u32) -> String {
     let mut s = String::with_capacity(4096);
     s.push_str("// AUTO-GENERATED from src/config.rs — do not edit.\n");
     if f16 {
@@ -33,7 +33,7 @@ pub fn prelude(f16: bool) -> String {
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);
     c!("OFF_B2", OFF_B2);
-    c!("CELL_CAP", crate::sim::CELL_CAP);
+    let _ = writeln!(s, "const CELL_CAP: u32 = {}u;", cell_cap);
     c!("COUNTER_PFREE", crate::sim::COUNTER_PFREE);
     c!("COUNTER_GFREE", crate::sim::COUNTER_GFREE);
     c!("COUNTER_DRAW", crate::sim::COUNTER_DRAW);
@@ -146,5 +146,6 @@ fn field_cell(pos: vec2f) -> u32 {
   return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;
+
 
 

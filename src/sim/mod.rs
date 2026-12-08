@@ -15,7 +15,7 @@ use std::sync::mpsc;
 // --- GPU-side layout constants (mirrored into WGSL by `sim::wgsl`) ----------
 
 /// Bucket capacity of the spatial hash. Overflow is dropped, never resized.
-pub const CELL_CAP: u32 = 64;
+/// Floor for the spatial hash bucket size; the real value is per-simulation.\npub const CELL_CAP_MIN: u32 = 64;
 pub const FLAG_ALIVE: u32 = 1;
 pub const INVALID_SLOT: u32 = 0xFFFF_FFFF;
 
@@ -138,7 +138,7 @@ fn pack_genomes(values: &[f32], f16: bool) -> Vec<u8> {
     out
 }
 
-pub fn shader_source(name: &str, f16: bool) -> String {
+pub fn shader_source(name: &str, f16: bool, cell_cap: u32) -> String {
     let body = match name {
         "hash" => include_str!("../shaders/hash.wgsl"),
         "interaction" => include_str!("../shaders/interaction.wgsl"),
@@ -157,7 +157,7 @@ pub fn shader_source(name: &str, f16: bool) -> String {
     let body = body
         .replace("GENOME_ARRAY", genome_ty)
         .replace("//@genome", wgsl::genome_accessors(f16, writable));
-    let mut s = wgsl::prelude(f16);
+    let mut s = wgsl::prelude(f16, cell_cap);
     s.push_str(&body);
     s
 }
@@ -321,7 +321,7 @@ impl Sim {
             &queue,
             "cell_items",
             &[],
-            n_cells * CELL_CAP as u64 * 4,
+            n_cells * cfg.cell_capacity as u64 * 4,
         );
 
         let field_bytes = cfg.field_grid().0 as u64 * cfg.field_grid().0 as u64 * 16;
@@ -375,7 +375,7 @@ impl Sim {
         let (p_hash, b_hash) = make_pass(
             device,
             "hash",
-            &shader_source("hash", gpu.use_f16),
+            &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -389,7 +389,7 @@ impl Sim {
         let (p_interact, b_interact) = make_pass(
             device,
             "interact",
-            &shader_source("interaction", gpu.use_f16),
+            &shader_source("interaction", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), r(2), r(3), w(4), w(5), r(6), w(7)],
             &[
                 buf_entry(0, &params_buf),
@@ -407,7 +407,7 @@ impl Sim {
         let (p_brain, b_brain) = make_pass(
             device,
             "brain",
-            &shader_source("brain", gpu.use_f16),
+            &shader_source("brain", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), r(2), r(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -422,7 +422,7 @@ impl Sim {
         let (p_integrate, b_integrate) = make_pass(
             device,
             "integrate",
-            &shader_source("integrate", gpu.use_f16),
+            &shader_source("integrate", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), r(2), r(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -436,7 +436,7 @@ impl Sim {
         let (p_life, b_life) = make_pass(
             device,
             "life",
-            &shader_source("life", gpu.use_f16),
+            &shader_source("life", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7)],
             &[
                 buf_entry(0, &params_buf),
@@ -454,7 +454,7 @@ impl Sim {
         let (p_field_step, b_field_step) = make_pass(
             device,
             "field_step",
-            &shader_source("field_step", gpu.use_f16),
+            &shader_source("field_step", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), w(2), r(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -468,7 +468,7 @@ impl Sim {
         let (p_field_sense, b_field_sense) = make_pass(
             device,
             "field_sense",
-            &shader_source("field_sense", gpu.use_f16),
+            &shader_source("field_sense", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), r(2), w(3), w(4), w(5), r(6)],
             &[
                 buf_entry(0, &params_buf),
@@ -485,7 +485,7 @@ impl Sim {
         let (p_repro, b_repro) = make_pass(
             device,
             "reproduce",
-            &shader_source("reproduce", gpu.use_f16),
+            &shader_source("reproduce", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8)],
             &[
                 buf_entry(0, &params_buf),
@@ -504,7 +504,7 @@ impl Sim {
         let (p_gc, b_gc) = make_pass(
             device,
             "gc",
-            &shader_source("gc", gpu.use_f16),
+            &shader_source("gc", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -517,7 +517,7 @@ impl Sim {
         let (p_gc_scan, _) = make_pass(
             device,
             "gc_scan",
-            &shader_source("gc", gpu.use_f16),
+            &shader_source("gc", gpu.use_f16, cfg.cell_capacity),
             &[u(0), w(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -531,7 +531,7 @@ impl Sim {
         let (p_prep, b_prep) = make_pass(
             device,
             "prep",
-            &shader_source("prep", gpu.use_f16),
+            &shader_source("prep", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), w(2), w(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -545,7 +545,7 @@ impl Sim {
         let (p_finalize, _) = make_pass(
             device,
             "finalize",
-            &shader_source("prep", gpu.use_f16),
+            &shader_source("prep", gpu.use_f16, cfg.cell_capacity),
             &[u(0), r(1), w(2), w(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -1020,6 +1020,10 @@ impl Sim {
         out
     }
 }
+
+
+
+
 
 
 

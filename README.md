@@ -288,6 +288,38 @@ Measured on a Radeon AI PRO R9700 (32 GB), f16 pool:
 The sub-million figures for 2M+ are still recovering from the initial die-off
 (`--lifespan 700` kills the seeded cohort), so they are not equilibrium numbers.
 
+## Morphology: why you get texture instead of organisms
+
+Three measured facts, all of which bound what this system can produce:
+
+1. **Blob size in particles tracks the neighbour count.** A coherent clump is a
+   few interaction radii across, so it holds roughly `c · k` particles. At k = 22
+   that is ~60–90 particles no matter how many total particles you run.
+2. **Blob size on screen is `blob_particles / total_particles`.** So *fewer*
+   particles means *bigger* organisms. The same physics at 6 000 particles reads
+   as discrete bodies; at 1 M it is fine texture. This is the cheapest lever there
+   is, and it is why the organism clip runs at 6 000 slots.
+3. **Raising k to grow blobs collapses the ecology.** k = 150 / 400 does produce
+   genuine rounded droplets with dense cores — the best-looking structures in the
+   project — but the population crashes from 30 000 to a few hundred and ends up
+   pinned against the walls. A clump strong enough to hold together exhausts the
+   one cell it sits on; food is local, so a big blob starves itself.
+
+Getting high-k to be sustainable first required making the energetics
+density-invariant: food regrows **per cell**, and cells per unit area scale as
+1/radius², so per-capita supply falls as 1/k. Sunlight and the toxin threshold are
+now both scaled by `neighbours / 22`. Without that, any k ≠ 22 silently starved.
+
+What is still missing for true organisms:
+
+* **Group-level reproduction.** Right now individuals divide. A clump that splits
+  as a unit (inherit, mutate, disperse) is what makes discrete organisms with
+  identity and heredity.
+* **Membrane / boundary differentiation.** Nothing in the genome knows "I am on
+  the edge of a body". A brain that reacts to low local density could form one.
+* **Locomotion.** A blob that migrates to fresh food would stop starving its own
+  patch — and that is exactly the mould behaviour the system is reaching for.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

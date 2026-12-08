@@ -70,6 +70,13 @@ pub const FIELD_FIXED: f32 = 4096.0;
 // Tunables
 // ---------------------------------------------------------------------------
 
+/// The density at which `sun_rate` is defined. Food regrows per *cell*, and
+/// cells per unit area scale as 1/radius², so per-capita supply falls as
+/// 1/neighbours. Scaling sunlight by `neighbours / REFERENCE_NEIGHBOURS` keeps
+/// the ecology density-independent, which is what lets `--neighbours` be varied
+/// to change structure size without also starving the population.
+pub const REFERENCE_NEIGHBOURS: f32 = 22.0;
+
 /// World area per particle slot. Derived from [`SimConfig::target_neighbours`]:
 /// the arena grows with the particle count so that density — and therefore
 /// neighbour count, compute cost and the physical scale of structures — stays
@@ -167,7 +174,8 @@ pub struct SimConfig {
     pub seed: u32,
     /// Simulation ticks advanced per rendered frame.
     pub substeps: u32,
-    /// Cap used for the spatial hash bucket size.
+    /// Cap used for the spatial hash bucket size. Derived from
+    /// `target_neighbours` so dense worlds do not silently drop neighbours.
     pub cell_capacity: u32,
     /// How many neighbours each creature should perceive at the target density.
     /// This is the main knob for both compute cost (linear in it) and the
@@ -252,6 +260,11 @@ impl SimConfig {
     pub fn auto_size(&mut self) {
         let area = self.area_per_particle() * self.max_particles as f32;
         self.world_half = (area * 0.25).sqrt().max(0.25);
+        // A hash bucket must hold a dense cell without dropping anyone. Cells are
+        // sized at one radius, so the expected occupancy is the neighbour count;
+        // allow 4x for clustering, rounded up to a power of two.
+        let want = (self.target_neighbours * 4.0).max(64.0) as u32;
+        self.cell_capacity = want.next_power_of_two();
         if self.genome_capacity == 0 {
             self.genome_capacity = self.max_particles.max(2048);
         }
@@ -491,7 +504,7 @@ impl SimParams {
             max_speed: cfg.max_speed,
 
             damping: cfg.damping,
-            sun_rate: cfg.sun_rate,
+            sun_rate: cfg.sun_rate * (cfg.target_neighbours / REFERENCE_NEIGHBOURS),
             chemotaxis: cfg.chemotaxis,
             metabolic_base: cfg.metabolic_base,
 
@@ -537,7 +550,8 @@ impl SimParams {
             predate_efficiency: cfg.predate_efficiency,
             attack_cost: cfg.attack_cost,
             lifespan: cfg.lifespan,
-            toxin_threshold: cfg.toxin_threshold,
+            toxin_threshold: cfg.toxin_threshold
+                * (cfg.target_neighbours / REFERENCE_NEIGHBOURS),
             _pad4: 0.0,
             _pad5: 0.0,
             _pad6: 0.0,
