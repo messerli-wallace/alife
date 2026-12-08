@@ -39,6 +39,19 @@ cargo run --release -- --particles 120000        # faster iteration
 cargo run --release -- --headless --frames 3000  # no window, prints stats
 cargo run --release -- --headless --frames 3000 --render-out shot.png
 cargo run --release -- --hidden --frames 60      # window self-test
+
+## Running at 4M
+
+The arena is sized by slot count, so a 4M run needs a founder population to
+match: `--particles 4000000 --pop-fill 0.3` (1.2 M founders). Even then the
+opening cohorts overshoot carrying capacity and die back to ~15 k within a few
+thousand ticks; recovery from there is exponential, and it takes about a
+**16 000-tick warmup to reach ~1.4 M alive** (~90 s of simulation at ~200
+ticks/s). The recorded 4M clip uses exactly that.
+
+Note: the step-5 architecture raised per-parameter upkeep enough that the old
+field-only `sun 0.45` economy now overshoots and collapses; `sun 0.25` still
+sustains a lower-density world.
 cargo test                                       # shader parse + validate
 ```
 
