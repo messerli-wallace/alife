@@ -40,7 +40,7 @@ fn safe_dir(v: vec2f) -> vec2f {
   return v / l;
 }
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(256)
 fn interact(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -129,4 +129,5 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   perception[i * PERCEPTION_STRIDE] = vec4f(n * p.inv_neighbours, d0 * inv, d1 * inv, align * inv);
   perception[i * PERCEPTION_STRIDE + 1u] = vec4f(d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0, 1.0);
 }
+
 

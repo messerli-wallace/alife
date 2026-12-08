@@ -258,26 +258,35 @@ everybody makes.
 ## Scale: the genome pool is the wall, not the particles
 
 Particles are cheap (64 B each). The genome pool is not: one slot is
-`GENOME_STRIDE` floats (1.28 KB), and Vulkan caps a single buffer at 2 GiB. So the
-pool tops out at **1.68 M distinct genomes** no matter how many particles you ask
-for. Above that the buffer simply fails to create and the whole sim runs empty —
-which is exactly how 2M and 4M "died" the first time I tried them.
+`GENOME_STRIDE` floats, and Vulkan caps a single buffer at 2 GiB. In f32 that is
+**1.68 M distinct genomes**; above it the buffer fails to create and the sim runs
+empty (which is exactly how 2M and 4M "died" the first time I tried them).
 
-`Sim::new` now clamps the pool to the device's real `max_buffer_size` and logs it,
-so bigger runs degrade to cloning instead of silently dying.
+Two fixes:
 
-Measured on a Radeon AI PRO R9700 (32 GB):
+1. **f16 genome storage.** Weights are read through `G()`/`setG()` accessors
+   generated into the two shaders that touch the pool, so the element type is a
+   one-place switch. Halves the pool (3.35 M genomes) *and* halves the cold read
+   that dominates the brain pass. Gated on `Features::SHADER_F16` with an f32
+   fallback, and `cargo test` compiles both variants.
+2. **256-wide workgroups everywhere.** Vulkan allows at most 65535 workgroups per
+   dimension, so 64-wide groups capped the sim at ~4.2 M particles regardless of
+   memory. At 256 the ceiling is ~16.7 M.
 
-| slots | alive | ticks/s | ms/tick |
-| --- | --- | --- | --- |
-| 1 M | ~600 k | ~180 | 5.5 |
-| 2 M | 723 k | 154–215 | 4.6–6.5 |
-| 4 M | 1.45 M | 64–91 | 11–16 |
+`Sim::new` still clamps the pool to the device's real `max_buffer_size` and logs
+it, so oversubscription degrades to cloning instead of dying.
 
-4 M sits right at the 60 fps line and its population is already brushing the
-1.68 M genome ceiling. Going further needs the pool to stop being one f32 slot per
-individual: f16 genomes (halve to 640 B → 3.3 M slots, and halve the cold read
-that dominates the brain pass), or a chunked pool across several buffers.
+Measured on a Radeon AI PRO R9700 (32 GB), f16 pool:
+
+| slots | alive | ticks/s |
+| --- | --- | --- |
+| 1 M | ~600 k | ~180 |
+| 2 M | 168 k → growing | 297 |
+| 4 M | 336 k → growing | 146 |
+| 6 M | 301 k → growing | 70–91 |
+
+The sub-million figures for 2M+ are still recovering from the initial die-off
+(`--lifespan 700` kills the seeded cohort), so they are not equilibrium numbers.
 
 ## Dials that matter more than the rest
 

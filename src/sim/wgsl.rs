@@ -7,9 +7,12 @@
 use crate::config::*;
 use std::fmt::Write as _;
 
-pub fn prelude() -> String {
+pub fn prelude(f16: bool) -> String {
     let mut s = String::with_capacity(4096);
     s.push_str("// AUTO-GENERATED from src/config.rs — do not edit.\n");
+    if f16 {
+        s.push_str("enable f16;\n");
+    }
 
     macro_rules! c {
         ($name:literal, $val:expr) => {
@@ -60,6 +63,37 @@ pub fn prelude() -> String {
 
     s.push_str(SHARED);
     s
+}
+
+/// Genome accessors, injected into the shaders that touch the pool.
+///
+/// Everything else reads genome values through `G()`/`setG()`, so switching the
+/// storage type is a one-place change and the hot loops stay identical.
+pub fn genome_accessors(f16: bool, writable: bool) -> &'static str {
+    match (f16, writable) {
+        (true, true) => {
+            r#"
+fn G(i: u32) -> f32 { return f32(genomes[i]); }
+fn setG(i: u32, v: f32) { genomes[i] = f16(v); }
+"#
+        }
+        (false, true) => {
+            r#"
+fn G(i: u32) -> f32 { return genomes[i]; }
+fn setG(i: u32, v: f32) { genomes[i] = v; }
+"#
+        }
+        (true, false) => {
+            r#"
+fn G(i: u32) -> f32 { return f32(genomes[i]); }
+"#
+        }
+        (false, false) => {
+            r#"
+fn G(i: u32) -> f32 { return genomes[i]; }
+"#
+        }
+    }
 }
 
 /// Code shared by every pass: the data layouts, RNG and small utilities.

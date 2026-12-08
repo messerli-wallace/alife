@@ -17,7 +17,7 @@ fn cell_of(pos: vec2f) -> u32 {
   return u32(cl.y) * p.grid_w + u32(cl.x);
 }
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(256)
 fn build(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -30,4 +30,5 @@ fn build(@builtin(global_invocation_id) gid: vec3u) {
     cell_items[cell * CELL_CAP + slot] = i;
   }
 }
+
 

@@ -8,7 +8,8 @@
 // population is mostly clonal, so the pool stays small.
 
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
-@group(0) @binding(2) var<storage, read_write> genomes: array<f32>;
+@group(0) @binding(2) var<storage, read_write> genomes: GENOME_ARRAY;
+//@genome
 @group(0) @binding(3) var<storage, read_write> genome_refs: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> genome_free: array<u32>;
 @group(0) @binding(5) var<storage, read_write> pfree: array<u32>;
@@ -16,7 +17,7 @@
 @group(0) @binding(7) var<storage, read_write> stats: array<atomic<u32>>;
 @group(0) @binding(8) var<storage, read_write> intent: array<vec4f>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -58,7 +59,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     let src = pt.genome * GENOME_STRIDE;
     let dst = child_gid * GENOME_STRIDE;
     for (var g = 0u; g < GENOME_USED; g++) {
-      var w = genomes[src + g];
+      var w = G(src + g);
       if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < p.mutation_rate) {
@@ -66,32 +67,32 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
           w = clamp(w + mag * p.mutation_scale, -6.0, 6.0);
         }
       }
-      genomes[dst + g] = w;
+      setG(dst + g, w);
     }
     // Expression genes mutate too, so a lineage can amplify or mute its brain
     // and its voice. Both are clamped to a sane range.
-    genomes[dst + OFF_GAIN] = clamp(
-      genomes[src + OFF_GAIN] + (rand01(hash_u32(rng ^ 0x6A1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+    setG(dst + OFF_GAIN, clamp(
+      G(src + OFF_GAIN) + (rand01(hash_u32(rng ^ 0x6A1Eu)) * 2.0 - 1.0) * p.mutation_scale,
       0.0,
       2.0,
-    );
-    genomes[dst + OFF_EMIT] = clamp(
-      genomes[src + OFF_EMIT] + (rand01(hash_u32(rng ^ 0x5187u)) * 2.0 - 1.0) * p.mutation_scale,
+    ));
+    setG(dst + OFF_EMIT, clamp(
+      G(src + OFF_EMIT) + (rand01(hash_u32(rng ^ 0x5187u)) * 2.0 - 1.0) * p.mutation_scale,
       0.0,
       2.0,
-    );
-    genomes[dst + OFF_DIET] = clamp(
-      genomes[src + OFF_DIET] + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+    ));
+    setG(dst + OFF_DIET, clamp(
+      G(src + OFF_DIET) + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale,
       0.0,
       1.0,
-    );
+    ));
     // Species drifts rarely and only a little, so clades stay recognisable.
-    var sp = genomes[src + OFF_SPECIES];
+    var sp = G(src + OFF_SPECIES);
     if (rand01(hash_u32(rng ^ 0xDEADBEEFu)) < 0.01) {
       sp = clamp(sp + (rand01(hash_u32(rng ^ 0xBEEFu)) * 2.0 - 1.0) * 0.34,
                  0.0, f32(N_SPECIES) - 0.001);
     }
-    genomes[dst + OFF_SPECIES] = sp;
+    setG(dst + OFF_SPECIES, sp);
     atomicStore(&genome_refs[child_gid], 1u);
   } else {
     atomicAdd(&genome_refs[child_gid], 1u);
@@ -99,7 +100,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   // --- 3. build the child -------------------------------------------------
   let gbase = child_gid * GENOME_STRIDE;
-  let species = u32(clamp(genomes[gbase + OFF_SPECIES], 0.0, f32(N_SPECIES) - 1.0));
+  let species = u32(clamp(G(gbase + OFF_SPECIES), 0.0, f32(N_SPECIES) - 1.0));
 
   var child: Particle;
   child.pos = pt.pos
@@ -114,8 +115,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.seed = hash_u32(pt.seed ^ 0x9E3779B9u ^ p.tick);
   child.flags = FLAG_ALIVE;
   child.species = species;
-  child.emit = clamp(genomes[gbase + OFF_EMIT], 0.0, 2.0);
-  child.diet = clamp(genomes[gbase + OFF_DIET], 0.0, 1.0);
+  child.emit = clamp(G(gbase + OFF_EMIT), 0.0, 2.0);
+  child.diet = clamp(G(gbase + OFF_DIET), 0.0, 1.0);
   child.age = 0u;
 
   pt.energy = child.energy;
@@ -128,4 +129,9 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   atomicAdd(&stats[STAT_BIRTHS], 1u);
 }
+
+
+
+
+
 

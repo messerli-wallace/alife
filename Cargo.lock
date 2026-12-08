@@ -54,6 +54,7 @@ dependencies = [
  "anyhow",
  "bytemuck",
  "env_logger",
+ "half",
  "log",
  "naga",
  "png",

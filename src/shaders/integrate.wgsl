@@ -8,7 +8,7 @@
 @group(0) @binding(2) var<storage, read> accel: array<vec2f>;
 @group(0) @binding(3) var<storage, read> intent: array<vec4f>;
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(256)
 fn integrate(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -39,4 +39,5 @@ fn integrate(@builtin(global_invocation_id) gid: vec3u) {
   pt.vel = v;
   particles[i] = pt;
 }
+
 

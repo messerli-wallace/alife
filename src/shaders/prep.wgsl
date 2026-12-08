@@ -22,7 +22,7 @@ fn pack(rgb: vec3f) -> u32 {
   return u32(c.x) | (u32(c.y) << 8u) | (u32(c.z) << 16u) | (255u << 24u);
 }
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(256)
 fn prepare(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -48,4 +48,5 @@ fn finalize() {
   indirect[2] = 0u;                        // first vertex
   indirect[3] = 0u;                        // first instance
 }
+
 

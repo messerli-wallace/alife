@@ -16,7 +16,7 @@
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
 @group(0) @binding(6) var<storage, read> intent: array<vec4f>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
   if (idx >= p.max_slots) { return; }
@@ -93,3 +93,4 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     0.0,
   );
 }
+

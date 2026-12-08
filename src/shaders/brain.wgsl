@@ -15,11 +15,12 @@
 // second O(N·k) pass.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
-@group(0) @binding(2) var<storage, read> genomes: array<f32>;
+@group(0) @binding(2) var<storage, read> genomes: GENOME_ARRAY;
+//@genome
 @group(0) @binding(3) var<storage, read> perception: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> intent: array<vec4f>;
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(256)
 fn think(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -56,9 +57,9 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;
   for (var j = 0u; j < BRAIN_HIDDEN; j++) {
-    var s = genomes[base + OFF_B1 + j];
+    var s = G(base + OFF_B1 + j);
     for (var k = 0u; k < BRAIN_IN; k++) {
-      s += genomes[base + OFF_W1 + j * BRAIN_IN + k] * x[k];
+      s += G(base + OFF_W1 + j * BRAIN_IN + k) * x[k];
     }
     h[j] = tanh(s);
   }
@@ -66,17 +67,20 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   // --- output layer -------------------------------------------------------
   var o: array<f32, BRAIN_OUT>;
   for (var j = 0u; j < BRAIN_OUT; j++) {
-    var s = genomes[base + OFF_B2 + j];
+    var s = G(base + OFF_B2 + j);
     for (var k = 0u; k < BRAIN_HIDDEN; k++) {
-      s += genomes[base + OFF_W2 + j * BRAIN_HIDDEN + k] * h[k];
+      s += G(base + OFF_W2 + j * BRAIN_HIDDEN + k) * h[k];
     }
     o[j] = tanh(s);
   }
 
-  let gain = genomes[base + OFF_GAIN];
+  let gain = G(base + OFF_GAIN);
   let force = vec2f(o[0], o[1]) * p.brain_scale * gain;
   let attack = (o[2] + 1.0) * 0.5;
   let emit = (o[3] + 1.0) * 0.5;
 
   intent[i] = vec4f(force, attack, emit);
 }
+
+
+

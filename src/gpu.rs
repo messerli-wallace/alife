@@ -9,6 +9,8 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: String,
+    /// Whether genome storage can be f16 (halves pool size and brain bandwidth).
+    pub use_f16: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,9 +63,22 @@ impl Gpu {
         log::info!("adapter: {desc}");
 
         let limits = adapter.limits();
+        let available = adapter.features();
+
+        // f16 storage halves the genome pool and halves the cold read that
+        // dominates the brain pass. Every GPU we target (RDNA, Turing) supports
+        // it, but it is still a feature, so ask for it only when it is there and
+        // fall back to f32 otherwise.
+        let use_f16 = available.contains(wgpu::Features::SHADER_F16);
+        let mut features = wgpu::Features::empty();
+        if use_f16 {
+            features |= wgpu::Features::SHADER_F16;
+        }
+        log::info!("shader-f16: {use_f16}");
+
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("alife-device"),
-            required_features: wgpu::Features::empty(),
+            required_features: features,
             required_limits: limits.clone(),
             ..Default::default()
         }))
@@ -79,6 +94,7 @@ impl Gpu {
             device,
             queue,
             info: desc,
+            use_f16,
         })
     }
 

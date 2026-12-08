@@ -16,7 +16,7 @@
 @group(0) @binding(6) var<storage, read_write> bite: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read> intent: array<vec4f>;
 
-@compute @workgroup_size(128)
+@compute @workgroup_size(256)
 fn metabolise(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
@@ -65,3 +65,4 @@ fn metabolise(@builtin(global_invocation_id) gid: vec3u) {
   atomicAdd(&stats[STAT_ENERGY], u32(pt.energy * 1000.0));
   particles[i] = pt;
 }
+

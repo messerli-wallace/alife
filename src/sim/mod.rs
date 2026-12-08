@@ -126,7 +126,19 @@ pub struct Sim {
     queue: wgpu::Queue,
 }
 
-fn shader_source(name: &str) -> String {
+/// Pack genome floats for upload as either f16 or f32 storage.
+fn pack_genomes(values: &[f32], f16: bool) -> Vec<u8> {
+    if !f16 {
+        return bytemuck::cast_slice(values).to_vec();
+    }
+    let mut out = Vec::with_capacity(values.len() * 2);
+    for v in values {
+        out.extend_from_slice(&half::f16::from_f32(*v).to_bits().to_le_bytes());
+    }
+    out
+}
+
+pub fn shader_source(name: &str, f16: bool) -> String {
     let body = match name {
         "hash" => include_str!("../shaders/hash.wgsl"),
         "interaction" => include_str!("../shaders/interaction.wgsl"),
@@ -140,8 +152,13 @@ fn shader_source(name: &str) -> String {
         "prep" => include_str!("../shaders/prep.wgsl"),
         other => unreachable!("unknown shader {other}"),
     };
-    let mut s = wgsl::prelude();
-    s.push_str(body);
+    let genome_ty = if f16 { "array<f16>" } else { "array<f32>" };
+    let writable = name == "reproduce";
+    let body = body
+        .replace("GENOME_ARRAY", genome_ty)
+        .replace("//@genome", wgsl::genome_accessors(f16, writable));
+    let mut s = wgsl::prelude(f16);
+    s.push_str(&body);
     s
 }
 
@@ -200,7 +217,7 @@ impl Sim {
         // the pool to what actually fits; when it fills, births clone instead of
         // mutating, which is a graceful degradation rather than a crash.
         let mut cfg = cfg;
-        let slot_bytes = (GENOME_STRIDE * 4) as u64;
+        let slot_bytes = (GENOME_STRIDE * if gpu.use_f16 { 2 } else { 4 }) as u64;
         let max_genomes = (device.limits().max_buffer_size / slot_bytes) as u32;
         if cfg.genome_capacity > max_genomes {
             log::warn!(
@@ -242,8 +259,8 @@ impl Sim {
             device,
             &queue,
             "genomes",
-            bytemuck::cast_slice(&init.genomes),
-            cap * GENOME_STRIDE as u64 * 4,
+            &pack_genomes(&init.genomes, gpu.use_f16),
+            cap * GENOME_STRIDE as u64 * if gpu.use_f16 { 2 } else { 4 },
         );
         let genome_refs = crate::gpu::storage_init(
             device,
@@ -358,7 +375,7 @@ impl Sim {
         let (p_hash, b_hash) = make_pass(
             device,
             "hash",
-            &shader_source("hash"),
+            &shader_source("hash", gpu.use_f16),
             &[u(0), r(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -372,7 +389,7 @@ impl Sim {
         let (p_interact, b_interact) = make_pass(
             device,
             "interact",
-            &shader_source("interaction"),
+            &shader_source("interaction", gpu.use_f16),
             &[u(0), r(1), r(2), r(3), w(4), w(5), r(6), w(7)],
             &[
                 buf_entry(0, &params_buf),
@@ -390,7 +407,7 @@ impl Sim {
         let (p_brain, b_brain) = make_pass(
             device,
             "brain",
-            &shader_source("brain"),
+            &shader_source("brain", gpu.use_f16),
             &[u(0), r(1), r(2), r(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -405,7 +422,7 @@ impl Sim {
         let (p_integrate, b_integrate) = make_pass(
             device,
             "integrate",
-            &shader_source("integrate"),
+            &shader_source("integrate", gpu.use_f16),
             &[u(0), w(1), r(2), r(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -419,7 +436,7 @@ impl Sim {
         let (p_life, b_life) = make_pass(
             device,
             "life",
-            &shader_source("life"),
+            &shader_source("life", gpu.use_f16),
             &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7)],
             &[
                 buf_entry(0, &params_buf),
@@ -437,7 +454,7 @@ impl Sim {
         let (p_field_step, b_field_step) = make_pass(
             device,
             "field_step",
-            &shader_source("field_step"),
+            &shader_source("field_step", gpu.use_f16),
             &[u(0), r(1), w(2), r(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -451,7 +468,7 @@ impl Sim {
         let (p_field_sense, b_field_sense) = make_pass(
             device,
             "field_sense",
-            &shader_source("field_sense"),
+            &shader_source("field_sense", gpu.use_f16),
             &[u(0), w(1), r(2), w(3), w(4), w(5), r(6)],
             &[
                 buf_entry(0, &params_buf),
@@ -468,7 +485,7 @@ impl Sim {
         let (p_repro, b_repro) = make_pass(
             device,
             "reproduce",
-            &shader_source("reproduce"),
+            &shader_source("reproduce", gpu.use_f16),
             &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8)],
             &[
                 buf_entry(0, &params_buf),
@@ -487,7 +504,7 @@ impl Sim {
         let (p_gc, b_gc) = make_pass(
             device,
             "gc",
-            &shader_source("gc"),
+            &shader_source("gc", gpu.use_f16),
             &[u(0), w(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -500,7 +517,7 @@ impl Sim {
         let (p_gc_scan, _) = make_pass(
             device,
             "gc_scan",
-            &shader_source("gc"),
+            &shader_source("gc", gpu.use_f16),
             &[u(0), w(1), w(2), w(3)],
             &[
                 buf_entry(0, &params_buf),
@@ -514,7 +531,7 @@ impl Sim {
         let (p_prep, b_prep) = make_pass(
             device,
             "prep",
-            &shader_source("prep"),
+            &shader_source("prep", gpu.use_f16),
             &[u(0), r(1), w(2), w(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -528,7 +545,7 @@ impl Sim {
         let (p_finalize, _) = make_pass(
             device,
             "finalize",
-            &shader_source("prep"),
+            &shader_source("prep", gpu.use_f16),
             &[u(0), r(1), w(2), w(3), w(4)],
             &[
                 buf_entry(0, &params_buf),
@@ -613,10 +630,10 @@ impl Sim {
         self.params.time += self.params.dt;
         self.upload_params();
 
-        let wg = 128u32;
+        let wg = 256u32;
         let groups = self.cfg.max_particles.div_ceil(wg);
-        let brain_groups = self.cfg.max_particles.div_ceil(64);
-        let repro_groups = self.cfg.max_particles.div_ceil(64);
+        let brain_groups = groups;
+        let repro_groups = groups;
 
         let mut enc = self
             .device
@@ -1003,6 +1020,9 @@ impl Sim {
         out
     }
 }
+
+
+
 
 
 
