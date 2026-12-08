@@ -39,6 +39,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let gx = (field[row + xp].x - field[row + xm].x) * 0.5;
   let gy = (field[yp * p.field_res + cx].x - field[ym * p.field_res + cx].x) * 0.5;
 
+  // Gradients of the *social* channels too: signal is a self-emitted attractant,
+  // toxin a repellent. These are what let bodies hold together and push apart,
+  // rather than everything depending on the pairwise table.
+  let sgx = (field[row + xp].y - field[row + xm].y) * 0.5;
+  let sgy = (field[yp * p.field_res + cx].y - field[ym * p.field_res + cx].y) * 0.5;
+  let tgx = (field[row + xp].z - field[row + xm].z) * 0.5;
+  let tgy = (field[yp * p.field_res + cx].z - field[ym * p.field_res + cx].z) * 0.5;
+
   // --- eat ----------------------------------------------------------------
   // Saturating intake: a full cell feeds you at `graze_rate`, an emptying cell
   // feeds you proportionally less. Without this, crowding never bites — a
@@ -66,10 +74,13 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // to be, and the gene only sets the ceiling. Costs energy, so silence stays a
   // viable option — but a lineage can now evolve "signal only when food is
   // here", which is the route to honest signalling.
-  let emit = p.signal_rate * pt.emit * intent[idx].w * p.dt;
+  let loud = p.signal_basal + (1.0 - p.signal_basal) * intent[idx].w;
+  let emit = p.signal_rate * pt.emit * loud * p.dt;
   atomicAdd(&delta[base + CH_SIGNAL], bitcast<u32>(i32(emit * FIELD_FIXED)));
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
+  // Only the *deliberate* part is paid for; the basal odour is a free byproduct
+  // of being alive. Charging for it just selects for death.
   pt.energy -= pt.emit * intent[idx].w * p.signal_cost * p.dt;
 
   // --- suffer -------------------------------------------------------------
@@ -78,7 +89,16 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   particles[idx] = pt;
 
   // --- react --------------------------------------------------------------
-  accel[idx] += vec2f(gx, gy) * p.chemotaxis;
+  // Three field forces:
+  //   food gradient   -> forage
+  //   signal gradient -> aggregate (up a self-emitted attractant)
+  //   toxin gradient  -> flee
+  // The signal response saturates as concentration rises, because an unbounded
+  // "climb the attractant" force collapses everything into a single point.
+  let sat = 1.0 / (1.0 + here.y * p.signal_saturation);
+  let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
+             - vec2f(tgx, tgy) * p.toxin_repel;
+  accel[idx] += vec2f(gx, gy) * p.chemotaxis + social;
 
   perception[idx * PERCEPTION_STRIDE + 2u] = vec4f(
     here.x / p.food_max,

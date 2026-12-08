@@ -118,6 +118,31 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 occ_mean - fert_mean
             );
 
+            // Clumping: what share of the population sits in the densest 5% of
+            // occupied cells? Uniform dispersal gives ~5%; real aggregation is
+            // 3-10x that.
+            let mut counts = vec![0u32; res * res];
+            for p in &alive {
+                let cx = (((p.pos[0] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                let cy = (((p.pos[1] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                counts[cy * res + cx] += 1;
+            }
+            let mut occupied: Vec<u32> = counts.iter().copied().filter(|c| *c > 0).collect();
+            occupied.sort_unstable_by(|a, b| b.cmp(a));
+            let top = (occupied.len() / 20).max(1);
+            let in_top: u64 = occupied.iter().take(top).map(|c| *c as u64).sum();
+            println!(
+                "clumping: {:.1}% of particles in the densest {:.0}% of cells \
+                 (uniform would be {:.1}%)",
+                100.0 * in_top as f64 / n,
+                100.0 * top as f64 / res as f64 / res as f64,
+                100.0 * top as f64 / res as f64 / res as f64
+            );
+
             // Diet specialisation: does foraging strategy track the local toxin
             // it has to live in? That is the agent doing the selecting.
             let (mut hot_diet, mut hot_n, mut cool_diet, mut cool_n) = (0.0f64, 0.0, 0.0f64, 0.0);

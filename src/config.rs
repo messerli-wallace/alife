@@ -165,6 +165,18 @@ pub struct SimConfig {
     /// ground free while crowded clumps become genuinely deadly, which is what
     /// makes tolerance a niche instead of a global tax.
     pub toxin_threshold: f32,
+    /// Strength of attraction up the self-emitted signal gradient. This is what
+    /// lets bodies hold together independently of the pairwise table.
+    pub signal_attract: f32,
+    /// Receptor saturation: attraction falls off as `1/(1 + signal * sat)`, which
+    /// is what stops every creature collapsing onto one point.
+    pub signal_saturation: f32,
+    /// Strength of repulsion down the toxin gradient.
+    pub toxin_repel: f32,
+    /// Fraction of signal emitted unconditionally, regardless of the brain.
+    /// A body odour you cannot switch off is what keeps an attractant present
+    /// when selection mutes communication.
+    pub signal_basal: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -235,6 +247,10 @@ impl Default for SimConfig {
             toxin_rate: 0.02,
             toxin_damage: 0.5,
             toxin_threshold: 0.18,
+            signal_attract: 2.0,
+            signal_saturation: 2.0,
+            toxin_repel: 0.8,
+            signal_basal: 1.0,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -408,10 +424,13 @@ pub struct SimParams {
     pub predate_efficiency: f32,
     pub attack_cost: f32,
     pub lifespan: u32,
-    pub _pad4: f32,
-    pub _pad5: f32,
-    pub _pad6: f32,
-    pub _pad7: f32,
+    pub signal_attract: f32,
+    pub signal_saturation: f32,
+    pub toxin_repel: f32,
+    /// Fraction of signal emitted unconditionally, regardless of the brain.
+    /// A body odour you cannot switch off is what keeps an attractant present
+    /// when selection mutes communication.
+    pub signal_basal: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -473,10 +492,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("attack_cost", "f32"),
     ("lifespan", "u32"),
     ("toxin_threshold", "f32"),
-    ("_pad4", "f32"),
-    ("_pad5", "f32"),
-    ("_pad6", "f32"),
-    ("_pad7", "f32"),
+    ("signal_attract", "f32"),
+    ("signal_saturation", "f32"),
+    ("toxin_repel", "f32"),
+    ("signal_basal", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -552,15 +571,18 @@ impl SimParams {
             lifespan: cfg.lifespan,
             toxin_threshold: cfg.toxin_threshold
                 * (cfg.target_neighbours / REFERENCE_NEIGHBOURS),
-            _pad4: 0.0,
-            _pad5: 0.0,
-            _pad6: 0.0,
-            _pad7: 0.0,
+            signal_attract: cfg.signal_attract,
+            signal_saturation: cfg.signal_saturation.max(1e-3),
+            toxin_repel: cfg.toxin_repel,
+            signal_basal: cfg.signal_basal,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
 
 
 

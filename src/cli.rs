@@ -65,6 +65,8 @@ pub struct Args {
     pub fertility: Option<f32>,
     pub warmup: Option<u32>,
     pub beta: Option<f32>,
+    pub signal_attract: Option<f32>,
+    pub signal_basal: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -111,6 +113,8 @@ impl Args {
                 "--fertility" => a.fertility = Some(need("--fertility")?.parse()?),
                 "--warmup" => a.warmup = Some(need("--warmup")?.parse()?),
                 "--beta" => a.beta = Some(need("--beta")?.parse()?),
+                "--signal-attract" => a.signal_attract = Some(need("--signal-attract")?.parse()?),
+                "--signal-basal" => a.signal_basal = Some(need("--signal-basal")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -192,6 +196,12 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(v) = self.signal_basal {
+            cfg.signal_basal = v;
+        }
+        if let Some(v) = self.signal_attract {
+            cfg.signal_attract = v;
+        }
         if let Some(v) = self.beta {
             cfg.beta = v.clamp(0.05, 0.95);
         }
@@ -208,6 +218,8 @@ impl Args {
         cfg
     }
 }
+
+
 
 
 

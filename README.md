@@ -320,6 +320,36 @@ What is still missing for true organisms:
 * **Locomotion.** A blob that migrates to fresh food would stop starving its own
   patch — and that is exactly the mould behaviour the system is reaching for.
 
+## Field forces: the chemistry now pushes
+
+The grid used to only *ring up* graded resources; nothing in it produced a force.
+It now generates three, so the fields shape bodies instead of just feeding them:
+
+| channel | gradient | effect |
+| --- | --- | --- |
+| food | up | forage (`--chemotaxis`) |
+| signal | up | aggregate (`--signal-attract`) |
+| toxin | down | flee (`toxin_repel`) |
+
+Two details make aggregation stable rather than catastrophic:
+
+* **Basal emission** (`--signal-basal`). Emission was a brain decision, and
+  selection had driven it to ~0.2 — leaving almost no attractant to follow. A
+  fraction is now emitted unconditionally, as a free byproduct of being alive.
+  Charging for it killed the population (a constant 0.05/s tax is a quarter of
+  upkeep), so only the deliberate part is paid for.
+* **Receptor saturation**. Attraction scales as `1 / (1 + signal · sat)`, because
+  an unbounded "climb the attractant" force collapses everything onto one point.
+
+Measured at 12 000 slots, 6 000 ticks: `--signal-attract 0` gives clumping of
+10.8 % of particles in the densest 5 % of cells (uniform would be 4.9 %);
+at the default 2.0 it is 17.9 % against a 2.7 % uniform baseline — 6.6×.
+
+The cost is population: tight bodies exhaust the patch they sit on, so stronger
+attraction means fewer, denser organisms (2 737 vs 3 767 alive). That trade is the
+same one that caps `--neighbours`, and for the same reason — nothing yet moves a
+body to fresh ground.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction
