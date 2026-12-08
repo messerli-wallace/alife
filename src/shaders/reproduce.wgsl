@@ -14,7 +14,7 @@
 @group(0) @binding(5) var<storage, read_write> pfree: array<u32>;
 @group(0) @binding(6) var<storage, read_write> counters: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read_write> stats: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read_write> steer: array<vec2f>;
+@group(0) @binding(8) var<storage, read_write> intent: array<vec4f>;
 
 @compute @workgroup_size(64)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -110,13 +110,16 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.flags = FLAG_ALIVE;
   child.species = species;
   child.emit = clamp(genomes[gbase + OFF_EMIT], 0.0, 2.0);
+  child.age = 0u;
+  child._pad2 = 0u;
 
   pt.energy = child.energy;
   particles[i] = pt;
   particles[child_slot] = child;
   // Inherit the parent's current steering so the newborn is not accelerated by
-  // whatever the previous occupant of this slot was doing.
-  steer[child_slot] = steer[i];
+  // whatever the previous occupant of this slot was doing. Attack intent starts
+  // at zero: a newborn should not begin life mid-swing.
+  intent[child_slot] = vec4f(intent[i].xy, 0.0, intent[i].w);
 
   atomicAdd(&stats[STAT_BIRTHS], 1u);
 }

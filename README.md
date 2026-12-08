@@ -11,19 +11,22 @@ headless-capable, which is what the T4 boxes will use.
 
 * **1M particles at ~180 ticks/s** (≈5.5 ms/tick) on a Radeon AI PRO R9700, with
   the field layer on. That is ~3× the headroom needed for 60 fps.
-* Every particle carries its own genome (a 17→12→2 MLP) held in a
+* Every particle carries its own genome (a 17→12→4 MLP) held in a
   reference-counted genome pool; at 1M particles ~280k distinct genomes are live.
+* **The brain outputs a decision vector, not just a force**: steering, attack,
+  and signal emission. Decisions cost energy, so selection has something to act
+  on besides drift.
 * **A four-channel chemistry grid**: food, signal, toxin, reserved. Particles
   graze it, excrete into it, and smell it. Sunlight regrows food everywhere.
-* **Signal is a real sensory channel and an evolvable, energy-costly trait.**
-  Whether a lineage talks at all is under selection — see the table below.
-* Energy in from grazing (saturating, Michaelis–Menten style), out from upkeep,
-  brain size, movement, toxin and signalling. Starve and you die.
+* **Predation**: an attacker drains energy from neighbours in range, paying a
+  per-second cost and keeping only part of what it takes.
+* **Ageing**: a hard lifespan, so turnover does not depend on how comfortable
+  the ecology is — see the note on generation times below.
+* Energy in from grazing and predation, out from upkeep, brain size, movement,
+  toxin, attack and signalling. Starve (or get old) and you die.
 * Reproduction splits energy with the child and mutates a fresh genome copy.
 * Coherent particle-life structure from a shared 4×4 affinity matrix; the brain
   steers on top of it, and its strength is itself an evolvable gene.
-* Population self-regulates at ~50% of slot capacity with balanced
-  births/deaths, and clades competitively exclude each other.
 
 ## Build / run
 
@@ -149,6 +152,51 @@ So the machinery is causal and tunable, not decorative. Pushing signalling to be
 *useful* needs a reason for receivers to benefit — e.g. a brain that can exploit
 signal for coordination, or signals that mark food. That is the next experiment,
 not a tuning fix.
+
+## Predation, decisions and ageing
+
+The brain had one output — a steering nudge — on top of pairwise physics that
+already produces structure unaided. Most of its weights were therefore free to
+drift. It now emits a **decision vector**:
+
+| output | meaning | cost |
+| --- | --- | --- |
+| `.xy` | steering | free |
+| `.z` | attack intent (0–1) | `--attack-cost` per second |
+| `.w` | emit intent (0–1) | `--signal-cost` per unit |
+
+Attack drains energy from neighbours inside the interaction radius, keeps
+`predate_efficiency` of it, and is capped at a quarter of the victim's current
+reserves so one attacker cannot one-shot another. The drain is spread over the
+expected neighbour count, so a crowd does not multiply it — total intake tracks
+`--predate-rate`, not density. Decisions are read on the *next* tick, which lets
+predation fold into the existing neighbour scan instead of adding a second
+O(N·k) pass.
+
+This is enough to make behaviour heritable and costed, and it shows up:
+
+```
+tick   1200:  pop 11.2k   attack 0.41   emit 0.41   species [4-way]
+tick  16528:  pop 13.7k   attack 0.25   emit 0.29   species [green + amber]
+tick  33744:  pop  9.1k   attack 0.13   emit 0.28   species [green monoculture]
+```
+
+Predation is selected *down* at the default settings: attacking costs more than
+the 45 %-efficient theft returns. Ramp `--predate-rate` and it becomes viable.
+Either way the trait now responds, which is the point.
+
+### Ageing is what makes evolution fast enough to watch
+
+A comfortable ecology turns over slowly, and that is not a tuning problem. At
+steady state births must equal deaths, and deaths are rare when food is plentiful
+— so the birth rate is throttled by the death rate, no matter how low you set
+`--repro-energy`. Measured turnover at the default settings was 0.045 %/tick,
+about 2.5 generations per 6000-tick run: nothing can evolve in that.
+
+A hard lifespan (`--lifespan`, default 900 ticks) decouples turnover from the
+food supply and forces reproduction before death. That lifts turnover to
+~0.19 %/tick at `--lifespan 420`, roughly 4× faster generations. It is also
+straightforwardly how most of these systems get their evolutionary clock.
 
 ## Dials that matter more than the rest
 

@@ -54,7 +54,9 @@ pub struct Sim {
     pub particles: wgpu::Buffer,
     #[allow(dead_code)]
     accel: wgpu::Buffer,
-    steer: wgpu::Buffer,
+        intent: wgpu::Buffer,
+    /// Predation ledger: `[2i]` energy gained this tick, `[2i+1]` energy lost.
+    bite: wgpu::Buffer,
     perception: wgpu::Buffer,
     /// Current chemistry grid (`vec4f` per cell) — read by particles and the
     /// field renderer.
@@ -243,9 +245,12 @@ impl Sim {
         let accel = crate::gpu::storage_init(
             device,
             &queue, "accel", &[], max * 8);
-        let steer = crate::gpu::storage_init(
+        let intent = crate::gpu::storage_init(
             device,
-            &queue, "steer", &[], max * 8);
+            &queue, "intent", &[], max * 16);
+        let bite = crate::gpu::storage_init(
+            device,
+            &queue, "bite", &[], max * 8);
         let perception = crate::gpu::storage_init(
             device,
             &queue, "perception", &[], max * 64);
@@ -329,7 +334,7 @@ impl Sim {
             device,
             "interact",
             &shader_source("interaction"),
-            &[u(0), r(1), r(2), r(3), w(4), w(5)],
+            &[u(0), r(1), r(2), r(3), w(4), w(5), r(6), w(7)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -337,6 +342,8 @@ impl Sim {
                 buf_entry(3, &cell_items),
                 buf_entry(4, &accel),
                 buf_entry(5, &perception),
+                buf_entry(6, &intent),
+                buf_entry(7, &bite),
             ],
             "interact",
         );
@@ -351,7 +358,7 @@ impl Sim {
                 buf_entry(1, &particles),
                 buf_entry(2, &genomes),
                 buf_entry(3, &perception),
-                buf_entry(4, &steer),
+                buf_entry(4, &intent),
             ],
             "think",
         );
@@ -365,7 +372,7 @@ impl Sim {
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
                 buf_entry(2, &accel),
-                buf_entry(3, &steer),
+                buf_entry(3, &intent),
             ],
             "integrate",
         );
@@ -374,7 +381,7 @@ impl Sim {
             device,
             "life",
             &shader_source("life"),
-            &[u(0), w(1), w(2), w(3), w(4), w(5)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -382,6 +389,8 @@ impl Sim {
                 buf_entry(3, &pfree),
                 buf_entry(4, &genome_refs),
                 buf_entry(5, &stats),
+                buf_entry(6, &bite),
+                buf_entry(7, &intent),
             ],
             "metabolise",
         );
@@ -404,7 +413,7 @@ impl Sim {
             device,
             "field_sense",
             &shader_source("field_sense"),
-            &[u(0), w(1), r(2), w(3), w(4), w(5)],
+            &[u(0), w(1), r(2), w(3), w(4), w(5), r(6)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -412,6 +421,7 @@ impl Sim {
                 buf_entry(3, &delta),
                 buf_entry(4, &accel),
                 buf_entry(5, &perception),
+                buf_entry(6, &intent),
             ],
             "sense",
         );
@@ -430,7 +440,7 @@ impl Sim {
                 buf_entry(5, &pfree),
                 buf_entry(6, &counters),
                 buf_entry(7, &stats),
-                buf_entry(8, &steer),
+                buf_entry(8, &intent),
             ],
             "reproduce",
         );
@@ -496,7 +506,8 @@ impl Sim {
             params,
             particles,
             accel,
-            steer,
+            intent,
+            bite,
             perception,
             field,
             field_next,
@@ -752,6 +763,78 @@ impl Sim {
         Some(stats)
     }
 
+    /// Mean attack and emit intent across live particles, plus mean steering
+    /// magnitude. This is the readout that says whether brains are actually
+    /// deciding anything.
+    pub fn read_intent_means(&mut self) -> (f32, f32, f32) {
+        let size = self.intent.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("intent_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let parts_size = self.particles.size();
+        let parts_staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("intent_parts"),
+            size: parts_size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("intent_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.intent, 0, &staging, 0, size);
+        enc.copy_buffer_to_buffer(&self.particles, 0, &parts_staging, 0, parts_size);
+        self.queue.submit([enc.finish()]);
+
+        let read = |buf: &wgpu::Buffer| -> Option<Vec<u8>> {
+            let slice = buf.slice(..);
+            let (tx, rx) = mpsc::channel();
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+            let _ = self.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            });
+            rx.recv().ok()?.ok()?;
+            let data = slice.get_mapped_range().ok()?.to_vec();
+            buf.unmap();
+            Some(data)
+        };
+
+        let Some(intent_bytes) = read(&staging) else {
+            return (0.0, 0.0, 0.0);
+        };
+        let Some(part_bytes) = read(&parts_staging) else {
+            return (0.0, 0.0, 0.0);
+        };
+        let intents: &[[f32; 4]] = bytemuck::cast_slice(&intent_bytes);
+        let parts: &[Particle] = bytemuck::cast_slice(&part_bytes);
+
+        let (mut attack, mut emit, mut force, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        for (p, it) in parts.iter().zip(intents.iter()) {
+            if (p.flags & FLAG_ALIVE) == 0 {
+                continue;
+            }
+            force += ((it[0] * it[0] + it[1] * it[1]) as f64).sqrt();
+            attack += it[2] as f64;
+            emit += it[3] as f64;
+            n += 1.0;
+        }
+        if n == 0.0 {
+            return (0.0, 0.0, 0.0);
+        }
+        (
+            (force / n) as f32,
+            (attack / n) as f32,
+            (emit / n) as f32,
+        )
+    }
+
     /// Mean food / signal / toxin across the grid (debug + headless reporting).
     pub fn read_field_means(&mut self) -> (f32, f32, f32) {
         let size = self.field.size();
@@ -841,6 +924,8 @@ impl Sim {
         out
     }
 }
+
+
 
 
 

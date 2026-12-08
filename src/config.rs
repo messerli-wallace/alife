@@ -18,7 +18,7 @@ use bytemuck::{Pod, Zeroable};
 // the brain has learned anything.
 // ---------------------------------------------------------------------------
 
-pub const GENOME_STRIDE: usize = 256;
+pub const GENOME_STRIDE: usize = 320;
 
 pub const N_SPECIES: usize = 4;
 
@@ -26,7 +26,11 @@ pub const N_SPECIES: usize = 4;
 /// social sense (signal).
 pub const BRAIN_IN: usize = 17;
 pub const BRAIN_HIDDEN: usize = 12;
-pub const BRAIN_OUT: usize = 2;
+/// Two steering components plus two decisions: attack and emit.
+pub const BRAIN_OUT: usize = 4;
+
+/// Fixed-point scale for the per-slot bite accumulator (predation).
+pub const BITE_FIXED: f32 = 65536.0;
 
 pub const OFF_SPECIES: usize = 0;
 /// Per-individual scale on its neural output. Lets selection amplify or
@@ -131,6 +135,16 @@ pub struct SimConfig {
     pub signal_rate: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
+    /// Predation: energy per second an attacker can drain at full attack intent.
+    pub predate_rate: f32,
+    /// Fraction of drained energy that actually reaches the attacker.
+    pub predate_efficiency: f32,
+    /// Energy per second spent at full attack intent.
+    pub attack_cost: f32,
+    /// Hard lifespan in ticks; 0 disables ageing. Ageing makes turnover
+    /// independent of food supply — without it a comfortable equilibrium
+    /// breeds almost never, and nothing evolves.
+    pub lifespan: u32,
     /// Toxin emitted per creature per second.
     pub toxin_rate: f32,
     /// Energy lost per second per unit of toxin present.
@@ -196,6 +210,10 @@ impl Default for SimConfig {
             food_energy: 1.0,
             signal_rate: 0.5,
             signal_cost: 0.05,
+            predate_rate: 0.35,
+            predate_efficiency: 0.45,
+            attack_cost: 0.10,
+            lifespan: 900,
             toxin_rate: 0.02,
             toxin_damage: 0.30,
 
@@ -358,7 +376,15 @@ pub struct SimParams {
     pub signal_rate: f32,
     pub signal_cost: f32,
     pub half_sat: f32,
+    pub predate_rate: f32,
+    pub predate_efficiency: f32,
+    pub attack_cost: f32,
+    pub lifespan: u32,
     pub _pad4: f32,
+    pub _pad5: f32,
+    pub _pad6: f32,
+    pub _pad7: f32,
+    pub _pad8: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -415,7 +441,15 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("signal_rate", "f32"),
     ("signal_cost", "f32"),
     ("half_sat", "f32"),
+    ("predate_rate", "f32"),
+    ("predate_efficiency", "f32"),
+    ("attack_cost", "f32"),
+    ("lifespan", "u32"),
     ("_pad4", "f32"),
+    ("_pad5", "f32"),
+    ("_pad6", "f32"),
+    ("_pad7", "f32"),
+    ("_pad8", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -485,12 +519,25 @@ impl SimParams {
             signal_rate: cfg.signal_rate,
             signal_cost: cfg.signal_cost,
             half_sat: cfg.half_sat.max(1e-4),
+            predate_rate: cfg.predate_rate,
+            predate_efficiency: cfg.predate_efficiency,
+            attack_cost: cfg.attack_cost,
+            lifespan: cfg.lifespan,
             _pad4: 0.0,
+            _pad5: 0.0,
+            _pad6: 0.0,
+            _pad7: 0.0,
+            _pad8: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
+
+
 
 
 

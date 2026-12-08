@@ -48,10 +48,11 @@ fn fs(in: VOut) -> @location(0) vec4f {
   let food = clamp(c.x / cam.food_max, 0.0, 1.0);
   let toxin = clamp(c.z, 0.0, 1.0);
 
-  // Food reads as a cool teal underlay, toxin as a faint ember — both dim
-  // enough that the particles stay the subject.
-  var rgb = vec3f(0.03, 0.24, 0.28) * food;
-  rgb += vec3f(0.28, 0.02, 0.03) * toxin * toxin;
+  // Food reads as a dim teal underlay. Squared and scaled down so a rich field
+  // glows faintly instead of washing the particles out — at equilibrium food is
+  // near the cap almost everywhere, and a linear ramp is far too bright.
+  var rgb = vec3f(0.04, 0.30, 0.34) * food * food * 0.30;
+  rgb += vec3f(0.28, 0.02, 0.03) * toxin * toxin * 0.7;
 
   return vec4f(rgb * cam.gain, 1.0);
 }

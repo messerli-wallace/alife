@@ -14,6 +14,7 @@
 @group(0) @binding(3) var<storage, read_write> delta: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> accel: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
+@group(0) @binding(6) var<storage, read> intent: array<vec4f>;
 
 @compute @workgroup_size(64)
 fn sense(@builtin(global_invocation_id) gid: vec3u) {
@@ -50,13 +51,15 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   atomicAdd(&delta[base + CH_FOOD], bitcast<u32>(i32(-bite * FIELD_FIXED)));
 
   // --- emit ---------------------------------------------------------------
-  // Emission is a genome-scaled trait that costs energy to run, so silence is a
-  // viable strategy and the population can evolve either way.
-  let emit = p.signal_rate * pt.emit * p.dt;
+  // Emission is now a *decision*, not a fixed trait: the brain outputs how loud
+  // to be, and the gene only sets the ceiling. Costs energy, so silence stays a
+  // viable option — but a lineage can now evolve "signal only when food is
+  // here", which is the route to honest signalling.
+  let emit = p.signal_rate * pt.emit * intent[idx].w * p.dt;
   atomicAdd(&delta[base + CH_SIGNAL], bitcast<u32>(i32(emit * FIELD_FIXED)));
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
-  pt.energy -= pt.emit * p.signal_cost * p.dt;
+  pt.energy -= pt.emit * intent[idx].w * p.signal_cost * p.dt;
 
   // --- suffer -------------------------------------------------------------
   pt.energy -= here.z * p.toxin_damage * p.dt;

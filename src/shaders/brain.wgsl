@@ -5,13 +5,19 @@
 // brain is a one-line change in config.rs — the dip in throughput is the only
 // thing to watch, since this pass reads a full genome stride per particle.
 //
-// Phase 3 optimisation: bucket particles by genome id so a workgroup shares one
-// genome in cache/shared memory. Until then, individuals are scattered.
+// The four outputs are a decision vector, not just a force:
+//   .xy  steering intent
+//   .z   attack intent  (0..1) — drain neighbours, costs energy
+//   .w   emit intent    (0..1) — broadcast signal, costs energy
+//
+// Decisions are read on the *next* tick by the passes that act on them, which
+// lets predation fold into the existing neighbour loop instead of adding a
+// second O(N·k) pass.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> genomes: array<f32>;
 @group(0) @binding(3) var<storage, read> perception: array<vec4f>;
-@group(0) @binding(4) var<storage, read_write> steer: array<vec2f>;
+@group(0) @binding(4) var<storage, read_write> intent: array<vec4f>;
 
 @compute @workgroup_size(64)
 fn think(@builtin(global_invocation_id) gid: vec3u) {
@@ -66,6 +72,10 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     o[j] = tanh(s);
   }
 
-  steer[i] = vec2f(o[0], o[1]) * p.brain_scale * genomes[base + OFF_GAIN];
-}
+  let gain = genomes[base + OFF_GAIN];
+  let force = vec2f(o[0], o[1]) * p.brain_scale * gain;
+  let attack = (o[2] + 1.0) * 0.5;
+  let emit = (o[3] + 1.0) * 0.5;
 
+  intent[i] = vec4f(force, attack, emit);
+}

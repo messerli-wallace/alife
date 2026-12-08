@@ -59,6 +59,9 @@ pub struct Args {
     pub graze_rate: Option<f32>,
     pub toxin_rate: Option<f32>,
     pub signal_cost: Option<f32>,
+    pub repro_energy: Option<f32>,
+    pub predate_rate: Option<f32>,
+    pub lifespan: Option<u32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -99,6 +102,9 @@ impl Args {
                 "--graze-rate" => a.graze_rate = Some(need("--graze-rate")?.parse()?),
                 "--toxin-rate" => a.toxin_rate = Some(need("--toxin-rate")?.parse()?),
                 "--signal-cost" => a.signal_cost = Some(need("--signal-cost")?.parse()?),
+                "--repro-energy" => a.repro_energy = Some(need("--repro-energy")?.parse()?),
+                "--predate-rate" => a.predate_rate = Some(need("--predate-rate")?.parse()?),
+                "--lifespan" => a.lifespan = Some(need("--lifespan")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -171,6 +177,15 @@ impl Args {
         if let Some(v) = self.signal_cost {
             cfg.signal_cost = v;
         }
+        if let Some(v) = self.repro_energy {
+            cfg.repro_energy = v;
+        }
+        if let Some(v) = self.predate_rate {
+            cfg.predate_rate = v;
+        }
+        if let Some(v) = self.lifespan {
+            cfg.lifespan = v;
+        }
         if let Some(d) = self.damping {
             cfg.damping = d;
         }
@@ -181,4 +196,6 @@ impl Args {
         cfg
     }
 }
+
+
 

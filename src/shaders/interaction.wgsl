@@ -1,16 +1,26 @@
-// Neighbour interaction: pairwise particle-life forces + perception gathering.
+// Neighbour interaction: pairwise particle-life forces, perception gathering,
+// and predation.
 //
 // This pass is deliberately genome-free (affinity rows are cached in the
-// particle itself) so the hot loop never touches the 1 KB/genome pool. It
+// particle itself) so the hot loop never touches the ~1 GB genome pool. It
 // writes:
 //   * accel[i]        — summed pairwise acceleration
-//   * perception[2i]  — aggregate "what do I see" vector for the brain pass
+//   * perception[3i]  — aggregate "what do I see" vector for the brain pass
+//   * bite[i*2]       — energy stolen this tick
+//   * bite[j*2+1]     — energy lost to predators (atomic: many attackers)
+//
+// Predation acts on *last tick's* attack intent. That one-tick lag is what lets
+// it live inside the neighbour loop: the brain already depends on this pass for
+// perception, so making it wait for a fresh decision would need a second
+// neighbour scan.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> cell_count: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read> cell_items: array<u32>;
 @group(0) @binding(4) var<storage, read_write> accel: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
+@group(0) @binding(6) var<storage, read> intent: array<vec4f>;
+@group(0) @binding(7) var<storage, read_write> bite: array<atomic<u32>>;
 
 // Classic particle-life force curve: repulsive core, tunable mid-range, zero
 // beyond the radius.
@@ -52,6 +62,12 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   var d3 = 0.0;
   var align = 0.0;
 
+  // Predation: how hard *this* creature attacks, decided last tick.
+  let attack = intent[i].z;
+  // Spread the attack budget over the expected neighbour count so a crowd does
+  // not multiply the drain; total intake then tracks `predate_rate`, not density.
+  let per_neighbour = attack * p.predate_rate * p.dt * p.inv_neighbours;
+
   let own_dir = safe_dir(pt.vel);
 
   let c = (pt.pos + vec2f(p.world)) * p.inv_cell;
@@ -87,6 +103,19 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
           default: { d3 += 1.0; }
         }
         align += dot(safe_dir(o.vel), own_dir);
+
+        // --- predation ----------------------------------------------------
+        // Take a share of the neighbour's reserves. Capped at a quarter of what
+        // it has *right now* so a single attacker cannot one-shot a victim, and
+        // routed through fixed-point atomics because many attackers may target
+        // the same slot in the same tick.
+        if (per_neighbour > 0.0) {
+          let take = min(per_neighbour, max(o.energy, 0.0) * 0.25);
+          if (take > 0.0) {
+            atomicAdd(&bite[i * 2u], u32(take * p.predate_efficiency * BITE_FIXED));
+            atomicAdd(&bite[j * 2u + 1u], u32(take * BITE_FIXED));
+          }
+        }
       }
     }
   }

@@ -20,6 +20,9 @@ pub struct Particle {
     pub species: u32,
     /// Signal emission rate, scaled by this individual's emit gene.
     pub emit: f32,
+    /// Ticks lived; drives ageing death.
+    pub age: u32,
+    pub _pad2: u32,
 }
 
 /// 16 bytes, mirrors the WGSL `Instance` struct.
@@ -31,7 +34,7 @@ pub struct Instance {
     pub color: [u8; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<Particle>() == 56);
+const _: () = assert!(std::mem::size_of::<Particle>() == 64);
 const _: () = assert!(std::mem::size_of::<Instance>() == 16);
 
 /// Small, fast, deterministic RNG so runs are reproducible from `--seed`.
@@ -144,6 +147,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             flags: crate::sim::FLAG_ALIVE,
             species,
             emit: 1.0,
+            age: rng.next_u32() % cfg.lifespan.max(1),
+            _pad2: 0,
         };
     }
 
@@ -175,5 +180,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
+
 
 

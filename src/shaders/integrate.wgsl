@@ -6,7 +6,7 @@
 
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> accel: array<vec2f>;
-@group(0) @binding(3) var<storage, read> steer: array<vec2f>;
+@group(0) @binding(3) var<storage, read> intent: array<vec4f>;
 
 @compute @workgroup_size(128)
 fn integrate(@builtin(global_invocation_id) gid: vec3u) {
@@ -17,7 +17,7 @@ fn integrate(@builtin(global_invocation_id) gid: vec3u) {
 
   // Pairwise forces are recomputed every tick; the brain's steering is held
   // between evaluations, giving it a slower "neural" time constant.
-  var v = pt.vel + (accel[i] + steer[i]) * p.dt;
+  var v = pt.vel + (accel[i] + intent[i].xy) * p.dt;
   if (p.damping > 0.0) {
     v = v * (1.0 - p.damping * p.dt);
   }

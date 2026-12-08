@@ -167,14 +167,17 @@ fn ffmpeg_cmd() -> String {
     "ffmpeg".to_string()
 }
 
-/// Ticks to advance for video frame `f`, so early dynamics read at close to real
-/// time and later evolution speeds up into a time-lapse.
+/// Ticks to advance for video frame `f`.
+///
+/// Act 1 runs close to real time so the creatures read as individuals; act 2 is
+/// a time-lapse, because a comfortable ecological equilibrium turns over slowly
+/// and evolution only shows up over tens of thousands of ticks.
 fn ticks_for(f: usize, frames: usize) -> u32 {
     let t = f as f32 / frames.max(1) as f32;
-    if t < 0.20 {
-        2
+    if t < 0.25 {
+        4
     } else {
-        (2.0 + 11.0 * (t - 0.20) / 0.80) as u32
+        (4.0 + 66.0 * (t - 0.25) / 0.75) as u32
     }
 }
 
@@ -263,6 +266,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     let mut frame_buf = vec![0u8; unpadded * height as usize];
     let mut stats = crate::sim::Stats::default();
+    let (mut attack, mut emit) = (0.5f32, 0.5f32);
 
     for f in 0..frames {
         let ticks = ticks_for(f, frames);
@@ -273,6 +277,9 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if let Some(s) = sim.read_stats() {
                 stats = s;
             }
+            let (_force, a, e) = sim.read_intent_means();
+            attack = a;
+            emit = e;
         }
 
         // --- render -------------------------------------------------------
@@ -361,6 +368,8 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             ("FOOD", line(food)),
             ("TOXIN", line(toxin)),
             ("SIGNAL", line(signal)),
+            ("ATTACK", line(attack)),
+            ("EMIT", line(emit)),
         ];
 
         // Panel spans the widest line plus the title block.

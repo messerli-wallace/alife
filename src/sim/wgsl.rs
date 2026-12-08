@@ -47,6 +47,8 @@ pub fn prelude() -> String {
 
     let _ = writeln!(s, "const FIELD_FIXED: f32 = {:?};", FIELD_FIXED);
     let _ = writeln!(s, "const FIX_INV: f32 = {:?};", 1.0 / FIELD_FIXED);
+    let _ = writeln!(s, "const BITE_FIXED: f32 = {:?};", BITE_FIXED);
+    let _ = writeln!(s, "const BITE_INV: f32 = {:?};", 1.0 / BITE_FIXED);
 
     s.push_str("\nstruct Params {\n");
     for (name, ty) in PARAM_FIELDS {
@@ -73,6 +75,8 @@ struct Particle {
   flags: u32,
   species: u32,
   emit: f32,                // signal emission rate (evolved)
+  age: u32,                 // ticks lived; drives ageing death
+  _pad2: u32,
 };
 
 struct Instance {
@@ -107,3 +111,4 @@ fn field_cell(pos: vec2f) -> u32 {
   return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;
+
