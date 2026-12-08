@@ -23,8 +23,10 @@ headless-capable, which is what the T4 boxes will use.
   per-second cost and keeping only part of what it takes.
 * **Ageing**: a hard lifespan, so turnover does not depend on how comfortable
   the ecology is — see the note on generation times below.
-* Energy in from grazing and predation, out from upkeep, brain size, movement,
-  toxin, attack and signalling. Starve (or get old) and you die.
+* **Foraging strategy is a gene** (`diet`): fast-and-greedy eats more but is
+  crippled by toxin above a threshold in crowded water; slow-and-tough eats less
+  but ignores it. Selection responds strongly (0.5 → 0.90) — see the note below
+  on why it does not yet spatially specialise.
 * Reproduction splits energy with the child and mutates a fresh genome copy.
 * Coherent particle-life structure from a shared 4×4 affinity matrix; the brain
   steers on top of it, and its strength is itself an evolvable gene.
@@ -228,6 +230,54 @@ whom* in the affinity matrix — there is no gene for "how I make a living". A
 niche rewards a different strategy, not a different social network. The next step
 is a diet/tolerance gene (grazing rate vs toxin tolerance, say) so that rich,
 crowded patches and poor, quiet ones reward different specialists.
+
+## The diet gene, and where it stalls
+
+`diet` ∈ [0, 1] is a single heritable scalar that trades foraging speed against
+toxin tolerance:
+
+```
+graze_rate *= 0.75 + 0.5 * diet                       // 0.75x .. 1.25x
+toxin above a threshold cuts intake by 1/(1 + over * toxin_damage * (0.5 + diet))
+```
+
+The first version had the sign inverted — `(1.5 - diet)` meant high diet was both
+faster *and* more tolerant, i.e. strictly dominant, and diet converged to 0.93
+with no spatial pattern. Once corrected, selection still runs to ~0.90 in every
+configuration tested, for a clear reason: the marginal gain from eating faster
+(+0.22 energy/s per unit diet) exceeds the marginal cost of toxin (+0.15/s), so
+greed wins everywhere.
+
+Measured over 30 000 ticks at 50 000 slots, splitting the population by local
+toxin, the spatial split is ~±0.003 — noise. The mechanism is wired and under
+selection, but a *globally produced* toxin smears out to a uniform concentration,
+so there is no spatial gradient for diet to track. To get partitioning you need a
+resource only some creatures can use, or territory defence — not a chemical
+everybody makes.
+
+## Scale: the genome pool is the wall, not the particles
+
+Particles are cheap (64 B each). The genome pool is not: one slot is
+`GENOME_STRIDE` floats (1.28 KB), and Vulkan caps a single buffer at 2 GiB. So the
+pool tops out at **1.68 M distinct genomes** no matter how many particles you ask
+for. Above that the buffer simply fails to create and the whole sim runs empty —
+which is exactly how 2M and 4M "died" the first time I tried them.
+
+`Sim::new` now clamps the pool to the device's real `max_buffer_size` and logs it,
+so bigger runs degrade to cloning instead of silently dying.
+
+Measured on a Radeon AI PRO R9700 (32 GB):
+
+| slots | alive | ticks/s | ms/tick |
+| --- | --- | --- | --- |
+| 1 M | ~600 k | ~180 | 5.5 |
+| 2 M | 723 k | 154–215 | 4.6–6.5 |
+| 4 M | 1.45 M | 64–91 | 11–16 |
+
+4 M sits right at the 60 fps line and its population is already brushing the
+1.68 M genome ceiling. Going further needs the pool to stop being one f32 slot per
+individual: f16 genomes (halve to 640 B → 3.3 M slots, and halve the cold read
+that dominates the brain pass), or a chunked pool across several buffers.
 
 ## Dials that matter more than the rest
 

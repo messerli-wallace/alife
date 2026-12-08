@@ -43,8 +43,19 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // Saturating intake: a full cell feeds you at `graze_rate`, an emptying cell
   // feeds you proportionally less. Without this, crowding never bites — a
   // particle could always scrape its full ration off a nearly-dead cell.
+  //
+  // `diet` sets the tradeoff: high diet eats faster but takes more toxin damage,
+  // low diet is slower but tough. Rich, crowded ground therefore favours the
+  // tolerant strategy and poor, quiet ground favours the greedy one — which is
+  // what finally gives a niche something to select on.
+  // toxin above a threshold cuts foraging efficiency instead of burning energy:
+  // that caps competition in crowded water without a death spiral, and it hits
+  // fast eaters harder, so tolerance becomes a genuine niche rather than a tax.
+  let over = max(here.z - p.toxin_threshold, 0.0);
+  let sick = 1.0 / (1.0 + over * p.toxin_damage * (0.5 + pt.diet));
+  let graze = p.graze_rate * (0.75 + 0.5 * pt.diet) * sick;
   let available = here.x;
-  let bite = min(available, p.graze_rate * p.dt * (available / (available + p.half_sat)));
+  let bite = min(available, graze * p.dt * (available / (available + p.half_sat)));
   pt.energy += bite * p.food_energy;
 
   let base = cell * 4u;
@@ -62,7 +73,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy -= pt.emit * intent[idx].w * p.signal_cost * p.dt;
 
   // --- suffer -------------------------------------------------------------
-  pt.energy -= here.z * p.toxin_damage * p.dt;
+  // (toxin now suppresses intake above, rather than draining energy directly)
+
   particles[idx] = pt;
 
   // --- react --------------------------------------------------------------

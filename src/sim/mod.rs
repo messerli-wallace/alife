@@ -194,6 +194,26 @@ impl Sim {
     pub fn new(gpu: &Gpu, cfg: SimConfig) -> Self {
         let device = &gpu.device;
         let queue = gpu.queue.clone();
+
+        // The genome pool is the memory wall, not the particle count: one slot is
+        // GENOME_STRIDE floats, and Vulkan caps a single buffer at 2 GiB. Clamp
+        // the pool to what actually fits; when it fills, births clone instead of
+        // mutating, which is a graceful degradation rather than a crash.
+        let mut cfg = cfg;
+        let slot_bytes = (GENOME_STRIDE * 4) as u64;
+        let max_genomes = (device.limits().max_buffer_size / slot_bytes) as u32;
+        if cfg.genome_capacity > max_genomes {
+            log::warn!(
+                "genome pool {} exceeds the {:.1} GiB single-buffer limit at {slot_bytes} B/slot; \
+                 capping at {}",
+                cfg.genome_capacity,
+                device.limits().max_buffer_size as f64 / (1024.0 * 1024.0 * 1024.0),
+                max_genomes
+            );
+            cfg.genome_capacity = max_genomes;
+        }
+        cfg.initial_genomes = cfg.initial_genomes.clamp(1, cfg.genome_capacity);
+
         let params = SimParams::new(&cfg);
 
         let max = cfg.max_particles as u64;
@@ -785,7 +805,7 @@ impl Sim {
     /// Mean attack and emit intent across live particles, plus mean steering
     /// magnitude. This is the readout that says whether brains are actually
     /// deciding anything.
-    pub fn read_intent_means(&mut self) -> (f32, f32, f32) {
+    pub fn read_intent_means(&mut self) -> (f32, f32, f32, f32) {
         let size = self.intent.size();
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("intent_read"),
@@ -826,15 +846,16 @@ impl Sim {
         };
 
         let Some(intent_bytes) = read(&staging) else {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0);
         };
         let Some(part_bytes) = read(&parts_staging) else {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0);
         };
         let intents: &[[f32; 4]] = bytemuck::cast_slice(&intent_bytes);
         let parts: &[Particle] = bytemuck::cast_slice(&part_bytes);
 
-        let (mut attack, mut emit, mut force, mut n) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let (mut attack, mut emit, mut force, mut diet, mut n) =
+            (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
         for (p, it) in parts.iter().zip(intents.iter()) {
             if (p.flags & FLAG_ALIVE) == 0 {
                 continue;
@@ -842,15 +863,17 @@ impl Sim {
             force += ((it[0] * it[0] + it[1] * it[1]) as f64).sqrt();
             attack += it[2] as f64;
             emit += it[3] as f64;
+            diet += p.diet as f64;
             n += 1.0;
         }
         if n == 0.0 {
-            return (0.0, 0.0, 0.0);
+            return (0.0, 0.0, 0.0, 0.0);
         }
         (
             (force / n) as f32,
             (attack / n) as f32,
             (emit / n) as f32,
+            (diet / n) as f32,
         )
     }
 
@@ -980,6 +1003,7 @@ impl Sim {
         out
     }
 }
+
 
 
 

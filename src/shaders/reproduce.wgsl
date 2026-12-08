@@ -59,7 +59,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     let dst = child_gid * GENOME_STRIDE;
     for (var g = 0u; g < GENOME_USED; g++) {
       var w = genomes[src + g];
-      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT) {
+      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < p.mutation_rate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -79,6 +79,11 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       genomes[src + OFF_EMIT] + (rand01(hash_u32(rng ^ 0x5187u)) * 2.0 - 1.0) * p.mutation_scale,
       0.0,
       2.0,
+    );
+    genomes[dst + OFF_DIET] = clamp(
+      genomes[src + OFF_DIET] + (rand01(hash_u32(rng ^ 0x0D1Eu)) * 2.0 - 1.0) * p.mutation_scale,
+      0.0,
+      1.0,
     );
     // Species drifts rarely and only a little, so clades stay recognisable.
     var sp = genomes[src + OFF_SPECIES];
@@ -110,8 +115,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.flags = FLAG_ALIVE;
   child.species = species;
   child.emit = clamp(genomes[gbase + OFF_EMIT], 0.0, 2.0);
+  child.diet = clamp(genomes[gbase + OFF_DIET], 0.0, 1.0);
   child.age = 0u;
-  child._pad2 = 0u;
 
   pt.energy = child.energy;
   particles[i] = pt;

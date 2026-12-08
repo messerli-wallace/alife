@@ -39,6 +39,9 @@ pub const OFF_GAIN: usize = 1;
 /// Per-individual signal emission. Costs energy, so "stay silent" is a real
 /// alternative a lineage can evolve into.
 pub const OFF_EMIT: usize = 2;
+/// Foraging tradeoff: high = eats fast but is toxin-sensitive, low = slow but
+/// tolerant. This is what gives a niche something to reward.
+pub const OFF_DIET: usize = 3;
 pub const OFF_W1: usize = 8;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
@@ -151,6 +154,10 @@ pub struct SimConfig {
     pub toxin_rate: f32,
     /// Energy lost per second per unit of toxin present.
     pub toxin_damage: f32,
+    /// Toxin below this concentration is harmless. A threshold keeps sparse
+    /// ground free while crowded clumps become genuinely deadly, which is what
+    /// makes tolerance a niche instead of a global tax.
+    pub toxin_threshold: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -204,8 +211,8 @@ impl Default for SimConfig {
             mutation_scale: 0.15,
 
             field_cell_scale: 1.0,
-            diffusion: [0.20, 1.20, 0.60],
-            decay: [0.02, 1.80, 0.35],
+            diffusion: [0.20, 1.20, 0.15],
+            decay: [0.02, 1.80, 0.50],
             food_max: 4.0,
             graze_rate: 0.5,
             half_sat: 0.5,
@@ -218,7 +225,8 @@ impl Default for SimConfig {
             lifespan: 900,
             fertility_contrast: 0.9,
             toxin_rate: 0.02,
-            toxin_damage: 0.30,
+            toxin_damage: 0.5,
+            toxin_threshold: 0.18,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -376,6 +384,10 @@ pub struct SimParams {
 
     pub toxin_rate: f32,
     pub toxin_damage: f32,
+    /// Toxin below this concentration is harmless. A threshold keeps sparse
+    /// ground free while crowded clumps become genuinely deadly, which is what
+    /// makes tolerance a niche instead of a global tax.
+    pub toxin_threshold: f32,
     pub signal_rate: f32,
     pub signal_cost: f32,
     pub half_sat: f32,
@@ -387,7 +399,6 @@ pub struct SimParams {
     pub _pad5: f32,
     pub _pad6: f32,
     pub _pad7: f32,
-    pub _pad8: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -448,11 +459,11 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("predate_efficiency", "f32"),
     ("attack_cost", "f32"),
     ("lifespan", "u32"),
+    ("toxin_threshold", "f32"),
     ("_pad4", "f32"),
     ("_pad5", "f32"),
     ("_pad6", "f32"),
     ("_pad7", "f32"),
-    ("_pad8", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -526,16 +537,30 @@ impl SimParams {
             predate_efficiency: cfg.predate_efficiency,
             attack_cost: cfg.attack_cost,
             lifespan: cfg.lifespan,
+            toxin_threshold: cfg.toxin_threshold,
             _pad4: 0.0,
             _pad5: 0.0,
             _pad6: 0.0,
             _pad7: 0.0,
-            _pad8: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

@@ -35,7 +35,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         if (i + 1) % every == 0 {
             if let Some(s) = sim.read_stats() {
                 let (food, signal, toxin) = sim.read_field_means();
-                let (_force, attack, emit) = sim.read_intent_means();
+                let (_force, attack, emit, _diet) = sim.read_intent_means();
                 let elapsed = start.elapsed().as_secs_f64();
                 let tps = (i + 1) as f64 / elapsed;
                 println!(
@@ -117,6 +117,47 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 occ_mean,
                 occ_mean - fert_mean
             );
+
+            // Diet specialisation: does foraging strategy track the local toxin
+            // it has to live in? That is the agent doing the selecting.
+            let (mut hot_diet, mut hot_n, mut cool_diet, mut cool_n) = (0.0f64, 0.0, 0.0f64, 0.0);
+            let mut diet_total = 0.0f64;
+            let mut hot_toxin = 0.0f64;
+            let mut cool_toxin = 0.0f64;
+            for p in &alive {
+                let cx = (((p.pos[0] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                let cy = (((p.pos[1] + sim.cfg.world_half) / (2.0 * sim.cfg.world_half))
+                    * res as f32)
+                    .clamp(0.0, (res - 1) as f32) as usize;
+                let tox = field[(cy * res + cx) * 4 + 2] as f64;
+                diet_total += p.diet as f64;
+                // Split at the mean toxin the population actually experiences.
+                if tox >= 0.12 {
+                    hot_diet += p.diet as f64;
+                    hot_toxin += tox;
+                    hot_n += 1.0;
+                } else {
+                    cool_diet += p.diet as f64;
+                    cool_toxin += tox;
+                    cool_n += 1.0;
+                }
+            }
+            if hot_n > 0.0 && cool_n > 0.0 {
+                println!(
+                    "diet: mean {:.3}  in hot ground {:.3} (tox {:.3}, n={})  \
+                     in cool ground {:.3} (tox {:.3}, n={})  split {:+.3}",
+                    diet_total / n,
+                    hot_diet / hot_n,
+                    hot_toxin / hot_n,
+                    hot_n as u32,
+                    cool_diet / cool_n,
+                    cool_toxin / cool_n,
+                    cool_n as u32,
+                    hot_diet / hot_n - cool_diet / cool_n
+                );
+            }
         }
     } else {
         println!("final: population extinct");
@@ -133,5 +174,6 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
 
 

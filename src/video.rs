@@ -167,18 +167,10 @@ fn ffmpeg_cmd() -> String {
     "ffmpeg".to_string()
 }
 
-/// Ticks to advance for video frame `f`.
-///
-/// Act 1 runs close to real time so the creatures read as individuals; act 2 is
-/// a time-lapse, because a comfortable ecological equilibrium turns over slowly
-/// and evolution only shows up over tens of thousands of ticks.
-fn ticks_for(f: usize, frames: usize) -> u32 {
-    let t = f as f32 / frames.max(1) as f32;
-    if t < 0.25 {
-        4
-    } else {
-        (4.0 + 66.0 * (t - 0.25) / 0.75) as u32
-    }
+/// Ticks to advance per video frame. One tick per frame at 60 fps is exactly
+/// real time (dt = 1/60), so the clip plays at 1x throughout.
+fn ticks_for(_f: usize, _frames: usize) -> u32 {
+    1
 }
 
 pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
@@ -192,6 +184,16 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     let gpu = Gpu::new(Backend::parse(args.backend.as_deref().unwrap_or("auto"))?)?;
     let mut sim = Sim::new(&gpu, cfg.clone());
+
+    // Let the ecosystem settle before the camera rolls, so the clip shows a
+    // living equilibrium rather than the initial transient.
+    let warmup = args.warmup.unwrap_or(0);
+    if warmup > 0 {
+        println!("warming up for {warmup} ticks...");
+        for _ in 0..warmup {
+            sim.tick();
+        }
+    }
 
     // --- offscreen target ---------------------------------------------------
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -267,6 +269,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     let mut frame_buf = vec![0u8; unpadded * height as usize];
     let mut stats = crate::sim::Stats::default();
     let (mut attack, mut emit) = (0.5f32, 0.5f32);
+    let mut diet = 0.5f32;
 
     for f in 0..frames {
         let ticks = ticks_for(f, frames);
@@ -277,9 +280,10 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if let Some(s) = sim.read_stats() {
                 stats = s;
             }
-            let (_force, a, e) = sim.read_intent_means();
+            let (_force, a, e, d) = sim.read_intent_means();
             attack = a;
             emit = e;
+            diet = d;
         }
 
         // --- render -------------------------------------------------------
@@ -370,6 +374,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             ("SIGNAL", line(signal)),
             ("ATTACK", line(attack)),
             ("EMIT", line(emit)),
+            ("DIET", line(diet)),
         ];
 
         // Panel spans the widest line plus the title block.

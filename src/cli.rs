@@ -63,6 +63,7 @@ pub struct Args {
     pub predate_rate: Option<f32>,
     pub lifespan: Option<u32>,
     pub fertility: Option<f32>,
+    pub warmup: Option<u32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -107,6 +108,7 @@ impl Args {
                 "--predate-rate" => a.predate_rate = Some(need("--predate-rate")?.parse()?),
                 "--lifespan" => a.lifespan = Some(need("--lifespan")?.parse()?),
                 "--fertility" => a.fertility = Some(need("--fertility")?.parse()?),
+                "--warmup" => a.warmup = Some(need("--warmup")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -201,6 +203,8 @@ impl Args {
         cfg
     }
 }
+
+
 
 
 

@@ -25,6 +25,7 @@ pub fn prelude() -> String {
     c!("OFF_SPECIES", OFF_SPECIES);
     c!("OFF_GAIN", OFF_GAIN);
     c!("OFF_EMIT", OFF_EMIT);
+    c!("OFF_DIET", OFF_DIET);
     c!("OFF_W1", OFF_W1);
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);
@@ -75,8 +76,8 @@ struct Particle {
   flags: u32,
   species: u32,
   emit: f32,                // signal emission rate (evolved)
+  diet: f32,                // foraging tradeoff: fast-and-fragile .. slow-and-tough
   age: u32,                 // ticks lived; drives ageing death
-  _pad2: u32,
 };
 
 struct Instance {
@@ -111,4 +112,5 @@ fn field_cell(pos: vec2f) -> u32 {
   return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;
+
 
