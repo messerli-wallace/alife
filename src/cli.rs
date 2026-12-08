@@ -11,7 +11,7 @@ USAGE:
 
 OPTIONS:
   --particles N        Slot capacity (default 1000000)
-  --genomes N          Genome pool size (default 8192)
+  --genomes N          Genome pool size (default: one slot per particle)
   --substeps N         Sim ticks per displayed frame (default 1)
   --seed N             RNG seed (u32)
   --backend NAME       auto | vulkan | dx12   (default auto = vulkan)
@@ -23,6 +23,9 @@ OPTIONS:
   --brain-scale F      Weight of the neural steering force (default 0.35)
   --force-scale F      Weight of the particle-life pairwise force (default 0.6)
   --brain-interval N   Physics ticks per brain evaluation (default 4)
+  --sun-rate F         Food regrowth per cell per second (default 0.9)
+  --graze-rate F       Max food a creature strips per second (default 0.5)
+  --toxin-rate F       Toxin emitted per creature per second (default 0.02)
   --neighbours F       Expected neighbours per creature (default 22)
   --radius F           Interaction radius (default 0.012)
   --damping F          Velocity drag per second (default 3)
@@ -48,6 +51,9 @@ pub struct Args {
     pub brain_interval: Option<u32>,
     pub radius: Option<f32>,
     pub neighbours: Option<f32>,
+    pub sun_rate: Option<f32>,
+    pub graze_rate: Option<f32>,
+    pub toxin_rate: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -81,6 +87,9 @@ impl Args {
                 "--brain-interval" => a.brain_interval = Some(need("--brain-interval")?.parse()?),
                 "--radius" => a.radius = Some(need("--radius")?.parse()?),
                 "--neighbours" => a.neighbours = Some(need("--neighbours")?.parse()?),
+                "--sun-rate" => a.sun_rate = Some(need("--sun-rate")?.parse()?),
+                "--graze-rate" => a.graze_rate = Some(need("--graze-rate")?.parse()?),
+                "--toxin-rate" => a.toxin_rate = Some(need("--toxin-rate")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -132,6 +141,15 @@ impl Args {
         if let Some(n) = self.neighbours {
             cfg.target_neighbours = n;
         }
+        if let Some(v) = self.sun_rate {
+            cfg.sun_rate = v;
+        }
+        if let Some(v) = self.graze_rate {
+            cfg.graze_rate = v;
+        }
+        if let Some(v) = self.toxin_rate {
+            cfg.toxin_rate = v;
+        }
         if let Some(d) = self.damping {
             cfg.damping = d;
         }
@@ -142,3 +160,4 @@ impl Args {
         cfg
     }
 }
+

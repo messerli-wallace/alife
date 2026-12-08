@@ -59,13 +59,19 @@ pub struct Camera {
     sx: f32,
     sy: f32,
     exposure: f32,
+    world: f32,
+    field_res: f32,
+    food_max: f32,
+    gain: f32,
     _pad: f32,
 }
 
 pub struct Raster {
     pipeline: wgpu::RenderPipeline,
+    field_pipeline: wgpu::RenderPipeline,
     camera: wgpu::Buffer,
     bind: wgpu::BindGroup,
+    field_bind: wgpu::BindGroup,
 }
 
 impl Raster {
@@ -73,6 +79,7 @@ impl Raster {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         camera: wgpu::Buffer,
+        field: &wgpu::Buffer,
     ) -> Self {
         let src = include_str!("shaders/sprite.wgsl");
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -156,15 +163,87 @@ impl Raster {
             }],
         });
 
+        // --- field background ------------------------------------------------
+        let field_src = include_str!("shaders/field_vis.wgsl");
+        let field_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("field_vis"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(field_src)),
+        });
+        let field_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("field-bgl"),
+            entries: &[
+                crate::gpu::uniform_entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                crate::gpu::storage_entry(1, true, wgpu::ShaderStages::FRAGMENT),
+            ],
+        });
+        let field_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("field-layout"),
+            bind_group_layouts: &[Some(&field_bgl)],
+            immediate_size: 0,
+        });
+        let blend = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
+        let field_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("field-pipeline"),
+            layout: Some(&field_layout),
+            vertex: wgpu::VertexState {
+                module: &field_module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &field_module,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let field_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("field-bind"),
+            layout: &field_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: camera.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: field.as_entire_binding(),
+                },
+            ],
+        });
+
         Self {
             pipeline,
+            field_pipeline,
             camera,
             bind,
+            field_bind,
         }
     }
 
-    pub fn update(&self, queue: &wgpu::Queue, w: u32, h: u32, world_half: f32) {
-        let half = world_half * 1.02;
+    pub fn update(&self, queue: &wgpu::Queue, w: u32, h: u32, cfg: &crate::config::SimConfig) {
+        let half = cfg.world_half * 1.02;
         let aspect = w as f32 / h.max(1) as f32;
         let (hx, hy) = if aspect >= 1.0 {
             (half * aspect, half)
@@ -175,14 +254,22 @@ impl Raster {
             sx: 1.0 / hx,
             sy: 1.0 / hy,
             exposure: 0.5,
+            world: cfg.world_half,
+            field_res: cfg.field_grid().0 as f32,
+            food_max: cfg.food_max.max(1e-6),
+            gain: 1.0,
             _pad: 0.0,
         };
         queue.write_buffer(&self.camera, 0, bytemuck::bytes_of(&cam));
     }
 
-    /// Record the particle draw into an already-open render pass. Shared by the
-    /// window surface and the offscreen capture path.
+    /// Record the field background and the particle draw into an already-open
+    /// render pass. Shared by the window surface and the offscreen capture path.
     pub fn record(&self, pass: &mut wgpu::RenderPass<'_>, sim: &Sim) {
+        pass.set_pipeline(&self.field_pipeline);
+        pass.set_bind_group(0, &self.field_bind, &[]);
+        pass.draw(0..6, 0..1);
+
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind, &[]);
         pass.set_vertex_buffer(0, sim.instances().slice(..));
@@ -412,17 +499,13 @@ impl ApplicationHandler for App {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let raster = Raster::new(&gpu.device, scfg.format, camera);
-        raster.update(
-            &gpu.queue,
-            scfg.width,
-            scfg.height,
-            self.cfg.world_half,
-        );
-        self.raster = Some(raster);
 
         log::info!("sim: {} slots", self.cfg.max_particles);
+        // The sim owns the field buffer the background renderer samples.
         let sim = Sim::new(gpu, self.cfg.clone());
+        let raster = Raster::new(&gpu.device, scfg.format, camera, sim.field_buffer());
+        raster.update(&gpu.queue, scfg.width, scfg.height, &self.cfg);
+        self.raster = Some(raster);
         self.sim = Some(sim);
         self.fps_timer = Instant::now();
     }
@@ -442,7 +525,7 @@ impl ApplicationHandler for App {
                     self.raster.as_ref(),
                     self.surface_cfg.as_ref(),
                 ) {
-                    raster.update(&gpu.queue, cfg.width, cfg.height, self.cfg.world_half);
+                    raster.update(&gpu.queue, cfg.width, cfg.height, &self.cfg);
                 }
             }
             WindowEvent::RedrawRequested => self.redraw(),

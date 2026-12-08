@@ -34,16 +34,20 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         }
         if (i + 1) % every == 0 {
             if let Some(s) = sim.read_stats() {
+                let (food, signal, toxin) = sim.read_field_means();
                 let elapsed = start.elapsed().as_secs_f64();
                 let tps = (i + 1) as f64 / elapsed;
                 println!(
                     "tick {:>7}  pop {:>8}  born {:>7}  died {:>7}  E {:.3}  \
-                     species [{},{},{},{}]  {:.0} ticks/s",
+                     food {:.2} tox {:.3} sig {:.3}  species [{},{},{},{}]  {:.0} ticks/s",
                     i + 1,
                     s.alive,
                     s.births,
                     s.deaths,
                     s.mean_energy,
+                    food,
+                    toxin,
+                    signal,
                     s.species[0],
                     s.species[1],
                     s.species[2],

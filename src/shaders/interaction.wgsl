@@ -6,7 +6,6 @@
 //   * accel[i]        — summed pairwise acceleration
 //   * perception[2i]  — aggregate "what do I see" vector for the brain pass
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> cell_count: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read> cell_items: array<u32>;
@@ -38,8 +37,9 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   let pt = particles[i];
   if (!is_alive(pt)) {
     accel[i] = vec2f(0.0, 0.0);
-    perception[i * 2u] = vec4f(0.0);
-    perception[i * 2u + 1u] = vec4f(0.0);
+    perception[i * PERCEPTION_STRIDE] = vec4f(0.0);
+    perception[i * PERCEPTION_STRIDE + 1u] = vec4f(0.0);
+    perception[i * PERCEPTION_STRIDE + 2u] = vec4f(0.0);
     return;
   }
 
@@ -96,6 +96,7 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   accel[i] = acc / (n + 1.0) * p.force_scale;
 
   let inv = 1.0 / (n + 1.0);
-  perception[i * 2u] = vec4f(n * p.inv_neighbours, d0 * inv, d1 * inv, align * inv);
-  perception[i * 2u + 1u] = vec4f(d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0, 1.0);
+  perception[i * PERCEPTION_STRIDE] = vec4f(n * p.inv_neighbours, d0 * inv, d1 * inv, align * inv);
+  perception[i * PERCEPTION_STRIDE + 1u] = vec4f(d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0, 1.0);
 }
+

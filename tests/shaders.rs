@@ -34,22 +34,28 @@ fn shaders_parse_and_validate() {
     check("life", include_str!("../src/shaders/life.wgsl"));
     check("reproduce", include_str!("../src/shaders/reproduce.wgsl"));
     check("gc", include_str!("../src/shaders/gc.wgsl"));
+    check("field_step", include_str!("../src/shaders/field_step.wgsl"));
+    check("field_sense", include_str!("../src/shaders/field_sense.wgsl"));
     check("prep", include_str!("../src/shaders/prep.wgsl"));
 }
 
 #[test]
-fn sprite_parses_and_validates() {
-    let src = include_str!("../src/shaders/sprite.wgsl");
-    let module = naga::front::wgsl::parse_str(src);
-    match module {
-        Err(e) => panic!("sprite shader failed to parse:\n{}", e.emit_to_string(src)),
-        Ok(m) => {
-            let mut v = naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            );
-            if let Err(e) = v.validate(&m) {
-                panic!("sprite shader failed validation:\n{e:?}");
+fn render_shaders_parse_and_validate() {
+    for (name, src) in [
+        ("sprite", include_str!("../src/shaders/sprite.wgsl")),
+        ("field_vis", include_str!("../src/shaders/field_vis.wgsl")),
+    ] {
+        let module = naga::front::wgsl::parse_str(src);
+        match module {
+            Err(e) => panic!("{name} shader failed to parse:\n{}", e.emit_to_string(src)),
+            Ok(m) => {
+                let mut v = naga::valid::Validator::new(
+                    naga::valid::ValidationFlags::all(),
+                    naga::valid::Capabilities::all(),
+                );
+                if let Err(e) = v.validate(&m) {
+                    panic!("{name} shader failed validation:\n{e:?}");
+                }
             }
         }
     }

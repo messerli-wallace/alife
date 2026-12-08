@@ -56,6 +56,14 @@ pub struct Sim {
     accel: wgpu::Buffer,
     steer: wgpu::Buffer,
     perception: wgpu::Buffer,
+    /// Current chemistry grid (`vec4f` per cell) — read by particles and the
+    /// field renderer.
+    pub field: wgpu::Buffer,
+    /// Scratch grid written by the diffusion pass, then copied back into
+    /// `field`. A copy is cheaper than ping-ponging every bind group.
+    field_next: wgpu::Buffer,
+    /// Fixed-point atomic accumulator for grazing and emissions.
+    delta: wgpu::Buffer,
     genomes: wgpu::Buffer,
     genome_refs: wgpu::Buffer,
     genome_free: wgpu::Buffer,
@@ -85,6 +93,10 @@ pub struct Sim {
     p_gc: wgpu::ComputePipeline,
     p_gc_scan: wgpu::ComputePipeline,
     b_gc: wgpu::BindGroup,
+    p_field_step: wgpu::ComputePipeline,
+    b_field_step: wgpu::BindGroup,
+    p_field_sense: wgpu::ComputePipeline,
+    b_field_sense: wgpu::BindGroup,
     p_prep: wgpu::ComputePipeline,
     p_finalize: wgpu::ComputePipeline,
     b_prep: wgpu::BindGroup,
@@ -102,6 +114,8 @@ fn shader_source(name: &str) -> String {
         "life" => include_str!("../shaders/life.wgsl"),
         "reproduce" => include_str!("../shaders/reproduce.wgsl"),
         "gc" => include_str!("../shaders/gc.wgsl"),
+        "field_step" => include_str!("../shaders/field_step.wgsl"),
+        "field_sense" => include_str!("../shaders/field_sense.wgsl"),
         "prep" => include_str!("../shaders/prep.wgsl"),
         other => unreachable!("unknown shader {other}"),
     };
@@ -234,7 +248,7 @@ impl Sim {
             &queue, "steer", &[], max * 8);
         let perception = crate::gpu::storage_init(
             device,
-            &queue, "perception", &[], max * 32);
+            &queue, "perception", &[], max * 48);
         let stats = crate::gpu::storage_init(
             device,
             &queue, "stats", &[], STATS_LEN as u64 * 4);
@@ -247,6 +261,24 @@ impl Sim {
             "cell_items",
             &[],
             n_cells * CELL_CAP as u64 * 4,
+        );
+
+        let field_bytes = cfg.field_grid().0 as u64 * cfg.field_grid().0 as u64 * 16;
+        let field = crate::gpu::storage_init(
+            device,
+            &queue,
+            "field",
+            bytemuck::cast_slice(&init.field),
+            field_bytes,
+        );
+        let field_next = crate::gpu::storage_init(device, &queue, "field_next", &[], field_bytes);
+        // Four fixed-point accumulators per cell (food/signal/toxin/reserved).
+        let delta = crate::gpu::storage_init(
+            device,
+            &queue,
+            "delta",
+            &[],
+            cfg.field_grid().0 as u64 * cfg.field_grid().0 as u64 * 16,
         );
 
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
@@ -342,17 +374,46 @@ impl Sim {
             device,
             "life",
             &shader_source("life"),
-            &[u(0), w(1), r(2), w(3), w(4), w(5), w(6)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
-                buf_entry(2, &perception),
-                buf_entry(3, &counters),
-                buf_entry(4, &pfree),
-                buf_entry(5, &genome_refs),
-                buf_entry(6, &stats),
+                buf_entry(2, &counters),
+                buf_entry(3, &pfree),
+                buf_entry(4, &genome_refs),
+                buf_entry(5, &stats),
             ],
             "metabolise",
+        );
+
+        let (p_field_step, b_field_step) = make_pass(
+            device,
+            "field_step",
+            &shader_source("field_step"),
+            &[u(0), r(1), w(2), r(3)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &field),
+                buf_entry(2, &field_next),
+                buf_entry(3, &delta),
+            ],
+            "step",
+        );
+
+        let (p_field_sense, b_field_sense) = make_pass(
+            device,
+            "field_sense",
+            &shader_source("field_sense"),
+            &[u(0), w(1), r(2), w(3), w(4), w(5)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &particles),
+                buf_entry(2, &field),
+                buf_entry(3, &delta),
+                buf_entry(4, &accel),
+                buf_entry(5, &perception),
+            ],
+            "sense",
         );
 
         let (p_repro, b_repro) = make_pass(
@@ -437,6 +498,9 @@ impl Sim {
             accel,
             steer,
             perception,
+            field,
+            field_next,
+            delta,
             genomes,
             genome_refs,
             genome_free,
@@ -464,6 +528,10 @@ impl Sim {
             p_gc,
             p_gc_scan,
             b_gc,
+            p_field_step,
+            b_field_step,
+            p_field_sense,
+            b_field_sense,
             p_prep,
             p_finalize,
             b_prep,
@@ -510,6 +578,22 @@ impl Sim {
         enc.clear_buffer(&self.counters, COUNTER_DRAW as u64 * 4, Some(4));
         enc.clear_buffer(&self.cell_count, 0, None);
 
+        // --- chemistry, before anything reads it -------------------------
+        // 1. diffuse/decay/regrow the grid, folding in last tick's deposits
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("field_step"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_field_step);
+            pass.set_bind_group(0, &self.b_field_step, &[]);
+            pass.dispatch_workgroups(self.cfg.field_cells().div_ceil(64), 1, 1);
+        }
+        // 2. publish it, then start a fresh delta accumulation
+        let field_bytes = self.cfg.field_cells() as u64 * 16;
+        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, field_bytes);
+        enc.clear_buffer(&self.delta, 0, None);
+
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("hash"),
@@ -527,6 +611,15 @@ impl Sim {
             pass.set_pipeline(&self.p_interact);
             pass.set_bind_group(0, &self.b_interact, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("sense"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_field_sense);
+            pass.set_bind_group(0, &self.b_field_sense, &[]);
+            pass.dispatch_workgroups(brain_groups, 1, 1);
         }
         if self.params.tick % self.params.brain_interval == 0 {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -598,6 +691,11 @@ impl Sim {
         &self.instances
     }
 
+    /// The current chemistry grid, for renderers that want to display it.
+    pub fn field_buffer(&self) -> &wgpu::Buffer {
+        &self.field
+    }
+
     pub fn indirect(&self) -> &wgpu::Buffer {
         &self.indirect
     }
@@ -652,6 +750,56 @@ impl Sim {
         drop(data);
         self.stats_read.unmap();
         Some(stats)
+    }
+
+    /// Mean food / signal / toxin across the grid (debug + headless reporting).
+    pub fn read_field_means(&mut self) -> (f32, f32, f32) {
+        let size = self.field.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("field_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("field_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.field, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return (0.0, 0.0, 0.0);
+        }
+        let data = match slice.get_mapped_range() {
+            Ok(d) => d,
+            Err(_) => return (0.0, 0.0, 0.0),
+        };
+        let cells: &[f32] = bytemuck::cast_slice(&data);
+        let n = (cells.len() / 4).max(1) as f32;
+        let (mut food, mut signal, mut toxin) = (0.0f64, 0.0f64, 0.0f64);
+        for c in cells.chunks_exact(4) {
+            food += c[0] as f64;
+            signal += c[1] as f64;
+            toxin += c[2] as f64;
+        }
+        drop(data);
+        staging.unmap();
+        (
+            (food / n as f64) as f32,
+            (signal / n as f64) as f32,
+            (toxin / n as f64) as f32,
+        )
     }
 
     /// Read back the whole particle array (debugging / headless metrics).

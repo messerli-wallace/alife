@@ -8,7 +8,6 @@
 // Phase 3 optimisation: bucket particles by genome id so a workgroup shares one
 // genome in cache/shared memory. Until then, individuals are scattered.
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> genomes: array<f32>;
 @group(0) @binding(3) var<storage, read> perception: array<vec4f>;
@@ -22,8 +21,9 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   if (!is_alive(pt)) { return; }
 
   let base = pt.genome * GENOME_STRIDE;
-  let p0 = perception[i * 2u];
-  let p1 = perception[i * 2u + 1u];
+  let p0 = perception[i * PERCEPTION_STRIDE];
+  let p1 = perception[i * PERCEPTION_STRIDE + 1u];
+  let p2 = perception[i * PERCEPTION_STRIDE + 2u];
 
   // --- sensory vector -----------------------------------------------------
   var x: array<f32, BRAIN_IN>;
@@ -39,6 +39,10 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   x[9] = p1.y;              // fraction of species 3
   x[10] = p0.w;             // heading alignment of neighbours
   x[11] = 1.0;              // bias
+  x[12] = p2.x;             // food here
+  x[13] = p2.y;             // food gradient x
+  x[14] = p2.z;             // food gradient y
+  x[15] = p2.w;             // toxin here
 
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;
@@ -62,3 +66,4 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
 
   steer[i] = vec2f(o[0], o[1]) * p.brain_scale * genomes[base + OFF_GAIN];
 }
+

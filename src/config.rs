@@ -22,8 +22,9 @@ pub const GENOME_STRIDE: usize = 256;
 
 pub const N_SPECIES: usize = 4;
 
-pub const BRAIN_IN: usize = 12;
-pub const BRAIN_HIDDEN: usize = 16;
+/// 12 body/neighbour senses + 4 chemical senses (food, gradient x/y, toxin).
+pub const BRAIN_IN: usize = 16;
+pub const BRAIN_HIDDEN: usize = 12;
 pub const BRAIN_OUT: usize = 2;
 
 pub const OFF_SPECIES: usize = 0;
@@ -39,6 +40,20 @@ pub const OFF_B2: usize = OFF_W2 + BRAIN_HIDDEN * BRAIN_OUT;
 pub const GENOME_USED: usize = OFF_B2 + BRAIN_OUT;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
+
+// --- field channels --------------------------------------------------------
+// A cell holds four chemicals. Food is consumed by grazing; signal and toxin
+// are emitted by metabolism and only matter as things a nervous system can
+// smell.
+pub const CH_FOOD: u32 = 0;
+pub const CH_SIGNAL: u32 = 1;
+pub const CH_TOXIN: u32 = 2;
+
+/// Number of `vec4f` written per particle by the perception passes.
+pub const PERCEPTION_STRIDE: usize = 3;
+
+/// Fixed-point scale for the atomic delta buffer (field deposits/eating).
+pub const FIELD_FIXED: f32 = 4096.0;
 
 // ---------------------------------------------------------------------------
 // Tunables
@@ -71,10 +86,10 @@ pub struct SimConfig {
     pub dt: f32,
 
     // --- energy economy -----------------------------------------------------
-    /// Energy injected per second into a particle in an uncrowded region.
+    /// Food regrowth per field cell per second (the "sun").
     pub sun_rate: f32,
-    /// How strongly local density suppresses that income (competition).
-    pub crowd_penalty: f32,
+    /// How strongly a creature follows a food gradient.
+    pub chemotaxis: f32,
     /// Baseline upkeep per second.
     pub metabolic_base: f32,
     /// Additional upkeep per genome parameter per second (selection against big brains).
@@ -91,6 +106,29 @@ pub struct SimConfig {
 
     pub mutation_rate: f32,
     pub mutation_scale: f32,
+
+    // --- field layer --------------------------------------------------------
+    /// Field cell size as a multiple of the interaction radius.
+    pub field_cell_scale: f32,
+    /// Diffusion per second, per channel (food, signal, toxin).
+    pub diffusion: [f32; 3],
+    /// Decay per second, per channel.
+    pub decay: [f32; 3],
+    /// Maximum food a single cell can hold.
+    pub food_max: f32,
+    /// Food a creature can strip from its cell per second (capped by supply).
+    pub graze_rate: f32,
+    /// Half-saturation of grazing: intake falls smoothly as a cell empties.
+    /// This is what makes crowding bite instead of a hard per-particle cap.
+    pub half_sat: f32,
+    /// Energy per unit of food eaten.
+    pub food_energy: f32,
+    /// Signal emitted per creature per second.
+    pub signal_rate: f32,
+    /// Toxin emitted per creature per second.
+    pub toxin_rate: f32,
+    /// Energy lost per second per unit of toxin present.
+    pub toxin_damage: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -130,8 +168,8 @@ impl Default for SimConfig {
             damping: 3.0,
             dt: 1.0 / 60.0,
 
-            sun_rate: 0.55,
-            crowd_penalty: 0.96,
+            sun_rate: 0.9,
+            chemotaxis: 0.5,
             metabolic_base: 0.15,
             metabolic_per_param: 0.00025,
             move_cost: 0.5,
@@ -142,6 +180,17 @@ impl Default for SimConfig {
 
             mutation_rate: 0.02,
             mutation_scale: 0.15,
+
+            field_cell_scale: 1.0,
+            diffusion: [0.20, 1.20, 0.60],
+            decay: [0.02, 1.80, 0.35],
+            food_max: 4.0,
+            graze_rate: 0.5,
+            half_sat: 0.5,
+            food_energy: 1.0,
+            signal_rate: 0.15,
+            toxin_rate: 0.02,
+            toxin_damage: 0.30,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -191,6 +240,18 @@ impl SimConfig {
 
     pub fn grid_dim(&self) -> u32 {
         ((2.0 * self.world_half) / self.radius).ceil().max(1.0) as u32
+    }
+
+    /// Field grid resolution (cells per axis) and cell size in world units.
+    pub fn field_grid(&self) -> (u32, f32) {
+        let cell = (self.radius * self.field_cell_scale).max(1e-6);
+        let res = ((2.0 * self.world_half) / cell).ceil().max(8.0) as u32;
+        (res, cell)
+    }
+
+    pub fn field_cells(&self) -> u32 {
+        let (res, _) = self.field_grid();
+        res * res
     }
 
     /// Area each particle slot may occupy, chosen so that the expected
@@ -245,7 +306,7 @@ pub struct SimParams {
 
     pub damping: f32,
     pub sun_rate: f32,
-    pub crowd_penalty: f32,
+    pub chemotaxis: f32,
     pub metabolic_base: f32,
 
     pub metabolic_per_param: f32,
@@ -268,8 +329,29 @@ pub struct SimParams {
     /// 1 / target_neighbours: normalises perceived density so the crowding
     /// budget is expressed in units of the target density.
     pub inv_neighbours: f32,
-    pub _pad2: f32,
+
+    // --- field layer --------------------------------------------------------
+    pub field_res: u32,
+    pub field_cells: u32,
+    pub field_inv_cell: f32,
+    pub diffusion_food: f32,
+
+    pub diffusion_signal: f32,
+    pub diffusion_toxin: f32,
+    pub decay_food: f32,
+    pub decay_signal: f32,
+
+    pub decay_toxin: f32,
+    pub food_max: f32,
+    pub graze_rate: f32,
+    pub food_energy: f32,
+
+    pub toxin_rate: f32,
+    pub toxin_damage: f32,
+    pub signal_rate: f32,
+    pub half_sat: f32,
     pub _pad3: f32,
+    pub _pad4: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -293,7 +375,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("max_speed", "f32"),
     ("damping", "f32"),
     ("sun_rate", "f32"),
-    ("crowd_penalty", "f32"),
+    ("chemotaxis", "f32"),
     ("metabolic_base", "f32"),
     ("metabolic_per_param", "f32"),
     ("repro_energy", "f32"),
@@ -309,14 +391,34 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("move_cost", "f32"),
     ("brain_interval", "u32"),
     ("inv_neighbours", "f32"),
-    ("_pad2", "f32"),
+    ("field_res", "u32"),
+    ("field_cells", "u32"),
+    ("field_inv_cell", "f32"),
+    ("diffusion_food", "f32"),
+    ("diffusion_signal", "f32"),
+    ("diffusion_toxin", "f32"),
+    ("decay_food", "f32"),
+    ("decay_signal", "f32"),
+    ("decay_toxin", "f32"),
+    ("food_max", "f32"),
+    ("graze_rate", "f32"),
+    ("food_energy", "f32"),
+    ("toxin_rate", "f32"),
+    ("toxin_damage", "f32"),
+    ("signal_rate", "f32"),
+    ("half_sat", "f32"),
     ("_pad3", "f32"),
+    ("_pad4", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
+// WGSL pads a struct member to 16 bytes for the `array<vec4f, 4>` at the end, so
+// the scalar block must already land on a 16-byte boundary.
+const _: () = assert!(PARAM_FIELDS.len() % 4 == 0);
 
 impl SimParams {
     pub fn new(cfg: &SimConfig) -> Self {
+        let fgrid = cfg.field_grid();
         Self {
             dt: cfg.dt,
             time: 0.0,
@@ -335,7 +437,7 @@ impl SimParams {
 
             damping: cfg.damping,
             sun_rate: cfg.sun_rate,
-            crowd_penalty: cfg.crowd_penalty,
+            chemotaxis: cfg.chemotaxis,
             metabolic_base: cfg.metabolic_base,
 
             metabolic_per_param: cfg.metabolic_per_param,
@@ -355,11 +457,33 @@ impl SimParams {
 
             brain_interval: cfg.brain_interval.max(1),
             inv_neighbours: 1.0 / cfg.target_neighbours.max(1.0),
-            _pad2: 0.0,
+
+            field_res: fgrid.0,
+            field_cells: fgrid.0 * fgrid.0,
+            field_inv_cell: 1.0 / fgrid.1,
+            diffusion_food: cfg.diffusion[0],
+
+            diffusion_signal: cfg.diffusion[1],
+            diffusion_toxin: cfg.diffusion[2],
+            decay_food: cfg.decay[0],
+            decay_signal: cfg.decay[1],
+
+            decay_toxin: cfg.decay[2],
+            food_max: cfg.food_max,
+            graze_rate: cfg.graze_rate,
+            food_energy: cfg.food_energy,
+
+            toxin_rate: cfg.toxin_rate,
+            toxin_damage: cfg.toxin_damage,
+            signal_rate: cfg.signal_rate,
+            half_sat: cfg.half_sat.max(1e-4),
             _pad3: 0.0,
+            _pad4: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
 

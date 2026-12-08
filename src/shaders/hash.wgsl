@@ -5,7 +5,6 @@
 // happens in severe pile-ups, and dropping is far cheaper than a scan-based
 // counting sort. Swap in counting sort when we need strictness at 4M+.
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> cell_count: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> cell_items: array<u32>;
@@ -31,3 +30,4 @@ fn build(@builtin(global_invocation_id) gid: vec3u) {
     cell_items[cell * CELL_CAP + slot] = i;
   }
 }
+

@@ -39,6 +39,13 @@ pub fn prelude() -> String {
     c!("STAT_SPECIES", crate::sim::STAT_SPECIES);
     c!("FLAG_ALIVE", crate::sim::FLAG_ALIVE);
     c!("INVALID_SLOT", crate::sim::INVALID_SLOT);
+    c!("PERCEPTION_STRIDE", PERCEPTION_STRIDE);
+    c!("CH_FOOD", CH_FOOD);
+    c!("CH_SIGNAL", CH_SIGNAL);
+    c!("CH_TOXIN", CH_TOXIN);
+
+    let _ = writeln!(s, "const FIELD_FIXED: f32 = {:?};", FIELD_FIXED);
+    let _ = writeln!(s, "const FIX_INV: f32 = {:?};", 1.0 / FIELD_FIXED);
 
     s.push_str("\nstruct Params {\n");
     for (name, ty) in PARAM_FIELDS {
@@ -53,6 +60,8 @@ pub fn prelude() -> String {
 
 /// Code shared by every pass: the data layouts, RNG and small utilities.
 const SHARED: &str = r#"
+@group(0) @binding(0) var<uniform> p: Params;
+
 struct Particle {
   pos: vec2f,
   vel: vec2f,
@@ -87,5 +96,13 @@ fn rand01(seed: u32) -> f32 {
 
 fn is_alive(p: Particle) -> bool {
   return (p.flags & FLAG_ALIVE) != 0u;
+}
+
+/// Field cell containing `pos`, clamped to the grid.
+fn field_cell(pos: vec2f) -> u32 {
+  let res = i32(p.field_res);
+  let c = (pos + vec2f(p.world)) * p.field_inv_cell;
+  let v = clamp(vec2i(c), vec2i(0, 0), vec2i(res - 1, res - 1));
+  return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;

@@ -100,6 +100,8 @@ pub struct InitialState {
     pub genome_free_count: u32,
     pub pfree: Vec<u32>,
     pub pfree_count: u32,
+    /// Chemistry grid, `vec4f` per cell, `fg = (food, signal, toxin, 0)`.
+    pub field: Vec<f32>,
 }
 
 pub fn build(cfg: &SimConfig) -> InitialState {
@@ -152,6 +154,14 @@ pub fn build(cfg: &SimConfig) -> InitialState {
 
     let pfree: Vec<u32> = (pop..max).map(|i| i as u32).collect();
 
+    // Start in a riche world: every cell at full food, so the first generation
+    // has something to eat while the chemistry settles.
+    let cells = cfg.field_cells() as usize;
+    let mut field = vec![0.0f32; cells * 4];
+    for c in 0..cells {
+        field[c * 4] = cfg.food_max * 0.5;
+    }
+
     InitialState {
         particles,
         genomes,
@@ -160,5 +170,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         genome_free,
         pfree_count: pfree.len() as u32,
         pfree,
+        field,
     }
 }
+

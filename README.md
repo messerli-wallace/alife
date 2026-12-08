@@ -1,37 +1,42 @@
 # alife
 
 GPU-accelerated artificial life: particles with individual neural controllers,
-an energy economy, replication with mutation, and death. No fitness function —
-whatever survives, survives.
+a chemistry field they eat from and excrete into, replication with mutation, and
+death. No fitness function — whatever survives, survives.
 
-Phase 1 of a larger plan (see **Roadmap**). Runs on AMD through Vulkan/wgpu on
-Windows today; the same crate is headless-capable for the T4 boxes later.
+Runs on AMD through Vulkan/wgpu on Windows today; the same crate is
+headless-capable, which is what the T4 boxes will use.
 
 ## What actually runs right now
 
-* 1M particles at ~200–500 ticks/s on a Radeon AI PRO R9700 (≈4 ms/tick), so
-  comfortably above 60 fps at 1M slots.
-* Every particle carries its own genome (tiny MLP) held in a reference-counted
-  genome pool.
-* Energy in (sunlight, suppressed by crowding), energy out (upkeep + cost per
-  brain parameter). Starve and you die.
+* **1M particles at ~180 ticks/s** (≈5.5 ms/tick) on a Radeon AI PRO R9700, with
+  the field layer on. That is ~3× the headroom needed for 60 fps.
+* Every particle carries its own genome (a 16→12→2 MLP) held in a
+  reference-counted genome pool; at 1M particles ~280k distinct genomes are live.
+* **A four-channel chemistry grid**: food, signal, toxin, reserved. Particles
+  graze it, excrete into it, and smell it. Sunlight regrows food everywhere.
+* Energy in from grazing (saturating, Michaelis–Menten style), out from upkeep,
+  brain size, movement and toxin. Starve and you die.
 * Reproduction splits energy with the child and mutates a fresh genome copy.
 * Coherent particle-life structure from a shared 4×4 affinity matrix; the brain
-  steers on top of it.
+  steers on top of it, and its strength is itself an evolvable gene.
+* Population self-regulates at ~50% of slot capacity with balanced
+  births/deaths, and clades competitively exclude each other.
 
 ## Build / run
 
 ```powershell
 cargo run --release                              # window, 1M slots
-cargo run --release -- --particles 200000        # smaller, more headroom
-cargo run --release -- --headless --frames 2000  # no window, prints stats
-cargo run --release -- --headless --frames 900 --render-out shot.png
+cargo run --release -- --particles 120000        # faster iteration
+cargo run --release -- --headless --frames 3000  # no window, prints stats
+cargo run --release -- --headless --frames 3000 --render-out shot.png
+cargo run --release -- --hidden --frames 60      # window self-test
 cargo test                                       # shader parse + validate
 ```
 
-Useful flags: `--particles`, `--neighbours`, `--radius`, `--force-scale`,
-`--brain-scale`, `--brain-interval`, `--mutation-rate`, `--seed`, `--backend`,
-`--substeps`. `--help` lists them all.
+`--help` lists every flag. The ones that matter: `--particles`, `--neighbours`,
+`--sun-rate`, `--graze-rate`, `--force-scale`, `--brain-scale`,
+`--brain-interval`, `--mutation-rate`, `--seed`.
 
 ## Architecture
 
@@ -42,18 +47,20 @@ src/
   cli.rs           argument parsing
   sim/
     mod.rs         buffer layout, pass wiring, tick order, stats readback
-    spawn.rs       CPU-side genomes + initial population
-    wgsl.rs        generates the WGSL prelude (constants + Params struct) from Rust
+    spawn.rs       CPU-side genomes, initial population, initial field
+    wgsl.rs        generates the WGSL prelude (constants + Params) from Rust
     shaders/
-      hash.wgsl        bucket live particles into a fixed-capacity spatial grid
-      interaction.wgsl pairwise particle-life forces + perception gathering
-      brain.wgsl       per-individual MLP -> steering force
-      integrate.wgsl   velocity/position + boundary reflection
-      life.wgsl        energy in/out, death, slot release
-      reproduce.wgsl   birth, mutation, genome allocation
-      gc.wgsl          rebuild the genome free list from refcounts
-      prep.wgsl        compact render instances + indirect draw args
-  render.rs        window, surface, sprite pipeline, camera
+      field_step.wgsl   diffusion + decay + sunlight, fold in last tick's deltas
+      field_sense.wgsl  smell the grid, graze, excrete, follow the gradient
+      hash.wgsl         bucket live particles into a spatial grid
+      interaction.wgsl  pairwise particle-life forces + perception gathering
+      brain.wgsl        per-individual MLP -> steering force
+      integrate.wgsl    velocity/position + boundary reflection
+      life.wgsl         upkeep and death
+      reproduce.wgsl    birth, mutation, genome allocation
+      gc.wgsl           rebuild the genome free list from refcounts
+      prep.wgsl         compact render instances + indirect draw args
+  render.rs        window, surface, sprite + field pipelines, camera
   capture.rs       offscreen render -> PNG (headless verification, T4 frames)
   headless.rs      windowless driver
 ```
@@ -61,23 +68,27 @@ src/
 Three separations are deliberate:
 
 1. **Physics vs. brain.** `interaction` is genome-free (affinity rows are cached
-   in the particle), so the hot neighbour loop never touches the 1 GB genome
+   in the particle), so the hot neighbour loop never touches the ~1 GB genome
    pool. `brain` runs on its own slower clock (`--brain-interval`).
 2. **Sim vs. presentation.** `sim` knows nothing about surfaces. `render` and
    `capture` both call the same `Raster::record`.
 3. **Rust vs. shader constants.** `sim/wgsl.rs` emits the WGSL `Params` struct
-   and all layout constants from the Rust definitions, so a layout edit cannot
-   silently desynchronise. `tests/shaders.rs` parses every module with naga.
+   and all layout constants from the Rust definitions, and `config.rs` asserts
+   the byte layout, so a mismatch cannot silently ship. `tests/shaders.rs`
+   parses and validates every module with naga.
 
 ### Tick order (load-bearing)
 
 ```
-hash → interact → think → integrate → metabolise → reproduce → [gc] → prep
+field_step → copy → clear deltas
+  → hash → interact → sense → think → integrate → metabolise → reproduce → [gc] → prep
 ```
 
-Deaths run before births so freed slots are available in the same tick, and GC
-runs on its own dispatch so a genome freed this tick can never be handed out
-again this tick.
+Deaths run before births so freed slots are available in the same tick. GC runs
+on its own dispatch so a genome freed this tick can never be handed out again
+this tick. Field deposits and grazing are written to an atomic delta buffer and
+applied on the next field step: one tick of latency nobody can see, and the
+field grid itself stays free of atomics.
 
 ### The genome pool
 
@@ -91,44 +102,52 @@ Memory: one genome slot is 1 KB (`GENOME_STRIDE = 256` floats). The pool is
 sized one slot per particle by default, so 1M particles ⇒ ~1 GB of genomes.
 Override with `--genomes`.
 
-## Two dials that matter more than the rest
+### Why the chemistry is a global table, not per-genome
 
-**`--neighbours`** (default 22) sets the expected neighbour count inside the
-interaction radius. It controls compute cost (linear) *and* the physical scale of
-emergent structure. Because the arena is scaled from it, density is identical at
-any particle count — so 1M particles look like 200k particles rendered smaller,
-not like a different simulation. Want bigger blobs? Raise it (and pay for it).
+The 4×4 affinity matrix is shared by everyone. Giving each individual its own
+random matrix was the first thing I tried, and it produced uniform noise: random
+per-individual matrices average out, so nothing can phase-separate. Classic
+particle life works because everyone shares one asymmetric matrix. Evolution acts
+on the brain, not on the world's chemistry.
 
-**`--brain-scale`** (default 0.15) is the *maximum* neural influence. Each
-individual also carries a `gain` gene in `[0, 2]` that scales its own brain, so
-selection can amplify or mute the controller instead of you having to guess. An
-untrained brain at high strength drowns the pairwise structure in noise — that
-is exactly what the gain gene is there to evolve away from.
+## Dials that matter more than the rest
+
+**`--neighbours`** (default 22) sets expected neighbours inside the interaction
+radius — compute cost scales linearly with it, and it fixes the physical scale of
+emergent structure. The arena is scaled from it, so density is identical at any
+particle count: 1M particles looks like 200k rendered smaller, not like a
+different simulation.
+
+**`--sun-rate`** vs **`--graze-rate`** sets where the population equilibrates.
+Supply is `cells × sun`, demand is `population × graze`; the saturating intake
+curve is what turns crowding into starvation when demand exceeds supply.
+
+**`--brain-scale`** is the *maximum* neural influence. Each individual also
+carries a `gain` gene in `[0, 2]` scaling its own brain, so selection can
+amplify or mute the controller rather than you having to guess.
 
 ## Known limitations / next steps
 
 * **Genome locality.** `brain` reads a cold ~1 KB per particle per evaluation.
-  As the number of distinct genomes grows, this falls out of L2 and throughput
-  decays (visible in the tick/s column). Fix: sort particles by genome id so a
-  workgroup shares one genome. That is the single biggest remaining win.
-* **Fixed genome size.** All genomes are the same width, so there is no
-  selection pressure on brain size (the per-parameter metabolic cost is
-  constant). Variable-size genomes need compression or a chunked layout.
-* **No fields yet.** Interactions are pairwise. Phase 2 adds a coarse
-  scatter/gather grid (diffusing chemicals, energy that can be eaten) — that is
-  what turns "particles" into a trophic ecosystem.
-* **Windowed path is untested on this machine.** The offscreen capture exercises
-  the whole render pipeline; the surface acquire/present path has not been run
-  (a hidden window never gets redraw events). Run `cargo run --release` once to
-  confirm.
-* Spatial hash overflow past `CELL_CAP = 64` per cell is dropped, not resized.
+  As distinct genomes grow this leaves L2 and throughput decays. Fix: sort
+  particles by genome id so a workgroup shares one genome. Biggest remaining win.
+* **Fixed genome size**, so there is no selection pressure on brain size (the
+  per-parameter metabolic cost is constant). Variable-size genomes need chunked
+  storage or compression.
+* **Grazing is not exclusive within a tick.** Many particles read the same cell
+  before any of them is charged for it; the saturating intake curve hides most of
+  it, but dense clumps over-graze slightly.
+* **Spatial hash overflow** past `CELL_CAP = 64` per cell is dropped, not resized.
+* **The windowed path is untested on this machine.** Offscreen capture exercises
+  the whole render pipeline including the field pass; surface acquire/present has
+  not run, because a hidden window never receives redraw events.
 
 ## Roadmap
 
 | phase | focus |
 |---|---|
 | 1 ✅ | GPU particle system, per-individual MLP, energy, birth/mutation/death, particle-life structure |
-| 2 | Field layer: scatter/gather chemical grid, diffusion, grazing, real predation |
+| 2 ✅ | Chemistry field: diffusion, grazing, excretion, chemotaxis, trophic self-regulation |
 | 3 | Scale: genome-sorted dispatch, f16 genomes, counting-sort hash, 4M+ |
-| 4 | Long runs: headless checkpointing, lineage tracking, population statistics over time |
+| 4 | Long runs: checkpointing, lineage tracking, population statistics over time |
 | 5 | CUDA backend for the T4 boxes behind the same pass interface |

@@ -4,6 +4,10 @@ struct Camera {
   sx: f32,
   sy: f32,
   exposure: f32,
+  world: f32,
+  field_res: f32,
+  food_max: f32,
+  gain: f32,
   _pad: f32,
 };
 

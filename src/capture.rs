@@ -37,8 +37,8 @@ pub fn save_png(gpu: &crate::gpu::Gpu, sim: &Sim, width: u32, height: u32, path:
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    let raster = Raster::new(device, FORMAT, camera);
-    raster.update(&gpu.queue, width, height, sim.cfg.world_half);
+    let raster = Raster::new(device, FORMAT, camera, sim.field_buffer());
+    raster.update(&gpu.queue, width, height, &sim.cfg);
 
     // wgpu requires 256-byte aligned rows for texture -> buffer copies.
     let unpadded = width * 4;

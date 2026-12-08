@@ -7,7 +7,6 @@
 // Running on its own dispatch is also what guarantees a slot freed this tick
 // cannot be handed out again in the same tick.
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> genome_refs: array<atomic<u32>>;
 @group(0) @binding(2) var<storage, read_write> genome_free: array<u32>;
 @group(0) @binding(3) var<storage, read_write> counters: array<atomic<u32>>;
@@ -28,3 +27,4 @@ fn scan(@builtin(global_invocation_id) gid: vec3u) {
     genome_free[i] = g;
   }
 }
+

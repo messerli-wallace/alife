@@ -3,7 +3,6 @@
 // Alive slots are compacted into a dense instance array with an atomic append,
 // so the draw call never has to know about dead slots.
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> instances: array<Instance>;
 @group(0) @binding(3) var<storage, read_write> counters: array<atomic<u32>>;
@@ -49,3 +48,4 @@ fn finalize() {
   indirect[2] = 0u;                        // first vertex
   indirect[3] = 0u;                        // first instance
 }
+

@@ -7,7 +7,6 @@
 // makes "one genome per individual" affordable at millions of particles — the
 // population is mostly clonal, so the pool stays small.
 
-@group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> genomes: array<f32>;
 @group(0) @binding(3) var<storage, read_write> genome_refs: array<atomic<u32>>;
@@ -115,3 +114,4 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   atomicAdd(&stats[STAT_BIRTHS], 1u);
 }
+
