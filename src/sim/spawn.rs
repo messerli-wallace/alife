@@ -205,7 +205,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             ],
             vel: [angle.cos() * speed, angle.sin() * speed],
             tag,
-            energy: cfg.repro_energy * 0.5,
+            energy: cfg.repro_energy * 0.9,
             genome: gid,
             seed: rng.next_u32(),
             flags: crate::sim::FLAG_ALIVE,
@@ -255,6 +255,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
 
 
 

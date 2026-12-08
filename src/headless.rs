@@ -171,6 +171,10 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     let mut sim = Sim::new(&gpu, cfg.clone());
     let frames = args.frames.unwrap_or(2000);
     let every = args.stats_every.unwrap_or(60).max(1);
+    // Body analysis walks the whole population on the CPU, so sample it far less
+    // often than the cheap counters -- otherwise it floods the log and dominates
+    // the runtime.
+    let body_every = (every * 20).max(1000);
 
     let start = Instant::now();
     for i in 0..frames {
@@ -181,13 +185,15 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if let Some(s) = sim.read_stats() {
                 let (food, signal, toxin) = sim.read_field_means();
                 let (_force, attack, emit, _diet, _crawl) = sim.read_intent_means();
-                // Body structure over time: does the colony cohere?
-                let snap = sim.read_particles();
-                if let Some(b) = analyse_bodies(&cfg, &snap) {
-                    println!(
-                        "  bodies {}  mean size {:.1}  largest {}  Fst(crawl) {:.2}  Fst(diet) {:.2}",
-                        b.bodies, b.mean_size, b.max_size, b.fst_crawl, b.fst_diet
-                    );
+                // Body structure: sampled far less often than the counters.
+                if (i + 1) % body_every == 0 {
+                    let snap = sim.read_particles();
+                    if let Some(b) = analyse_bodies(&cfg, &snap) {
+                        println!(
+                            "  bodies {}  mean size {:.1}  largest {}  Fst(crawl) {:.2}  Fst(diet) {:.2}",
+                            b.bodies, b.mean_size, b.max_size, b.fst_crawl, b.fst_diet
+                        );
+                    }
                 }
                 let elapsed = start.elapsed().as_secs_f64();
                 let tps = (i + 1) as f64 / elapsed;
