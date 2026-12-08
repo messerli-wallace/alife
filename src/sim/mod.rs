@@ -7,7 +7,10 @@
 pub mod spawn;
 pub mod wgsl;
 
-use crate::config::{SimConfig, SimParams, FIELD_CHANNELS, GENOME_STRIDE, CH_FOOD, CH_SIGNAL, CH_TOXIN};
+use crate::config::{
+    SimConfig, SimParams, CH_FOOD, CH_SIGNAL, CH_TOXIN, FIELD_CHANNELS, GENOME_STRIDE,
+    PERCEPTION_STRIDE,
+};
 use crate::gpu::{Gpu, storage_entry, uniform_entry};
 use spawn::{Instance, Particle};
 use std::sync::mpsc;
@@ -83,6 +86,10 @@ pub struct Sim {
     /// Scratch grid written by the diffusion pass, then copied back into
     /// `field`. A copy is cheaper than ping-ponging every bind group.
     field_next: wgpu::Buffer,
+    /// Brain state and division gate (per slot), kept out of the Particle
+    /// struct so its 56-byte layout stays cache-friendly.
+    hidden: wgpu::Buffer,
+    gate: wgpu::Buffer,
     /// Fixed-point atomic accumulator for grazing and emissions.
     delta: wgpu::Buffer,
     genomes: wgpu::Buffer,
@@ -310,7 +317,10 @@ impl Sim {
             &queue, "bite", &[], max * 8);
         let perception = crate::gpu::storage_init(
             device,
-            &queue, "perception", &[], max * 64);
+            &queue, "perception", &[], max * PERCEPTION_STRIDE as u64 * 16);
+        // Recurrent state, one vec4f per slot, and the brain's division gate.
+        let hidden = crate::gpu::storage_init(device, &queue, "hidden", &[], max * 16);
+        let gate = crate::gpu::storage_init(device, &queue, "gate", &[], max * 4);
         let stats = crate::gpu::storage_init(
             device,
             &queue, "stats", &[], STATS_LEN as u64 * 4);
@@ -407,13 +417,15 @@ impl Sim {
             device,
             "brain",
             &shader_source("brain", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), r(2), r(3), w(4)],
+            &[u(0), r(1), r(2), r(3), w(4), w(5), w(6)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
                 buf_entry(2, &genomes),
                 buf_entry(3, &perception),
                 buf_entry(4, &intent),
+                buf_entry(5, &hidden),
+                buf_entry(6, &gate),
             ],
             "think",
         );
@@ -486,7 +498,7 @@ impl Sim {
             device,
             "reproduce",
             &shader_source("reproduce", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8), r(9), w(10)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -495,8 +507,10 @@ impl Sim {
                 buf_entry(4, &genome_free),
                 buf_entry(5, &pfree),
                 buf_entry(6, &counters),
-                buf_entry(7, &stats),
-                buf_entry(8, &intent),
+                buf_entry(7, &population),
+                buf_entry(8, &perception),
+                buf_entry(9, &gate),
+                buf_entry(10, &hidden),
             ],
             "reproduce",
         );
@@ -567,6 +581,8 @@ impl Sim {
             perception,
             field,
             field_next,
+            hidden,
+            gate,
             delta,
             genomes,
             genome_refs,
@@ -999,6 +1015,42 @@ impl Sim {
             (signal / n as f64) as f32,
             (toxin / n as f64) as f32,
         )
+    }
+
+    /// Read back the division-gate buffer (one value per slot).
+    pub fn read_gate(&mut self) -> Vec<f32> {
+        let size = self.gate.size();
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gate_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("gate_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.gate, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return Vec::new();
+        }
+        let out = match slice.get_mapped_range() {
+            Ok(d) => bytemuck::cast_slice(&d).to_vec(),
+            Err(_) => Vec::new(),
+        };
+        staging.unmap();
+        out
     }
 
     /// Read back the whole particle array (debugging / headless metrics).

@@ -18,16 +18,26 @@ use bytemuck::{Pod, Zeroable};
 // the brain has learned anything.
 // ---------------------------------------------------------------------------
 
-pub const GENOME_STRIDE: usize = 320;
+pub const GENOME_STRIDE: usize = 384;
 
 pub const N_SPECIES: usize = 4;
 
-/// 12 body/neighbour senses + 4 chemical senses (food, gradient x/y, toxin) + 1
-/// social sense (signal) + 1 habitat sense (fertility).
-pub const BRAIN_IN: usize = 18;
+/// Senses. 12 body/motion plus the full 8-channel field vector, one gradient
+/// direction and four recurrent feedback inputs:
+///
+///   [pos x, pos y, vel x, vel y, energy, density,
+///    ch4, ch5, ch6, ch7, alignment, bias,
+///    ch0(food), grad x, grad y, ch2(toxin), ch1(signal), ch3(fertility),
+///    colour grad x, colour grad y,
+///    state0, state1, state2, state3]
+pub const BRAIN_IN: usize = 24;
 pub const BRAIN_HIDDEN: usize = 12;
-/// Two steering components plus two decisions: attack and emit.
-pub const BRAIN_OUT: usize = 4;
+/// Steering (2), attack, emit, and the division gate.
+pub const BRAIN_OUT: usize = 5;
+/// Width of the recurrent feedback: the first `BRAIN_STATE` hidden units are
+/// fed back as inputs on the next tick, which turns the MLP into an RNN
+/// without the cost of a second weight matrix.
+pub const BRAIN_STATE: usize = 4;
 
 /// Fixed-point scale for the per-slot bite accumulator (predation).
 pub const BITE_FIXED: f32 = 65536.0;
@@ -75,7 +85,11 @@ pub const CH_TOXIN: u32 = 2;
 pub const CH_FERT: u32 = 3;
 
 /// Number of `vec4f` written per particle by the perception passes.
-pub const PERCEPTION_STRIDE: usize = 4;
+///
+/// 0: density and species fractions; 1: energy / alignment; 2: food, food
+/// gradient, toxin; 3: signal, fertility; 4: free channels 4..7; 5: the
+/// particle's own colour gradient.
+pub const PERCEPTION_STRIDE: usize = 6;
 
 /// Fixed-point scale for the atomic delta buffer (field deposits/eating).
 pub const FIELD_FIXED: f32 = 4096.0;
@@ -167,6 +181,8 @@ pub struct SimConfig {
     /// Strength of attraction to a lineage's own colour channel (4..7). Zero
     /// uses the shared signal channel instead.
     pub colour_gain: f32,
+    /// The brain's division gate must exceed this for a cell to split.
+    pub div_gate: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -301,6 +317,7 @@ impl Default for SimConfig {
             signal_rate: 0.5,
             signal_uptake: 0.0,
             colour_gain: 0.0,
+            div_gate: 0.5,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -500,7 +517,10 @@ pub struct SimParams {
     /// colour its own attractant, which is phase separation with no pairwise
     /// force at all.
     pub colour_gain: f32,
-    pub _padf2: u32,
+    /// Division gate threshold: a cell only divides when the network's gate
+    /// output exceeds this. 2.0 disables reproduction entirely, which is how the
+    /// gate's contribution is tested.
+    pub div_gate: f32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -606,7 +626,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("field_channels", "u32"),
     ("signal_uptake", "f32"),
     ("colour_gain", "f32"),
-    ("_padf2", "u32"),
+    ("div_gate", "f32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -697,7 +717,7 @@ impl SimParams {
             field_channels: FIELD_CHANNELS,
             signal_uptake: cfg.signal_uptake.max(0.0),
             colour_gain: cfg.colour_gain.max(0.0),
-            _padf2: 0,
+            div_gate: cfg.div_gate,
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 

@@ -1,14 +1,21 @@
-// Neural controller: one MLP per individual, evaluated against that
-// individual's genome row in the pool.
+// Neural controller: one small recurrent net per individual, evaluated against
+// that individual's genome row in the pool.
 //
 // Topology (IN -> HIDDEN -> OUT) is fixed; the weights are evolved. Growing the
 // brain is a one-line change in config.rs — the dip in throughput is the only
 // thing to watch, since this pass reads a full genome stride per particle.
 //
-// The four outputs are a decision vector, not just a force:
+// Recurrence: the first BRAIN_STATE hidden units are stored per particle and
+// fed back as four inputs on the next tick. That is a real RNN — the state at
+// t is tanh(W·x_t + b) with x_t containing the state from t-1 — without a
+// second weight matrix, and it is what lets behaviour depend on history rather
+// than only on the current senses.
+//
+// Outputs are decisions, not just a force:
 //   .xy  steering intent
 //   .z   attack intent  (0..1) — drain neighbours, costs energy
-//   .w   emit intent    (0..1) — broadcast signal, costs energy
+//   .w   emit intent    (0..1) — broadcast into the lineage's colour channel
+//   o[4] division gate  (0..1) — reproduce.wgsl will not divide unless it fires
 //
 // Decisions are read on the *next* tick by the passes that act on them, which
 // lets predation fold into the existing neighbour loop instead of adding a
@@ -19,6 +26,10 @@
 //@genome
 @group(0) @binding(3) var<storage, read> perception: array<vec4f>;
 @group(0) @binding(4) var<storage, read_write> intent: array<vec4f>;
+/// Recurrent state, carried between ticks.
+@group(0) @binding(5) var<storage, read_write> hidden: array<vec4f>;
+/// Division gate, read by the reproduction pass.
+@group(0) @binding(6) var<storage, read_write> gate: array<f32>;
 
 @compute @workgroup_size(256)
 fn think(@builtin(global_invocation_id) gid: vec3u) {
@@ -32,6 +43,9 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   let p1 = perception[i * PERCEPTION_STRIDE + 1u];
   let p2 = perception[i * PERCEPTION_STRIDE + 2u];
   let p3 = perception[i * PERCEPTION_STRIDE + 3u];
+  let p4 = perception[i * PERCEPTION_STRIDE + 4u];
+  let p5 = perception[i * PERCEPTION_STRIDE + 5u];
+  let st = hidden[i];
 
   // --- sensory vector -----------------------------------------------------
   var x: array<f32, BRAIN_IN>;
@@ -41,18 +55,26 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   x[3] = pt.vel.y / p.max_speed;
   x[4] = p1.z;              // normalised own energy
   x[5] = p0.x;              // local density
-  x[6] = p0.y;              // fraction of species 0
-  x[7] = p0.z;              // fraction of species 1
-  x[8] = p1.x;              // fraction of species 2
-  x[9] = p1.y;              // fraction of species 3
+  // The four colour channels, replacing the old species fractions. The
+  // affinity matrix those fed is vestigial now that chemistry is lineage-tagged.
+  x[6] = p4.x;
+  x[7] = p4.y;
+  x[8] = p4.z;
+  x[9] = p4.w;
   x[10] = p0.w;             // heading alignment of neighbours
   x[11] = 1.0;              // bias
   x[12] = p2.x;             // food here
   x[13] = p2.y;             // food gradient x
   x[14] = p2.z;             // food gradient y
   x[15] = p2.w;             // toxin here
-  x[16] = p3.x;             // signal from neighbours (0..1, saturating)
-  x[17] = p3.y;             // habitat fertility (-1..1 around the mean)
+  x[16] = p3.x;             // signal here
+  x[17] = p3.y;             // habitat fertility
+  x[18] = p5.x;             // own colour gradient x
+  x[19] = p5.y;             // own colour gradient y
+  x[20] = st.x;             // recurrent state
+  x[21] = st.y;
+  x[22] = st.z;
+  x[23] = st.w;
 
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;
@@ -80,7 +102,6 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   let emit = (o[3] + 1.0) * 0.5;
 
   intent[i] = vec4f(force, attack, emit);
+  gate[i] = (o[4] + 1.0) * 0.5;
+  hidden[i] = vec4f(h[0], h[1], h[2], h[3]);
 }
-
-
-

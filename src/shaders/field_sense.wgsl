@@ -159,5 +159,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     0.0,
     0.0,
   );
+  // The full tensor, so the brain sees every channel rather than a hand-picked
+  // summary. Indices 4..7 are the four colour channels.
+  perception[idx * PERCEPTION_STRIDE + 4u] = vec4f(
+    at(cell, 4u), at(cell, 5u), at(cell, 6u), at(cell, 7u),
+  );
+  // One gradient direction: the one this individual actually follows.
+  perception[idx * PERCEPTION_STRIDE + 5u] = vec4f(cgx, cgy, 0.0, 0.0);
 }
 

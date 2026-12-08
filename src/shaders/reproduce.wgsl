@@ -15,9 +15,14 @@
 @group(0) @binding(5) var<storage, read_write> pfree: array<u32>;
 @group(0) @binding(6) var<storage, read_write> counters: array<atomic<u32>>;
 @group(0) @binding(7) var<storage, read> population: array<atomic<u32>>;
-// Local neighbourhood state, for body-level reproduction. (The old intent
-// binding is gone -- a newborn simply has no steering until its first brain tick.)
+// Local neighbourhood state, for body-level reproduction.
 @group(0) @binding(8) var<storage, read> perception: array<vec4f>;
+/// Division gate from the brain. A particle with a quiet gate does not divide,
+/// however rich it is: splitting is a decision the network makes, not a
+/// threshold the simulation imposes.
+@group(0) @binding(9) var<storage, read> gate: array<f32>;
+/// Recurrent state, cleared for the child so a newborn starts with no memory.
+@group(0) @binding(10) var<storage, read_write> hidden: array<vec4f>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -40,6 +45,9 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let mean_e = f32(atomicLoad(&population[1])) * 0.001 / alive;
   if (local_e < mean_e * p.bud_energy) { return; }
   if (pt.energy < p.repro_energy) { return; }
+  // Its own brain has to agree. The gate is a network output, so selection can
+  // act on *when* a lineage divides, not just on whether it can afford to.
+  if (gate[i] < p.div_gate) { return; }
 
   let roll = rand01(pt.seed ^ (p.tick * 0x9E3779B9u) ^ 0xA5A5A5A5u);
   if (roll >= p.repro_rate * p.dt) { return; }
@@ -149,7 +157,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy = child.energy;
   particles[i] = pt;
   particles[child_slot] = child;
-
+  hidden[child_slot] = vec4f(0.0);
 }
 
 

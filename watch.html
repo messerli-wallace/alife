@@ -22,13 +22,13 @@
 </head>
 <body>
   <header>
-    <h1>ALIFE — REAL TIME (1×)</h1>
-    <p>30 s · 60 fps · 40 000 slots · 1 tick per frame · predation + signalling + diet + ageing</p>
-    <p class="hint">HUD is burned in: ATTACK / EMIT / DIET are the evolved decisions.</p>
+    <h1>ALIFE — FIELD ONLY · REAL TIME (1×)</h1>
+    <p>30 s · 60 fps · 20 000 slots · no pairwise force · colours 4–7 · sun 0.25</p>
+    <p class="hint">Each lineage emits into and follows only its own colour channel; cells eat their own attractant.</p>
     <p id="err">Could not load the clip in this browser — tell the agent and it will re-encode.</p>
   </header>
   <div class="stage">
-    <video id="v" src="alife-kin-720.mp4" controls autoplay muted loop playsinline></video>
+    <video id="v" src="alife-fieldonly-720.mp4" controls autoplay muted loop playsinline></video>
   </div>
 <script>
   const v = document.getElementById('v');

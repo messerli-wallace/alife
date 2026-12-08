@@ -76,6 +76,7 @@ pub struct Args {
     pub signal_diffusion: Option<f32>,
     pub signal_decay: Option<f32>,
     pub colour_gain: Option<f32>,
+    pub div_gate: Option<f32>,
     pub chemotaxis: Option<f32>,
     pub pop_fill: Option<f32>,
     pub theme: Option<String>,
@@ -139,6 +140,7 @@ impl Args {
                 }
                 "--signal-decay" => a.signal_decay = Some(need("--signal-decay")?.parse()?),
                 "--colour-gain" => a.colour_gain = Some(need("--colour-gain")?.parse()?),
+                "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
                 "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
                 "--theme" => a.theme = Some(need("--theme")?),
@@ -278,6 +280,9 @@ impl Args {
         }
         if let Some(v) = self.colour_gain {
             cfg.colour_gain = v;
+        }
+        if let Some(v) = self.div_gate {
+            cfg.div_gate = v;
         }
         if let Some(v) = self.beta {
             cfg.beta = v.clamp(0.05, 0.95);

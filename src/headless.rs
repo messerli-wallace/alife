@@ -307,6 +307,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
         );
     }
 
+    let gates = sim.read_gate();
     let alive: Vec<_> = parts
         .iter()
         .filter(|p| (p.flags & crate::sim::FLAG_ALIVE) != 0)
@@ -324,16 +325,33 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             distinct.insert(p.genome);
         }
         let n = alive.len() as f64;
+        // Division gate: how open is it on average, and what share of cells is
+        // above the threshold? A gate that evolves shut is a real outcome.
+        let (mut gsum, mut gfire, mut gn) = (0.0f64, 0.0f64, 0.0f64);
+        for (i, p) in parts.iter().enumerate() {
+            if p.flags & crate::sim::FLAG_ALIVE == 0 {
+                continue;
+            }
+            if let Some(g) = gates.get(i) {
+                gsum += *g as f64;
+                gn += 1.0;
+                if *g >= cfg.div_gate {
+                    gfire += 1.0;
+                }
+            }
+        }
         println!(
             "final: pop {} centroid ({:.3}, {:.3}) mean |v| {:.4} distinct genomes {} \
-             mean emit {:.3} crawl {:.3}",
+             mean emit {:.3} crawl {:.3} gate {:.3} firing {:.0}%",
             alive.len(),
             sx / n,
             sy / n,
             (ss / n).sqrt(),
             distinct.len(),
             emit / n,
-            crawl / n
+            crawl / n,
+            if gn > 0.0 { gsum / gn } else { 0.0 },
+            if gn > 0.0 { 100.0 * gfire / gn } else { 0.0 }
         );
 
         // Are creatures actually sitting on the good ground? Fertility is the

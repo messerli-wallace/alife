@@ -11,14 +11,14 @@ headless-capable, which is what the T4 boxes will use.
 
 * **1M particles at ~180 ticks/s** (≈5.5 ms/tick) on a Radeon AI PRO R9700, with
   the field layer on. That is ~3× the headroom needed for 60 fps.
-* Every particle carries its own genome (a 17→12→4 MLP) held in a
-  reference-counted genome pool; at 1M particles ~280k distinct genomes are live.
+* Every particle carries its own genome (a 24→12→5 **recurrent** controller) held
+  in a reference-counted genome pool; at 1M particles ~280k distinct genomes are
+  live.
 * **The brain outputs a decision vector, not just a force**: steering, attack,
-  and signal emission. Decisions cost energy, so selection has something to act
-  on besides drift.
-* **A four-channel chemistry grid**: food, signal, toxin, and habitat fertility.
-  Particles graze it, excrete into it, and smell it. Sunlight regrows food at a
-  rate set by fertility, so the arena has rich and barren ground.
+  signal emission, and a **division gate**. Decisions cost energy, so selection
+  has something to act on besides drift.
+* **An eight-channel field tensor**: food, signal, toxin, fertility, and four
+  colour channels a lineage can emit into and follow.
 * **Predation**: an attacker drains energy from neighbours in range, paying a
   per-second cost and keeping only part of what it takes.
 * **Ageing**: a hard lifespan, so turnover does not depend on how comfortable
@@ -131,6 +131,23 @@ sun 0.9 the same world percolates into one connected component — 5 particles p
 field cell means mean spacing is below the 0.012 interaction radius, so density,
 not cohesion, is the limit on body size.
 
+### The controller (recurrent, with a division gate)
+
+24 inputs → 12 hidden → 5 outputs, all evolved. Inputs are body and motion
+(position, velocity, energy, density, alignment), the **full eight-channel field
+vector**, one gradient direction (the particle's own colour), and four
+**recurrent** inputs — the first four hidden units from the previous tick, stored
+per slot in a `hidden` buffer. So the hidden layer is `tanh(W·x_t + b)` with
+`x_t` containing `h_{t-1}`: an RNN with no second weight matrix.
+
+Outputs are steering (2), attack, emit, and a **division gate**. Reproduction
+requires the gate to exceed `--div-gate` (default 0.5) *as well as* the energy and
+body-level checks, so splitting is a decision selection can act on rather than a
+threshold the simulation imposes. `--div-gate 2.0` makes the gate never fire: the
+population then ages out to a couple of hundred instead of growing to 10k, which
+is how the gate is tested. On the field-only world it evolves open — mean 0.66,
+75% firing — and on the default world it sits near 0.53.
+
 ### The genome pool
 
 Each creature's genome lives in a pool slot, referenced by `genome_id`. A
@@ -139,9 +156,9 @@ refcount. GC rebuilds the free list from zero-refcount slots. This is what makes
 "a neural net per individual" affordable at a million particles — the population
 is mostly clonal, so distinct genomes stay below the population size.
 
-Memory: one genome slot is 1 KB (`GENOME_STRIDE = 256` floats). The pool is
-sized one slot per particle by default, so 1M particles ⇒ ~1 GB of genomes.
-Override with `--genomes`.
+Memory: one genome slot is 1.5 KB of f32 (`GENOME_STRIDE = 384` floats, 768 bytes
+when f16). The pool is sized one slot per particle by default, so 1M particles
+⇒ ~0.8 GB of f16 genomes. Override with `--genomes`.
 
 ### Why the chemistry is a global table, not per-genome
 
