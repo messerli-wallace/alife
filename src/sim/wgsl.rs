@@ -104,7 +104,7 @@ const SHARED: &str = r#"
 struct Particle {
   pos: vec2f,
   vel: vec2f,
-  attract: array<f32, 4>,   // this individual's affinity to each species
+  tag: u32,                 // lineage tag: kinship = popcount(tag_a ^ tag_b)
   energy: f32,
   genome: u32,
   seed: u32,
@@ -113,7 +113,6 @@ struct Particle {
   emit: f32,                // signal emission rate (evolved)
   diet: f32,                // foraging tradeoff: fast-and-fragile .. slow-and-tough
   crawl: f32,               // how hard this lineage chases food (evolved)
-  _pad3: u32,
   age: u32,                 // ticks lived; drives ageing death
 };
 
@@ -149,6 +148,7 @@ fn field_cell(pos: vec2f) -> u32 {
   return u32(v.y) * p.field_res + u32(v.x);
 }
 "#;
+
 
 
 

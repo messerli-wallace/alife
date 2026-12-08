@@ -204,6 +204,10 @@ pub struct SimConfig {
     pub bud_density: f32,
     /// Local mean energy needed for a body to bud.
     pub bud_energy: f32,
+    /// Attraction between kin (identical lineage tags).
+    pub kin_attract: f32,
+    /// Repulsion between unrelated lineages.
+    pub kin_repel: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -233,7 +237,7 @@ impl Default for SimConfig {
             max_particles: 1_000_000,
             initial_population: 300_000,
             genome_capacity: 0, // 0 = derive from max_particles
-            initial_genomes: 64,
+            initial_genomes: 256,
 
             world_half: 1.0,
             radius: 0.012,
@@ -289,6 +293,8 @@ impl Default for SimConfig {
             biomass: 0.0,
             bud_density: 0.0,
             bud_energy: 0.25,
+            kin_attract: 1.0,
+            kin_repel: 1.1,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -502,7 +508,13 @@ pub struct SimParams {
     pub bud_density: f32,
     /// Local mean energy needed for a body to bud.
     pub bud_energy: f32,
-    pub _pad13: f32,
+    /// Attraction between kin (identical lineage tags).
+    pub kin_attract: f32,
+    /// Repulsion between unrelated lineages.
+    pub kin_repel: f32,
+    pub _pad15: f32,
+    pub _pad16: f32,
+    pub _pad17: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -575,7 +587,11 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("biomass", "f32"),
     ("bud_density", "f32"),
     ("bud_energy", "f32"),
-    ("_pad13", "f32"),
+    ("kin_attract", "f32"),
+    ("kin_repel", "f32"),
+    ("_pad15", "f32"),
+    ("_pad16", "f32"),
+    ("_pad17", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -662,12 +678,25 @@ impl SimParams {
             biomass: cfg.biomass,
             bud_density: cfg.bud_density,
             bud_energy: cfg.bud_energy,
-            _pad13: 0.0,
+            kin_attract: cfg.kin_attract,
+            kin_repel: cfg.kin_repel,
+            _pad15: 0.0,
+            _pad16: 0.0,
+            _pad17: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
+
+
+
+
+
+
 
 
 

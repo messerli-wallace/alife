@@ -12,7 +12,9 @@ use bytemuck::{Pod, Zeroable};
 pub struct Particle {
     pub pos: [f32; 2],
     pub vel: [f32; 2],
-    pub attract: [f32; 4],
+    /// Lineage tag. Inherited nearly unchanged, so popcount(tag_a ^ tag_b) is a
+    /// cheap kinship measure: close tags stick together, distant ones repel.
+    pub tag: u32,
     pub energy: f32,
     pub genome: u32,
     pub seed: u32,
@@ -24,7 +26,6 @@ pub struct Particle {
     pub diet: f32,
     /// How hard this lineage chases food in [0,1] (0 = drifter, 1 = crawler).
     pub crawl: f32,
-    pub _pad3: u32,
     /// Ticks lived; drives ageing death.
     pub age: u32,
 }
@@ -38,7 +39,7 @@ pub struct Instance {
     pub color: [u8; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<Particle>() == 72);
+const _: () = assert!(std::mem::size_of::<Particle>() == 56);
 const _: () = assert!(std::mem::size_of::<Instance>() == 16);
 
 /// Small, fast, deterministic RNG so runs are reproducible from `--seed`.
@@ -177,23 +178,33 @@ pub fn build(cfg: &SimConfig) -> InitialState {
     }
 
     // --- particles ----------------------------------------------------------
-    let mut particles = vec![Particle::zeroed(); max];
+    // Seed each clade in its own patch rather than interleaved round-robin.
+    // Kinship forces can only keep clades apart if they do not start on top of
+    // each other; interleaved spawning guarantees one chimaeric mass.
     let world = cfg.world_half * 0.98;
+    let clade_centre: Vec<[f32; 2]> = (0..n_gen)
+        .map(|_| [rng.range(-world, world), rng.range(-world, world)])
+        .collect();
+    let mut particles = vec![Particle::zeroed(); max];
     for i in 0..pop {
         let gid = (i % n_gen) as u32;
         let gbase = gid as usize * GENOME_STRIDE;
         let species = genomes[gbase + OFF_SPECIES].clamp(0.0, N_SPECIES as f32 - 1.0) as u32;
-
-        let mut attract = [0.0f32; 4];
-        attract.copy_from_slice(&cfg.attract[species as usize]);
+        // Each founding genome gets a lineage tag; descendants inherit it.
+        let tag = rng.next_u32();
 
         let angle = rng.range(0.0, std::f32::consts::TAU);
         let speed = rng.range(0.0, cfg.max_speed * 0.5);
 
+        let c = clade_centre[gid as usize];
+        let jitter = cfg.radius * 6.0;
         particles[i] = Particle {
-            pos: [rng.range(-world, world), rng.range(-world, world)],
+            pos: [
+                (c[0] + rng.range(-jitter, jitter)).clamp(-world, world),
+                (c[1] + rng.range(-jitter, jitter)).clamp(-world, world),
+            ],
             vel: [angle.cos() * speed, angle.sin() * speed],
-            attract,
+            tag,
             energy: cfg.repro_energy * 0.5,
             genome: gid,
             seed: rng.next_u32(),
@@ -203,7 +214,6 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             age: rng.next_u32() % (cfg.lifespan.max(1) / 4 + 1),
             diet: 0.5,
             crawl: 0.5,
-            _pad3: 0,
         };
     }
 
@@ -245,6 +255,10 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
+
+
+
 
 
 

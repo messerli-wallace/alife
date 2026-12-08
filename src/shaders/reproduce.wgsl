@@ -129,9 +129,6 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let ang = rand01(hash_u32(pt.seed ^ 0x11u)) * 6.2831853;
   child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.25);
   child.vel = pt.vel;
-  for (var k = 0u; k < 4u; k++) {
-    child.attract[k] = p.attract[species][k];
-  }
   child.energy = (pt.energy - p.repro_cost) * 0.5;
   child.genome = child_gid;
   child.seed = hash_u32(pt.seed ^ 0x9E3779B9u ^ p.tick);
@@ -140,6 +137,12 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   child.emit = clamp(G(gbase + OFF_EMIT), 0.0, 2.0);
   child.diet = clamp(G(gbase + OFF_DIET), 0.0, 1.0);
   child.crawl = clamp(G(gbase + OFF_CRAWL), 0.0, 1.0);
+  // Lineage tag is inherited almost intact -- one bit of drift in a hundred --
+  // so a clade stays kin-recognisable while slowly diverging.
+  child.tag = pt.tag;
+  if (rand01(hash_u32(rng ^ 0x7A9Fu)) < 0.0005) {
+    child.tag = pt.tag ^ (1u << (hash_u32(rng ^ 0x3B1Du) % 32u));
+  }
   child.age = 0u;
 
   pt.energy = child.energy;
@@ -147,6 +150,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   particles[child_slot] = child;
 
 }
+
+
 
 
 

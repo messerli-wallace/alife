@@ -102,7 +102,15 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
         if (dist >= p.radius || dist < 1e-7) { continue; }
 
         let r = dist / p.radius;
-        let a = pt.attract[o.species];
+        // Kinship by lineage tag: same clade attracts, strangers repel. This is
+        // what keeps a body clonal, which body-level selection needs.
+        // Threshold, not a linear ramp: random 32-bit tags sit at Hamming ~16,
+        // so a linear kinship would read ~0.5 for every stranger and the force
+        // would be neutral between all pairs. Only a few bits of difference count
+        // as kin, which gives clades hard edges.
+        let bits = f32(countOneBits(pt.tag ^ o.tag));
+        let kin = 1.0 - smoothstep(2.0, 9.0, bits);
+        let a = p.kin_attract * kin - p.kin_repel * (1.0 - kin);
         acc += (d / dist) * curve(r, a, p.beta);
 
         n += 1.0;
@@ -144,6 +152,8 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
     d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0,
     (e_sum + pt.energy) * inv);
 }
+
+
 
 
 
