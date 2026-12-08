@@ -27,6 +27,10 @@ OPTIONS:
   --graze-rate F       Max food a creature strips per second (default 0.5)
   --toxin-rate F       Toxin emitted per creature per second (default 0.02)
   --signal-cost F      Energy per unit of signal emitted (default 0.05)
+  --signal-uptake F    Signal absorbed per creature per second (default 0)
+  --signal-diffusion F Diffusion of the signal channel per second
+  --signal-decay F     Decay of the signal channel per second
+  --colour-gain F      Attraction to a lineage's own colour channel (4..7)
   --neighbours F       Expected neighbours per creature (default 22)
   --radius F           Interaction radius (default 0.012)
   --damping F          Velocity drag per second (default 3)
@@ -68,6 +72,10 @@ pub struct Args {
     pub signal_attract: Option<f32>,
     pub signal_basal: Option<f32>,
     pub signal_fed: Option<f32>,
+    pub signal_uptake: Option<f32>,
+    pub signal_diffusion: Option<f32>,
+    pub signal_decay: Option<f32>,
+    pub colour_gain: Option<f32>,
     pub chemotaxis: Option<f32>,
     pub pop_fill: Option<f32>,
     pub theme: Option<String>,
@@ -125,6 +133,12 @@ impl Args {
                 "--signal-attract" => a.signal_attract = Some(need("--signal-attract")?.parse()?),
                 "--signal-basal" => a.signal_basal = Some(need("--signal-basal")?.parse()?),
                 "--signal-fed" => a.signal_fed = Some(need("--signal-fed")?.parse()?),
+                "--signal-uptake" => a.signal_uptake = Some(need("--signal-uptake")?.parse()?),
+                "--signal-diffusion" => {
+                    a.signal_diffusion = Some(need("--signal-diffusion")?.parse()?)
+                }
+                "--signal-decay" => a.signal_decay = Some(need("--signal-decay")?.parse()?),
+                "--colour-gain" => a.colour_gain = Some(need("--colour-gain")?.parse()?),
                 "--chemotaxis" => a.chemotaxis = Some(need("--chemotaxis")?.parse()?),
                 "--pop-fill" => a.pop_fill = Some(need("--pop-fill")?.parse()?),
                 "--theme" => a.theme = Some(need("--theme")?),
@@ -252,6 +266,18 @@ impl Args {
         }
         if let Some(v) = self.signal_attract {
             cfg.signal_attract = v;
+        }
+        if let Some(v) = self.signal_uptake {
+            cfg.signal_uptake = v;
+        }
+        if let Some(v) = self.signal_diffusion {
+            cfg.diffusion[1] = v;
+        }
+        if let Some(v) = self.signal_decay {
+            cfg.decay[1] = v;
+        }
+        if let Some(v) = self.colour_gain {
+            cfg.colour_gain = v;
         }
         if let Some(v) = self.beta {
             cfg.beta = v.clamp(0.05, 0.95);

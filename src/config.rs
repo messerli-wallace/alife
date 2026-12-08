@@ -160,6 +160,13 @@ pub struct SimConfig {
     pub food_energy: f32,
     /// Signal emitted per creature per second (scaled by its `emit` gene).
     pub signal_rate: f32,
+    /// Signal absorbed per creature per second. Zero = classic Keller-Segel
+    /// chemotaxis, which collapses above a critical mass; positive = cells eat
+    /// their own attractant, which hollows out the centre and leaves a shell.
+    pub signal_uptake: f32,
+    /// Strength of attraction to a lineage's own colour channel (4..7). Zero
+    /// uses the shared signal channel instead.
+    pub colour_gain: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -292,6 +299,8 @@ impl Default for SimConfig {
             half_sat: 0.5,
             food_energy: 1.0,
             signal_rate: 0.5,
+            signal_uptake: 0.0,
+            colour_gain: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -481,8 +490,16 @@ pub struct SimParams {
     pub field_res: u32,
     pub field_cells: u32,
     pub field_channels: u32,
-    pub _padf0: u32,
-    pub _padf1: u32,
+    /// Signal a creature absorbs per second from its own cell. Dense patches
+    /// then deplete the attractant faster than they emit it, so the gradient
+    /// points inward from the rim: shells instead of a collapsed point.
+    pub signal_uptake: f32,
+    /// Attraction to a lineage's *own* colour channel (channels 4..7, chosen by
+    /// the low bits of its tag). Zero keeps everyone on the shared signal, so
+    /// every clump attracts every other and they merge; positive gives each
+    /// colour its own attractant, which is phase separation with no pairwise
+    /// force at all.
+    pub colour_gain: f32,
     pub _padf2: u32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
@@ -587,8 +604,8 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("field_res", "u32"),
     ("field_cells", "u32"),
     ("field_channels", "u32"),
-    ("_padf0", "u32"),
-    ("_padf1", "u32"),
+    ("signal_uptake", "f32"),
+    ("colour_gain", "f32"),
     ("_padf2", "u32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
@@ -678,8 +695,8 @@ impl SimParams {
             field_res: fgrid.0,
             field_cells: fgrid.0 * fgrid.0,
             field_channels: FIELD_CHANNELS,
-            _padf0: 0,
-            _padf1: 0,
+            signal_uptake: cfg.signal_uptake.max(0.0),
+            colour_gain: cfg.colour_gain.max(0.0),
             _padf2: 0,
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],

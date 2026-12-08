@@ -112,6 +112,25 @@ not by the interaction radius.
 cell, run 300 ticks, and check that all four neighbours see it while an unrelated
 corner stays exactly zero.
 
+### Field-only mode
+
+`--force-scale 0` removes the pairwise force entirely; motion then comes only
+from field gradients. Two things were needed to stop it collapsing:
+
+- **`--signal-uptake F`** — cells absorb their own attractant. A pure
+  Keller–Segel attractant collapses above a critical mass; consumption makes the
+  signal's penetration depth `sqrt(D/(decay + n·uptake))` shorter the denser the
+  clump, so the centre hollows and the gradient holds a shell open.
+- **`--colour-gain F`** — each lineage emits into and is attracted to its **own**
+  colour channel (4..7, chosen by `tag & 3`). With a shared attractant every
+  clump attracts every other and they merge.
+
+With both, a field-only world is stable (pop ~3k at sun 0.25) and forms separate
+bodies: 395 components, mean size 8, largest 192, F_ST(crawl) 0.15. At the default
+sun 0.9 the same world percolates into one connected component — 5 particles per
+field cell means mean spacing is below the 0.012 interaction radius, so density,
+not cohesion, is the limit on body size.
+
 ### The genome pool
 
 Each creature's genome lives in a pool slot, referenced by `genome_id`. A
