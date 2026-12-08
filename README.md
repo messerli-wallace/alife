@@ -350,6 +350,30 @@ attraction means fewer, denser organisms (2 737 vs 3 767 alive). That trade is t
 same one that caps `--neighbours`, and for the same reason — nothing yet moves a
 body to fresh ground.
 
+### Locomotion
+
+Two attempts at making bodies *move*, with very different results.
+
+**Emission tracking local food** (`--signal-fed`): the fed edge of a body should
+out-signal its depleted edge and drag the mass toward fresh ground. It works, but
+weakly — clumping only went 10.9 % → 12.0 % — and the reason is clear in
+hindsight: inside a body food is *uniformly* depleted, so there is no persistent
+gradient across it to translate along. The asymmetry only exists at the boundary.
+
+**Food chemotaxis strength** (`--chemotaxis`) is the real lever. It was never
+exposed until now, and raising it from 0.5 to 1.5 does both things at once:
+
+| `--chemotaxis` | clumping | mean speed |
+| --- | --- | --- |
+| 0.5 | 12.0 % | 0.017 |
+| 1.5 (default) | **20.4 %** | **0.057** |
+| 3.0 | 20.5 % | 0.073 |
+
+Bodies chase food, stay together while doing it, and the clumping is *higher* at
+the same time — which is the first time this project has improved structure and
+population together. At 6 000 ticks on 12 000 slots the result reads as colonies
+of distinct rounded bodies with voids between them.
+
 ## Dials that matter more than the rest
 
 **`--neighbours`** (default 22) sets expected neighbours inside the interaction

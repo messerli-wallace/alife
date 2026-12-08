@@ -177,9 +177,13 @@ pub struct SimConfig {
     /// A body odour you cannot switch off is what keeps an attractant present
     /// when selection mutes communication.
     pub signal_basal: f32,
+    /// How strongly emission tracks local food: the fed edge of a body then
+    /// out-signals its depleted edge, dragging the mass toward fresh ground.
+    pub signal_fed: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
+
     /// Physics ticks per brain evaluation. Brains are expensive because each
     /// read is a cold 1 KB of genome, so they run slower than the physics.
     pub brain_interval: u32,
@@ -218,7 +222,7 @@ impl Default for SimConfig {
             dt: 1.0 / 60.0,
 
             sun_rate: 0.9,
-            chemotaxis: 0.5,
+            chemotaxis: 1.5,
             metabolic_base: 0.15,
             metabolic_per_param: 0.00025,
             move_cost: 0.5,
@@ -251,6 +255,7 @@ impl Default for SimConfig {
             signal_saturation: 2.0,
             toxin_repel: 0.8,
             signal_basal: 1.0,
+            signal_fed: 0.6,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -431,6 +436,15 @@ pub struct SimParams {
     /// A body odour you cannot switch off is what keeps an attractant present
     /// when selection mutes communication.
     pub signal_basal: f32,
+    /// How strongly emission tracks local food. The fed side of a body then
+    /// out-signals its depleted side, dragging the body toward fresh ground
+    /// instead of leaving it parked on what it already ate — locomotion rather
+    /// than just cohesion. Kept below 1 so a starving clump cannot silence
+    /// itself apart.
+    pub signal_fed: f32,
+    pub _pad8: f32,
+    pub _pad9: f32,
+    pub _pad10: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -496,6 +510,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("signal_saturation", "f32"),
     ("toxin_repel", "f32"),
     ("signal_basal", "f32"),
+    ("signal_fed", "f32"),
+    ("_pad8", "f32"),
+    ("_pad9", "f32"),
+    ("_pad10", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -575,11 +593,17 @@ impl SimParams {
             signal_saturation: cfg.signal_saturation.max(1e-3),
             toxin_repel: cfg.toxin_repel,
             signal_basal: cfg.signal_basal,
+            signal_fed: cfg.signal_fed,
+            _pad8: 0.0,
+            _pad9: 0.0,
+            _pad10: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
 
 
 

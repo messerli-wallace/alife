@@ -75,7 +75,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // viable option — but a lineage can now evolve "signal only when food is
   // here", which is the route to honest signalling.
   let loud = p.signal_basal + (1.0 - p.signal_basal) * intent[idx].w;
-  let emit = p.signal_rate * pt.emit * loud * p.dt;
+  // Locomotion: emission tracks local food, so the fed edge of a body out-signals
+  // the depleted edge and the whole mass is dragged toward fresh ground.
+  let fed = clamp(here.x / p.food_max, 0.0, 1.0);
+  let tracked = loud * (1.0 - p.signal_fed + p.signal_fed * fed);
+  let emit = p.signal_rate * pt.emit * tracked * p.dt;
   atomicAdd(&delta[base + CH_SIGNAL], bitcast<u32>(i32(emit * FIELD_FIXED)));
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
