@@ -127,8 +127,9 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   // Bud outward, in a random direction, so a colony grows at its edge rather
   // than filling in its own interior.
   let ang = rand01(hash_u32(pt.seed ^ 0x11u)) * 6.2831853;
-  child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.25);
-  child.vel = pt.vel;
+  child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.05);
+  // Buds start at rest so they accrete onto the parent rather than drifting off.
+  child.vel = pt.vel * 0.1;
   child.energy = (pt.energy - p.repro_cost) * 0.5;
   child.genome = child_gid;
   child.seed = hash_u32(pt.seed ^ 0x9E3779B9u ^ p.tick);
@@ -150,6 +151,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   particles[child_slot] = child;
 
 }
+
 
 
 

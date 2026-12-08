@@ -104,7 +104,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
              - vec2f(tgx, tgy) * p.toxin_repel;
   // How hard this lineage chases food is itself evolvable: 0 sits still, 1 runs.
   // Moving costs energy (move_cost), so the two are traded against each other.
-  let crawl = p.chemotaxis * (2.0 * pt.crawl);
+  // Locomotion ramps in over the first ticks of life: a newborn that immediately
+  // chased food would scatter its clade faster than adhesion can accrete it, so
+  // a young body stays put and grows.
+  let youth = clamp(f32(pt.age) / max(p.crawl_ramp, 1.0), 0.0, 1.0);
+  let crawl = p.chemotaxis * (2.0 * pt.crawl) * youth;
   accel[idx] += vec2f(gx, gy) * crawl + social;
 
   perception[idx * PERCEPTION_STRIDE + 2u] = vec4f(

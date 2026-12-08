@@ -208,6 +208,9 @@ pub struct SimConfig {
     pub kin_attract: f32,
     /// Repulsion between unrelated lineages.
     pub kin_repel: f32,
+    /// Ticks over which newborn locomotion ramps in: a young body stays put so
+    /// it can accrete instead of scattering.
+    pub crawl_ramp: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -293,8 +296,9 @@ impl Default for SimConfig {
             biomass: 0.0,
             bud_density: 0.0,
             bud_energy: 0.25,
-            kin_attract: 1.0,
-            kin_repel: 1.1,
+            kin_attract: 3.0,
+            kin_repel: 1.5,
+            crawl_ramp: 80.0,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -512,9 +516,9 @@ pub struct SimParams {
     pub kin_attract: f32,
     /// Repulsion between unrelated lineages.
     pub kin_repel: f32,
+    pub crawl_ramp: f32,
     pub _pad15: f32,
     pub _pad16: f32,
-    pub _pad17: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -589,9 +593,9 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("bud_energy", "f32"),
     ("kin_attract", "f32"),
     ("kin_repel", "f32"),
+    ("crawl_ramp", "f32"),
     ("_pad15", "f32"),
     ("_pad16", "f32"),
-    ("_pad17", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -680,14 +684,19 @@ impl SimParams {
             bud_energy: cfg.bud_energy,
             kin_attract: cfg.kin_attract,
             kin_repel: cfg.kin_repel,
+            crawl_ramp: cfg.crawl_ramp.max(1.0),
             _pad15: 0.0,
             _pad16: 0.0,
-            _pad17: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
+
+
 
 
 
