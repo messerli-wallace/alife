@@ -200,6 +200,10 @@ pub struct SimConfig {
     /// units lets density hold at capacity without anyone starving, which is what
     /// lets bodies grow large enough to close into shells.
     pub biomass: f32,
+    /// Local density needed for a body to bud (n / target_neighbours).
+    pub bud_density: f32,
+    /// Local mean energy needed for a body to bud.
+    pub bud_energy: f32,
 
     /// Ticks between genome-pool garbage collections.
     pub gc_interval: u32,
@@ -283,6 +287,8 @@ impl Default for SimConfig {
             shell_repel: 0.0,
             shell_mid: 0.7,
             biomass: 0.0,
+            bud_density: 0.0,
+            bud_energy: 0.25,
 
             gc_interval: 10,
             brain_interval: 4,
@@ -492,8 +498,10 @@ pub struct SimParams {
     /// Fraction of the radius where attraction flips to repulsion.
     pub shell_mid: f32,
     pub biomass: f32,
-    pub _pad11: f32,
-    pub _pad12: f32,
+    /// Local density needed for a body to bud (n / target_neighbours).
+    pub bud_density: f32,
+    /// Local mean energy needed for a body to bud.
+    pub bud_energy: f32,
     pub _pad13: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
@@ -565,8 +573,8 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("shell_repel", "f32"),
     ("shell_mid", "f32"),
     ("biomass", "f32"),
-    ("_pad11", "f32"),
-    ("_pad12", "f32"),
+    ("bud_density", "f32"),
+    ("bud_energy", "f32"),
     ("_pad13", "f32"),
 ];
 
@@ -652,14 +660,27 @@ impl SimParams {
             shell_repel: cfg.shell_repel,
             shell_mid: cfg.shell_mid.clamp(0.05, 0.99),
             biomass: cfg.biomass,
-            _pad11: 0.0,
-            _pad12: 0.0,
+            bud_density: cfg.bud_density,
+            bud_energy: cfg.bud_energy,
             _pad13: 0.0,
 
             attract: cfg.attract,
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

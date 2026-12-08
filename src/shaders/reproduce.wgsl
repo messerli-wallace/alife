@@ -14,8 +14,10 @@
 @group(0) @binding(4) var<storage, read_write> genome_free: array<u32>;
 @group(0) @binding(5) var<storage, read_write> pfree: array<u32>;
 @group(0) @binding(6) var<storage, read_write> counters: array<atomic<u32>>;
-@group(0) @binding(7) var<storage, read_write> stats: array<atomic<u32>>;
-@group(0) @binding(8) var<storage, read_write> intent: array<vec4f>;
+@group(0) @binding(7) var<storage, read> population: array<atomic<u32>>;
+// Local neighbourhood state, for body-level reproduction. (The old intent
+// binding is gone -- a newborn simply has no steering until its first brain tick.)
+@group(0) @binding(8) var<storage, read> perception: array<vec4f>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -23,6 +25,20 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   if (i >= p.max_slots) { return; }
   var pt = particles[i];
   if (!is_alive(pt)) { return; }
+
+  // Body-level gate: a particle only divides when its *neighbourhood* is both
+  // crowded enough to be a body and collectively rich. This makes the body the
+  // unit of selection -- a prosperous loner does not divide, and a body buds
+  // only when its members are doing well together, so a lineage that builds
+  // well-fed bodies out-reproduces one that does not.
+  let local_e = perception[i * PERCEPTION_STRIDE + 1u].w;
+  // Scale-free gate: a body reproduces only when it is richer than the world
+  // average. An absolute threshold would remove reproduction exactly when a
+  // shrinking population needs it most; an average-relative one always lets
+  // roughly half qualify, so it cannot trap the world in a death spiral.
+  let alive = max(f32(atomicLoad(&population[0])), 1.0);
+  let mean_e = f32(atomicLoad(&population[1])) * 0.001 / alive;
+  if (local_e < mean_e * p.bud_energy) { return; }
   if (pt.energy < p.repro_energy) { return; }
 
   let roll = rand01(pt.seed ^ (p.tick * 0x9E3779B9u) ^ 0xA5A5A5A5u);
@@ -108,9 +124,10 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let species = u32(clamp(G(gbase + OFF_SPECIES), 0.0, f32(N_SPECIES) - 1.0));
 
   var child: Particle;
-  child.pos = pt.pos
-    + vec2f(rand01(hash_u32(pt.seed ^ 0x11u)) - 0.5,
-            rand01(hash_u32(pt.seed ^ 0x22u)) - 0.5) * p.radius;
+  // Bud outward, in a random direction, so a colony grows at its edge rather
+  // than filling in its own interior.
+  let ang = rand01(hash_u32(pt.seed ^ 0x11u)) * 6.2831853;
+  child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.25);
   child.vel = pt.vel;
   for (var k = 0u; k < 4u; k++) {
     child.attract[k] = p.attract[species][k];
@@ -128,13 +145,11 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy = child.energy;
   particles[i] = pt;
   particles[child_slot] = child;
-  // Inherit the parent's current steering so the newborn is not accelerated by
-  // whatever the previous occupant of this slot was doing. Attack intent starts
-  // at zero: a newborn should not begin life mid-swing.
-  intent[child_slot] = vec4f(intent[i].xy, 0.0, intent[i].w);
 
-  atomicAdd(&stats[STAT_BIRTHS], 1u);
 }
+
+
+
 
 
 

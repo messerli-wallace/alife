@@ -75,6 +75,7 @@ pub struct Args {
     pub zoom: Option<f32>,
     pub shell: Option<f32>,
     pub biomass: Option<f32>,
+    pub bud_energy: Option<f32>,
     pub damping: Option<f32>,
     pub max_speed: Option<f32>,
     pub render_out: Option<String>,
@@ -131,6 +132,7 @@ impl Args {
                 "--zoom" => a.zoom = Some(need("--zoom")?.parse()?),
                 "--shell" => a.shell = Some(need("--shell")?.parse()?),
                 "--biomass" => a.biomass = Some(need("--biomass")?.parse()?),
+                "--bud-energy" => a.bud_energy = Some(need("--bud-energy")?.parse()?),
                 "--damping" => a.damping = Some(need("--damping")?.parse()?),
                 "--max-speed" => a.max_speed = Some(need("--max-speed")?.parse()?),
                 "--render-out" => a.render_out = Some(need("--render-out")?),
@@ -212,6 +214,9 @@ impl Args {
         if let Some(v) = self.lifespan {
             cfg.lifespan = v;
         }
+        if let Some(v) = self.bud_energy {
+            cfg.bud_energy = v;
+        }
         if let Some(v) = self.biomass {
             cfg.biomass = v.max(0.0);
         }
@@ -264,6 +269,7 @@ impl Args {
         cfg
     }
 }
+
 
 
 

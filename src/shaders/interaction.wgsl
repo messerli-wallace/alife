@@ -68,6 +68,9 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   var d2 = 0.0;
   var d3 = 0.0;
   var align = 0.0;
+  // Sum of neighbour energy: the *collective* wealth of this body, which is what
+  // gates body-level reproduction downstream.
+  var e_sum = 0.0;
 
   // Predation: how hard *this* creature attacks, decided last tick.
   let attack = intent[i].z;
@@ -110,6 +113,7 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
           default: { d3 += 1.0; }
         }
         align += dot(safe_dir(o.vel), own_dir);
+        e_sum += o.energy;
 
         // --- predation ----------------------------------------------------
         // Take a share of the neighbour's reserves. Capped at a quarter of what
@@ -134,7 +138,12 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
 
   let inv = 1.0 / (n + 1.0);
   perception[i * PERCEPTION_STRIDE] = vec4f(n * p.inv_neighbours, d0 * inv, d1 * inv, align * inv);
-  perception[i * PERCEPTION_STRIDE + 1u] = vec4f(d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0, 1.0);
+  // .w is unused by the brain (its bias is a literal), so it carries the local
+  // mean energy instead.
+  perception[i * PERCEPTION_STRIDE + 1u] = vec4f(
+    d2 * inv, d3 * inv, clamp(pt.energy * 0.5, 0.0, 2.0) - 1.0,
+    (e_sum + pt.energy) * inv);
 }
+
 
 

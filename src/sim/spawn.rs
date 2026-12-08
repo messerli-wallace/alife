@@ -200,7 +200,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             flags: crate::sim::FLAG_ALIVE,
             species,
             emit: 1.0,
-            age: rng.next_u32() % cfg.lifespan.max(1),
+            age: rng.next_u32() % (cfg.lifespan.max(1) / 4 + 1),
             diet: 0.5,
             crawl: 0.5,
             _pad3: 0,
@@ -245,6 +245,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
         field,
     }
 }
+
 
 
 

@@ -491,7 +491,7 @@ impl Sim {
             device,
             "reproduce",
             &shader_source("reproduce", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), w(7), w(8)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -759,6 +759,7 @@ impl Sim {
 
         // Publish this tick's live count for next tick's biomass feedback.
         enc.copy_buffer_to_buffer(&self.stats, STAT_ALIVE as u64 * 4, &self.population, 0, 4);
+        enc.copy_buffer_to_buffer(&self.stats, STAT_ENERGY as u64 * 4, &self.population, 4, 4);
 
         self.queue.submit([enc.finish()]);
     }
@@ -1031,6 +1032,8 @@ impl Sim {
         out
     }
 }
+
+
 
 
 
