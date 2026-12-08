@@ -11,9 +11,9 @@ headless-capable, which is what the T4 boxes will use.
 
 * **1M particles at ~180 ticks/s** (≈5.5 ms/tick) on a Radeon AI PRO R9700, with
   the field layer on. That is ~3× the headroom needed for 60 fps.
-* Every particle carries its own genome (a 24→12→5 **recurrent** controller) held
-  in a reference-counted genome pool; at 1M particles ~280k distinct genomes are
-  live.
+* Every particle carries its own genome (a 24→12→[12]→5 **recurrent** controller
+  with an evolvable architecture) held in a reference-counted genome pool; at 1M
+  particles ~280k distinct genomes are live.
 * **The brain outputs a decision vector, not just a force**: steering, attack,
   signal emission, and a **division gate**. Decisions cost energy, so selection
   has something to act on besides drift.
@@ -133,12 +133,29 @@ not cohesion, is the limit on body size.
 
 ### The controller (recurrent, with a division gate)
 
-24 inputs → 12 hidden → 5 outputs, all evolved. Inputs are body and motion
+24 inputs → 12 hidden → [12] → 5 outputs, all evolved. Inputs are body and motion
 (position, velocity, energy, density, alignment), the **full eight-channel field
 vector**, one gradient direction (the particle's own colour), and four
 **recurrent** inputs — the first four hidden units from the previous tick, stored
 per slot in a `hidden` buffer. So the hidden layer is `tanh(W·x_t + b)` with
 `x_t` containing `h_{t-1}`: an RNN with no second weight matrix.
+
+#### Architecture is a phenotype
+
+Four genes decide which of that maximum network is actually expressed:
+`recur` switches the feedback inputs, `sense` is an 8-bit mask over the field
+channels, `width` is a 12-bit mask over hidden units, and `layers` enables an
+optional second hidden layer. Unused weights still pay upkeep, so a bigger
+architecture has to earn its keep. Measured at 40k ticks, both worlds start at
+recurrence 100% / senses 8 / width 12 / two-layer 0%:
+
+| world | recurrence | senses | width | two-layer |
+|---|---|---|---|---|
+| sun 0.9 | 49% | 5.4/8 | 10.7/12 | 3% |
+| field-only sun 0.25 | 87% | 4.9/8 | 8.3/12 | 4% |
+
+Different ecologies select different architectures from the same starting point —
+which is the point of the step.
 
 Outputs are steering (2), attack, emit, and a **division gate**. Reproduction
 requires the gate to exceed `--div-gate` (default 0.5) *as well as* the energy and
@@ -170,9 +187,9 @@ refcount. GC rebuilds the free list from zero-refcount slots. This is what makes
 "a neural net per individual" affordable at a million particles — the population
 is mostly clonal, so distinct genomes stay below the population size.
 
-Memory: one genome slot is 1.5 KB of f32 (`GENOME_STRIDE = 384` floats, 768 bytes
+Memory: one genome slot is 2.3 KB of f32 (`GENOME_STRIDE = 576` floats, 1.15 KB
 when f16). The pool is sized one slot per particle by default, so 1M particles
-⇒ ~0.8 GB of f16 genomes. Override with `--genomes`.
+⇒ ~1.2 GB of f16 genomes. Override with `--genomes`.
 
 ### Why the chemistry is a global table, not per-genome
 

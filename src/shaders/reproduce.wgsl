@@ -94,7 +94,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     let dst = child_gid * GENOME_STRIDE;
     for (var g = 0u; g < GENOME_USED; g++) {
       var w = G(src + g);
-      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY) {
+      if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY
+          && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -122,6 +123,29 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     ));
     setG(dst + OFF_CRAWL, clamp(
       G(src + OFF_CRAWL) + (rand01(hash_u32(rng ^ 0xC2A1u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    // Architecture genes. Recurrence and the second layer are switches, so their
+    // mutations are also magnitude-scaled, and a lineage can drift across the
+    // 0.5 threshold in either direction.
+    setG(dst + OFF_RECUR, clamp(
+      G(src + OFF_RECUR) + (rand01(hash_u32(rng ^ 0x2EC1u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_LAYERS, clamp(
+      G(src + OFF_LAYERS) + (rand01(hash_u32(rng ^ 0x1A3Bu)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_SENSE, clamp(
+      G(src + OFF_SENSE) + (rand01(hash_u32(rng ^ 0x5E45u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_WIDTH, clamp(
+      G(src + OFF_WIDTH) + (rand01(hash_u32(rng ^ 0x77D1u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       1.0,
     ));

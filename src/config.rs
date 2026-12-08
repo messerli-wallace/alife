@@ -18,7 +18,7 @@ use bytemuck::{Pod, Zeroable};
 // the brain has learned anything.
 // ---------------------------------------------------------------------------
 
-pub const GENOME_STRIDE: usize = 384;
+pub const GENOME_STRIDE: usize = 576;
 
 pub const N_SPECIES: usize = 4;
 
@@ -58,13 +58,28 @@ pub const OFF_CRAWL: usize = 4;
 /// mutation, so a lineage can buy a lower error rate — the error threshold is
 /// something selection sets rather than something the simulation imposes.
 pub const OFF_FIDELITY: usize = 5;
-pub const OFF_W1: usize = 8;
+// --- architecture genes ----------------------------------------------------
+// The network has a fixed maximum size, but which parts of it are expressed is
+// itself evolvable. That is the difference between tuning a brain and evolving
+// one: per Fraser, *"otherwise a basic MLP"*.
+/// Recurrence switch: 0.5 or above feeds the previous hidden state back.
+pub const OFF_RECUR: usize = 6;
+/// Sense mask: 0..1 quantised to 8 bits, one per field channel.
+pub const OFF_SENSE: usize = 7;
+/// Hidden-width mask: 0..1 quantised to 12 bits, one per hidden unit.
+pub const OFF_WIDTH: usize = 8;
+/// Second hidden layer on (0.5 or above) or off.
+pub const OFF_LAYERS: usize = 9;
+pub const OFF_W1: usize = 12;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
 pub const OFF_B2: usize = OFF_W2 + BRAIN_HIDDEN * BRAIN_OUT;
+/// Optional second hidden layer (same width), only used when `OFF_LAYERS` is on.
+pub const OFF_W3: usize = OFF_B2 + BRAIN_OUT;
+pub const OFF_B3: usize = OFF_W3 + BRAIN_HIDDEN * BRAIN_HIDDEN;
 
 /// Number of genome floats that carry meaning (the rest of the stride is pad).
-pub const GENOME_USED: usize = OFF_B2 + BRAIN_OUT;
+pub const GENOME_USED: usize = OFF_B3 + BRAIN_HIDDEN;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 

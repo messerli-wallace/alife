@@ -1,25 +1,22 @@
-// Neural controller: one small recurrent net per individual, evaluated against
+// Neural controller: one small evolvable net per individual, evaluated against
 // that individual's genome row in the pool.
 //
-// Topology (IN -> HIDDEN -> OUT) is fixed; the weights are evolved. Growing the
-// brain is a one-line change in config.rs — the dip in throughput is the only
-// thing to watch, since this pass reads a full genome stride per particle.
+// The maximum topology is IN -> HIDDEN -> [HIDDEN] -> OUT, but the expressed
+// architecture is a phenotype: four genes switch recurrence, mask which field
+// channels are senses, mask which hidden units are active, and enable a second
+// hidden layer. Unused weights are still charged upkeep, so a larger
+// architecture has to earn its keep. That is what makes this open-ended rather
+// than parametric — per Fraser, *"otherwise a basic MLP"*.
 //
-// Recurrence: the first BRAIN_STATE hidden units are stored per particle and
-// fed back as four inputs on the next tick. That is a real RNN — the state at
-// t is tanh(W·x_t + b) with x_t containing the state from t-1 — without a
-// second weight matrix, and it is what lets behaviour depend on history rather
-// than only on the current senses.
+// Recurrence: the first BRAIN_STATE hidden units are stored per particle and fed
+// back as inputs on the next tick. State at t is tanh(W·x_t + b) with x_t
+// containing h_{t-1}: an RNN with no second weight matrix.
 //
 // Outputs are decisions, not just a force:
 //   .xy  steering intent
-//   .z   attack intent  (0..1) — drain neighbours, costs energy
-//   .w   emit intent    (0..1) — broadcast into the lineage's colour channel
+//   .z   attack intent  (0..1)
+//   .w   emit intent    (0..1) — writes the lineage's colour channel
 //   o[4] division gate  (0..1) — reproduce.wgsl will not divide unless it fires
-//
-// Decisions are read on the *next* tick by the passes that act on them, which
-// lets predation fold into the existing neighbour loop instead of adding a
-// second O(N·k) pass.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read> genomes: GENOME_ARRAY;
@@ -30,6 +27,10 @@
 @group(0) @binding(5) var<storage, read_write> hidden: array<vec4f>;
 /// Division gate, read by the reproduction pass.
 @group(0) @binding(6) var<storage, read_write> gate: array<f32>;
+
+fn bit(mask: u32, i: u32) -> f32 {
+  return f32((mask >> i) & 1u);
+}
 
 @compute @workgroup_size(256)
 fn think(@builtin(global_invocation_id) gid: vec3u) {
@@ -47,7 +48,15 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   let p5 = perception[i * PERCEPTION_STRIDE + 5u];
   let st = hidden[i];
 
+  // --- architecture phenotype --------------------------------------------
+  let sense = u32(clamp(G(base + OFF_SENSE), 0.0, 1.0) * 255.0);
+  let width = u32(clamp(G(base + OFF_WIDTH), 0.0, 1.0) * 4095.0);
+  let recurrent = G(base + OFF_RECUR) > 0.5;
+  let layered = G(base + OFF_LAYERS) > 0.5;
+
   // --- sensory vector -----------------------------------------------------
+  // Which senses exist is evolvable: a lineage that drops a channel stops
+  // paying attention to it, and can stop paying for the weights that used it.
   var x: array<f32, BRAIN_IN>;
   x[0] = pt.pos.x / p.world;
   x[1] = pt.pos.y / p.world;
@@ -55,35 +64,51 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   x[3] = pt.vel.y / p.max_speed;
   x[4] = p1.z;              // normalised own energy
   x[5] = p0.x;              // local density
-  // The four colour channels, replacing the old species fractions. The
-  // affinity matrix those fed is vestigial now that chemistry is lineage-tagged.
-  x[6] = p4.x;
-  x[7] = p4.y;
-  x[8] = p4.z;
-  x[9] = p4.w;
+  x[6] = p4.x * bit(sense, 4u);   // colour channel 4
+  x[7] = p4.y * bit(sense, 5u);   // colour channel 5
+  x[8] = p4.z * bit(sense, 6u);   // colour channel 6
+  x[9] = p4.w * bit(sense, 7u);   // colour channel 7
   x[10] = p0.w;             // heading alignment of neighbours
   x[11] = 1.0;              // bias
-  x[12] = p2.x;             // food here
-  x[13] = p2.y;             // food gradient x
+  x[12] = p2.x * bit(sense, 0u);  // food
+  x[13] = p2.y;             // food gradient x (still useful without food sense)
   x[14] = p2.z;             // food gradient y
-  x[15] = p2.w;             // toxin here
-  x[16] = p3.x;             // signal here
-  x[17] = p3.y;             // habitat fertility
-  x[18] = p5.x;             // own colour gradient x
-  x[19] = p5.y;             // own colour gradient y
-  x[20] = st.x;             // recurrent state
-  x[21] = st.y;
-  x[22] = st.z;
-  x[23] = st.w;
+  x[15] = p2.w * bit(sense, 2u);  // toxin
+  x[16] = p3.x * bit(sense, 1u);  // signal
+  x[17] = p3.y * bit(sense, 3u);  // fertility
+  x[18] = p5.x * select(0.0, 1.0, (sense & 0xF0u) != 0u);  // colour gradient x
+  x[19] = p5.y * select(0.0, 1.0, (sense & 0xF0u) != 0u);  // colour gradient y
+  let rg = select(0.0, 1.0, recurrent);
+  x[20] = st.x * rg;        // recurrent state
+  x[21] = st.y * rg;
+  x[22] = st.z * rg;
+  x[23] = st.w * rg;
 
   // --- hidden layer -------------------------------------------------------
   var h: array<f32, BRAIN_HIDDEN>;
   for (var j = 0u; j < BRAIN_HIDDEN; j++) {
+    if ((width & (1u << j)) == 0u) {
+      h[j] = 0.0;
+      continue;
+    }
     var s = G(base + OFF_B1 + j);
     for (var k = 0u; k < BRAIN_IN; k++) {
       s += G(base + OFF_W1 + j * BRAIN_IN + k) * x[k];
     }
     h[j] = tanh(s);
+  }
+
+  // --- optional second hidden layer ---------------------------------------
+  if (layered) {
+    var h2: array<f32, BRAIN_HIDDEN>;
+    for (var j = 0u; j < BRAIN_HIDDEN; j++) {
+      var s = G(base + OFF_B3 + j);
+      for (var k = 0u; k < BRAIN_HIDDEN; k++) {
+        s += G(base + OFF_W3 + j * BRAIN_HIDDEN + k) * h[k];
+      }
+      h2[j] = tanh(s);
+    }
+    h = h2;
   }
 
   // --- output layer -------------------------------------------------------

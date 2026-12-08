@@ -31,10 +31,16 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("OFF_DIET", OFF_DIET);
     c!("OFF_CRAWL", OFF_CRAWL);
     c!("OFF_FIDELITY", OFF_FIDELITY);
+    c!("OFF_RECUR", OFF_RECUR);
+    c!("OFF_SENSE", OFF_SENSE);
+    c!("OFF_WIDTH", OFF_WIDTH);
+    c!("OFF_LAYERS", OFF_LAYERS);
     c!("OFF_W1", OFF_W1);
     c!("OFF_B1", OFF_B1);
     c!("OFF_W2", OFF_W2);
     c!("OFF_B2", OFF_B2);
+    c!("OFF_W3", OFF_W3);
+    c!("OFF_B3", OFF_B3);
     let _ = writeln!(s, "const CELL_CAP: u32 = {}u;", cell_cap);
     c!("COUNTER_PFREE", crate::sim::COUNTER_PFREE);
     c!("COUNTER_GFREE", crate::sim::COUNTER_GFREE);

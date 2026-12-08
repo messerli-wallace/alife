@@ -367,6 +367,34 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             if fn_ > 0.0 { fsum / fn_ } else { 0.0 }
         );
 
+        // Architecture census: what the population actually expresses now.
+        if !genomes.is_empty() && fn_ > 0.0 {
+            let (mut rec, mut senses, mut widths, mut layered, mut m) =
+                (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            for p in parts.iter().filter(|p| p.flags & crate::sim::FLAG_ALIVE != 0) {
+                let b = p.genome as usize * crate::config::GENOME_STRIDE;
+                let g = |off: usize| genomes.get(b + off).copied().unwrap_or(0.0);
+                if g(crate::config::OFF_RECUR) > 0.5 {
+                    rec += 1.0;
+                }
+                if g(crate::config::OFF_LAYERS) > 0.5 {
+                    layered += 1.0;
+                }
+                let sc = (g(crate::config::OFF_SENSE).clamp(0.0, 1.0) * 255.0) as u32;
+                let wc = (g(crate::config::OFF_WIDTH).clamp(0.0, 1.0) * 4095.0) as u32;
+                senses += sc.count_ones() as f64;
+                widths += wc.count_ones() as f64;
+                m += 1.0;
+            }
+            println!(
+                "arch: recurrence {:.0}%  senses {:.1}/8  width {:.1}/12  two-layer {:.0}%",
+                100.0 * rec / m,
+                senses / m,
+                widths / m,
+                100.0 * layered / m
+            );
+        }
+
         // Are creatures actually sitting on the good ground? Fertility is the
         // 4th channel of the field. `bias` is occupancy-weighted fertility minus
         // the global mean: positive means habitat selection has evolved.

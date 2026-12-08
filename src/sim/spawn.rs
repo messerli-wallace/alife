@@ -133,6 +133,14 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     // Start at the configured fidelity: accurate copies cost energy, so the
     // value a lineage settles on is something selection decides.
     g[OFF_FIDELITY] = fidelity.clamp(0.0, 1.0);
+    // Architecture starts fully expressed and single-layer; mutation can drop a
+    // sense, narrow the hidden layer, switch recurrence off, or switch the
+    // second layer on. Unused weights still cost upkeep, so a bigger
+    // architecture has to earn its keep.
+    g[OFF_RECUR] = 1.0;
+    g[OFF_SENSE] = 1.0;
+    g[OFF_WIDTH] = 1.0;
+    g[OFF_LAYERS] = 0.0;
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.
@@ -147,7 +155,14 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     for w in &mut g[OFF_W2..OFF_B2] {
         *w = rng.normal() * s2;
     }
-    for b in &mut g[OFF_B2..GENOME_USED] {
+    for b in &mut g[OFF_B2..OFF_W3] {
+        *b = 0.0;
+    }
+    let s3 = (1.0 / (BRAIN_HIDDEN as f32).sqrt()) * 1.2;
+    for w in &mut g[OFF_W3..OFF_B3] {
+        *w = rng.normal() * s3;
+    }
+    for b in &mut g[OFF_B3..GENOME_USED] {
         *b = 0.0;
     }
 
