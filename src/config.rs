@@ -208,6 +208,13 @@ pub struct SimConfig {
     pub colour_gain: f32,
     /// The brain's division gate must exceed this for a cell to split.
     pub div_gate: f32,
+    /// Fraction of each bite deposited into the cell's colour channel, where
+    /// neighbours can eat it. Emitting is costly, so this only pays when kin
+    /// are close enough to benefit — the public-goods route to multicellularity.
+    pub colour_share: f32,
+    /// Energy recovered per unit of colour channel absorbed. 1.0 makes recycling
+    /// lossless; below that, sharing is a real cost to the sharer.
+    pub uptake_gain: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -350,6 +357,8 @@ impl Default for SimConfig {
             signal_uptake: 0.0,
             colour_gain: 0.0,
             div_gate: 0.5,
+            colour_share: 0.0,
+            uptake_gain: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -557,6 +566,13 @@ pub struct SimParams {
     /// output exceeds this. 2.0 disables reproduction entirely, which is how the
     /// gate's contribution is tested.
     pub div_gate: f32,
+    /// Fraction of a bite that is deposited into the cell's colour channel as a
+    /// public good (scaled by emit intent).
+    pub colour_share: f32,
+    /// Energy recovered per unit absorbed from the colour channel.
+    pub uptake_gain: f32,
+    pub _padc0: f32,
+    pub _padc1: f32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -667,6 +683,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("signal_uptake", "f32"),
     ("colour_gain", "f32"),
     ("div_gate", "f32"),
+    ("colour_share", "f32"),
+    ("uptake_gain", "f32"),
+    ("_padc0", "f32"),
+    ("_padc1", "f32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -762,6 +782,10 @@ impl SimParams {
             signal_uptake: cfg.signal_uptake.max(0.0),
             colour_gain: cfg.colour_gain.max(0.0),
             div_gate: cfg.div_gate,
+            colour_share: cfg.colour_share.clamp(0.0, 1.0),
+            uptake_gain: cfg.uptake_gain.max(0.0),
+            _padc0: 0.0,
+            _padc1: 0.0,
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 

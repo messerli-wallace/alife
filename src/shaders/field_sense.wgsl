@@ -87,6 +87,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
 
   let base = cell * FIELD_CHANNELS;
   atomicAdd(&delta[base + CH_FOOD], bitcast<u32>(i32(-bite * FIELD_FIXED)));
+  // Public good: part of the bite goes into this lineage's colour channel,
+  // where neighbours (and the cell itself) can absorb it again. Sharing only
+  // pays when kin are close enough to benefit, which is the pressure that makes
+  // a body more than a crowd.
+  let share = p.colour_share * intent[idx].w * bite;
+  if (share > 0.0) {
+    atomicAdd(&delta[base + cch], bitcast<u32>(i32(share * FIELD_FIXED)));
+  }
 
   // --- emit ---------------------------------------------------------------
   // Emission is now a *decision*, not a fixed trait: the brain outputs how loud
@@ -115,6 +123,9 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let eaten_here = select(signal_here, colour_here, p.colour_gain > 0.0);
   let uptake = min(eaten_here, eaten_here * p.signal_uptake * p.dt);
   atomicAdd(&delta[base + emit_ch], bitcast<u32>(i32(-uptake * FIELD_FIXED)));
+  // Absorbed colour is food: recycling a neighbour's deposit is what turns
+  // spatial proximity into a shared economy.
+  pt.energy += uptake * p.uptake_gain;
   atomicAdd(&delta[base + CH_TOXIN],
             bitcast<u32>(i32(p.toxin_rate * p.dt * FIELD_FIXED)));
   // Only the *deliberate* part is paid for; the basal odour is a free byproduct

@@ -26,11 +26,16 @@ OPTIONS:
   --sun-rate F         Food regrowth per cell per second (default 0.9)
   --graze-rate F       Max food a creature strips per second (default 0.5)
   --toxin-rate F       Toxin emitted per creature per second (default 0.02)
+  --toxin-repel F      Repulsion from the toxin gradient (default 0.8)
   --signal-cost F      Energy per unit of signal emitted (default 0.05)
   --signal-uptake F    Signal absorbed per creature per second (default 0)
   --signal-diffusion F Diffusion of the signal channel per second
   --signal-decay F     Decay of the signal channel per second
   --colour-gain F      Attraction to a lineage's own colour channel (4..7)
+  --colour-diffusion F Diffusion of the colour channels (body length ~ sqrt(D/decay))
+  --colour-decay F     Decay of the colour channels
+  --colour-share F     Fraction of a bite deposited into the colour channel
+  --uptake-gain F      Energy recovered per unit absorbed from the colour channel
   --div-gate F         Division gate threshold (default 0.5)
   --fidelity-cost F    Energy per division per unit of copy fidelity
   --fidelity-mutation F Fraction of mutation removed at fidelity 1
@@ -65,6 +70,7 @@ pub struct Args {
     pub sun_rate: Option<f32>,
     pub graze_rate: Option<f32>,
     pub toxin_rate: Option<f32>,
+    pub toxin_repel: Option<f32>,
     pub signal_cost: Option<f32>,
     pub repro_energy: Option<f32>,
     pub predate_rate: Option<f32>,
@@ -79,6 +85,10 @@ pub struct Args {
     pub signal_diffusion: Option<f32>,
     pub signal_decay: Option<f32>,
     pub colour_gain: Option<f32>,
+    pub colour_diffusion: Option<f32>,
+    pub colour_decay: Option<f32>,
+    pub colour_share: Option<f32>,
+    pub uptake_gain: Option<f32>,
     pub div_gate: Option<f32>,
     pub fidelity_cost: Option<f32>,
     pub fidelity_mutation: Option<f32>,
@@ -130,6 +140,7 @@ impl Args {
                 "--sun-rate" => a.sun_rate = Some(need("--sun-rate")?.parse()?),
                 "--graze-rate" => a.graze_rate = Some(need("--graze-rate")?.parse()?),
                 "--toxin-rate" => a.toxin_rate = Some(need("--toxin-rate")?.parse()?),
+                "--toxin-repel" => a.toxin_repel = Some(need("--toxin-repel")?.parse()?),
                 "--signal-cost" => a.signal_cost = Some(need("--signal-cost")?.parse()?),
                 "--repro-energy" => a.repro_energy = Some(need("--repro-energy")?.parse()?),
                 "--predate-rate" => a.predate_rate = Some(need("--predate-rate")?.parse()?),
@@ -146,6 +157,12 @@ impl Args {
                 }
                 "--signal-decay" => a.signal_decay = Some(need("--signal-decay")?.parse()?),
                 "--colour-gain" => a.colour_gain = Some(need("--colour-gain")?.parse()?),
+                "--colour-diffusion" => {
+                    a.colour_diffusion = Some(need("--colour-diffusion")?.parse()?)
+                }
+                "--colour-decay" => a.colour_decay = Some(need("--colour-decay")?.parse()?),
+                "--colour-share" => a.colour_share = Some(need("--colour-share")?.parse()?),
+                "--uptake-gain" => a.uptake_gain = Some(need("--uptake-gain")?.parse()?),
                 "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
                 "--fidelity-cost" => a.fidelity_cost = Some(need("--fidelity-cost")?.parse()?),
                 "--fidelity-mutation" => {
@@ -229,6 +246,9 @@ impl Args {
         if let Some(v) = self.toxin_rate {
             cfg.toxin_rate = v;
         }
+        if let Some(v) = self.toxin_repel {
+            cfg.toxin_repel = v;
+        }
         if let Some(v) = self.signal_cost {
             cfg.signal_cost = v;
         }
@@ -291,6 +311,18 @@ impl Args {
         }
         if let Some(v) = self.colour_gain {
             cfg.colour_gain = v;
+        }
+        if let Some(v) = self.colour_diffusion {
+            cfg.diffusion_extra = v;
+        }
+        if let Some(v) = self.colour_decay {
+            cfg.decay_extra = v;
+        }
+        if let Some(v) = self.colour_share {
+            cfg.colour_share = v;
+        }
+        if let Some(v) = self.uptake_gain {
+            cfg.uptake_gain = v;
         }
         if let Some(v) = self.div_gate {
             cfg.div_gate = v;
