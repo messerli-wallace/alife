@@ -276,6 +276,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     let gx = (sample_f(pos + dx, mine) - sample_f(pos - dx, mine)) * inv;
     let gy = (sample_f(pos + dy, mine) - sample_f(pos - dy, mine)) * inv;
     aim_force = vec2f(gx, gy) * (p.membrane_gain * own_phi);
+    // Core pressure: deep inside the territory, push *down* the own-φ gradient,
+    // i.e. out of the core toward the interface. Opposing the ascent above leaves
+    // a null surface between them — a shell instead of a filled disc.
+    if (own_phi > 0.3) {
+      aim_force -= vec2f(gx, gy) * (p.pressure * (own_phi - 0.3));
+    }
   }
   // Crowding pressure: above a density threshold, push *down* the density
   // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it
