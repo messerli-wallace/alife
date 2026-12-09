@@ -1,19 +1,14 @@
-// Global mean of the phase field.
+// Global means of the three phase fields (channels 4..6).
 //
-// Cahn-Hilliard conserves mass, and the double well is unstable at φ = 0, so
-// pinning the mean at zero is what lets the field separate into ±domains instead
-// of drifting uniformly into one well. That needs the mean on the GPU every
-// tick, which is what this reduction provides: one workgroup-local tree per
-// block, then a single fixed-point atomic per block.
-//
-// The sum is accumulated at PHASE_SUM_SCALE to keep it inside an i32. With
-// ~700k cells and |φ| ≤ 0.6 the worst case is 0.6 * 700k * 1024 ≈ 4.3e8, well
-// inside 2.1e9.
+// Each aim channel is its own Cahn-Hilliard order parameter, so each lineage can
+// have a domain with its own interface. Cahn-Hilliard conserves mass and the
+// double well is unstable at φ = 0, so the mean of each field is pinned at zero
+// every tick; otherwise the whole arena drifts into one well.
 
 @group(0) @binding(1) var<storage, read> field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> acc: array<atomic<u32>>;
 
-var<workgroup> part: array<f32, 64>;
+var<workgroup> part: array<vec3f, 64>;
 
 @compute @workgroup_size(64)
 fn sum_phase(
@@ -21,9 +16,10 @@ fn sum_phase(
   @builtin(local_invocation_id) lid: vec3u,
 ) {
   let idx = gid.x;
-  var v = 0.0;
+  var v = vec3f(0.0);
   if (idx < p.field_cells) {
-    v = field[idx * FIELD_CHANNELS + CH_PHASE];
+    let base = idx * FIELD_CHANNELS;
+    v = vec3f(field[base + 4u], field[base + 5u], field[base + 6u]);
   }
   part[lid.x] = v;
   workgroupBarrier();
@@ -39,6 +35,9 @@ fn sum_phase(
   }
 
   if (lid.x == 0u) {
-    atomicAdd(&acc[0], bitcast<u32>(i32(part[0] * PHASE_SUM_SCALE)));
+    let s = part[0] * PHASE_SUM_SCALE;
+    atomicAdd(&acc[0], bitcast<u32>(i32(s.x)));
+    atomicAdd(&acc[1], bitcast<u32>(i32(s.y)));
+    atomicAdd(&acc[2], bitcast<u32>(i32(s.z)));
   }
 }

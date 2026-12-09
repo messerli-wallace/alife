@@ -279,8 +279,12 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             field[c * stride + CH_FOOD as usize] = cfg.food_max * 0.5 * fertility;
             field[c * stride + CH_FERT as usize] = fertility;
             // Start at the spinodal (mean zero): the double well is unstable
-            // there, so deposition can seed domains immediately.
-            field[c * stride + CH_PHASE as usize] = 0.0;
+            // there, so deposition can seed domains immediately. Channels 4..6
+            // are the per-lineage order parameters.
+            for k in 4..7 {
+                field[c * stride + k] = 0.0;
+            }
+            field[c * stride + CH_PHASE as usize] = -1.0;
         }
     }
 

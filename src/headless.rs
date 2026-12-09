@@ -447,27 +447,27 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             );
         }
 
-        // Phase field: is it actually leaving its well?
+        // Phase fields: channels 4..6, one per aim channel.
         let field = sim.read_field_raw();
         let res = sim.cfg.field_grid().0 as usize;
         let stride = crate::config::FIELD_CHANNELS as usize;
         if field.len() >= res * res * stride {
-            let (mut psum, mut pmax, mut pmin) = (0.0f64, f32::MIN, f32::MAX);
-            for c in 0..res * res {
-                let v = field[c * stride + crate::config::CH_PHASE as usize];
-                psum += v as f64;
-                pmax = pmax.max(v);
-                pmin = pmin.min(v);
+            for ch in 4..7usize {
+                let (mut psum, mut pmax, mut pmin) = (0.0f64, f32::MIN, f32::MAX);
+                for c in 0..res * res {
+                    let v = field[c * stride + ch];
+                    psum += v as f64;
+                    pmax = pmax.max(v);
+                    pmin = pmin.min(v);
+                }
+                println!(
+                    "phase{}: mean {:.4}  min {:.4}  max {:.4}",
+                    ch,
+                    psum / (res * res) as f64,
+                    pmin,
+                    pmax
+                );
             }
-            println!(
-                "phase: mean {:.5}  min {:.5}  max {:.5}  (params dep {:.4} seed {:.4} gain {:.1})",
-                psum / (res * res) as f64,
-                pmin,
-                pmax,
-                sim.params.phase_deposit,
-                sim.params.phase_seed,
-                sim.params.membrane_gain
-            );
         }
 
         // Are creatures actually sitting on the good ground? Fertility is the

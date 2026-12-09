@@ -173,27 +173,16 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     emit_ch = CH_FOOD;
   }
   if (p.channel_mode > 0.5) {
-    // Aim vector: write into a mixture of the three free channels, weighted by
-    // the softmax of the aim genes. A cell can therefore shape several channels
-    // at once instead of committing to a single one.
+    // Aim vector: write into a mixture of the three aim channels, each of which
+    // is its own order parameter. A lineage seeds its own domain instead of
+    // sharing one boundary with everyone else.
     let a = aim[idx];
     let tot = max(a.x + a.y + a.z, 1e-3);
     splat(pos, 4u, emit * (a.x / tot));
     splat(pos, 5u, emit * (a.y / tot));
     splat(pos, 6u, emit * (a.z / tot));
-    // Absorb the same mixture. Chemistry is per cell, so the same field can be
-    // food for one lineage and poison for another.
-    let c1 = sample_f(pos, 4u);
-    let c2 = sample_f(pos, 5u);
-    let c3 = sample_f(pos, 6u);
-    let u1 = min(c1, c1 * p.signal_uptake * p.dt);
-    let u2 = min(c2, c2 * p.signal_uptake * p.dt);
-    let u3 = min(c3, c3 * p.signal_uptake * p.dt);
-    splat(pos, 4u, -u1);
-    splat(pos, 5u, -u2);
-    splat(pos, 6u, -u3);
-    pt.energy += (u1 * chem2[idx].x + u2 * chem2[idx].y + u3 * chem2[idx].z)
-               * p.uptake_gain;
+    // No absorbance here: these channels are territory, not food. Eating your
+    // own boundary is what made every earlier membrane dissolve.
   } else {
     splat(pos, emit_ch, emit);
   }
@@ -250,16 +239,20 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // stops "eat it all" being optimal.
   var aim_force = vec2f(0.0);
   if (p.channel_mode > 0.5) {
+    // Interface force per aim channel: each lineage is drawn to the boundary of
+    // its *own* domain, and its chemistry decides the sign. A body's edge is then
+    // set by the interface, not by how hard the cells pull on each other.
+    let aw = aim[idx];
+    let tot = max(aw.x + aw.y + aw.z, 1e-3);
     let v = chem3[idx];
-    let d1x = (sample_f(pos + dx, 4u) - sample_f(pos - dx, 4u)) * inv;
-    let d1y = (sample_f(pos + dy, 4u) - sample_f(pos - dy, 4u)) * inv;
-    let d2x = (sample_f(pos + dx, 5u) - sample_f(pos - dx, 5u)) * inv;
-    let d2y = (sample_f(pos + dy, 5u) - sample_f(pos - dy, 5u)) * inv;
-    let d3x = (sample_f(pos + dx, 6u) - sample_f(pos - dx, 6u)) * inv;
-    let d3y = (sample_f(pos + dy, 6u) - sample_f(pos - dy, 6u)) * inv;
-    aim_force = (vec2f(d1x, d1y) * v.x
-               + vec2f(d2x, d2y) * v.y
-               + vec2f(d3x, d3y) * v.z) * p.colour_gain;
+    let w = array<f32, 3>(aw.x / tot, aw.y / tot, aw.z / tot);
+    let vv = array<f32, 3>(v.x, v.y, v.z);
+    for (var k = 0u; k < 3u; k++) {
+      let ph = sample_f(pos, 4u + k);
+      let gx = (sample_f(pos + dx, 4u + k) - sample_f(pos - dx, 4u + k)) * inv;
+      let gy = (sample_f(pos + dy, 4u + k) - sample_f(pos - dy, 4u + k)) * inv;
+      aim_force += -vec2f(gx, gy) * (p.membrane_gain * w[k] * vv[k] * ph);
+    }
   }
   // Crowding pressure: above a density threshold, push *down* the density
   // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it
