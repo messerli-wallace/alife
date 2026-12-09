@@ -37,6 +37,11 @@ struct BodyStats {
     /// bodies differ from each other more than cells differ within a body.
     eta_emit: f32,
     eta_crawl: f32,
+    /// Moran's I of emit / crawl among neighbours within 2 radii. Positive means
+    /// like-valued cells cluster spatially inside a body — the signature of
+    /// internal specialisation (patches of emitters, patches of crawlers).
+    moran_emit: f32,
+    moran_crawl: f32,
     fst_crawl: f32,
     fst_diet: f32,
 }
@@ -126,6 +131,8 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
     let mut between_c = 0.0f64;
     let mut inner_fracs: Vec<f64> = Vec::new();
     let mut hollow = 0usize;
+    // Largest body, for the cross-section print.
+    let mut largest: Option<&Vec<usize>> = None;
     let mut sizes = Vec::with_capacity(groups.len());
     let mut gyr = 0.0f64;
     let (mut shell_sum, mut shell_n) = (0.0f64, 0.0f64);
@@ -187,6 +194,9 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         between_e += k * (be - me) * (be - me);
         between_c += k * (bc - mc) * (bc - mc);
         sizes.push(members.len());
+        if largest.map(|m| m.len()).unwrap_or(0) < members.len() {
+            largest = Some(members);
+        }
     }
     within_c /= n as f64;
     within_d /= n as f64;
@@ -201,6 +211,86 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
 
     inner_fracs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let inner_median = inner_fracs.get(inner_fracs.len() / 2).copied().unwrap_or(0.0);
+
+    // Spatial autocorrelation (Moran's I) within 2 radii, over all alive cells.
+    let cell = (cfg.radius * 2.0).max(1e-6);
+    let mut hash: HashMap<(i32, i32), Vec<usize>> = HashMap::new();
+    for (i, p) in alive.iter().enumerate() {
+        let key = ((p.pos[0] / cell).floor() as i32, (p.pos[1] / cell).floor() as i32);
+        hash.entry(key).or_default().push(i);
+    }
+    let mut num_e = 0.0f64;
+    let mut num_c = 0.0f64;
+    let mut wsum = 0.0f64;
+    for (i, p) in alive.iter().enumerate() {
+        let cx = (p.pos[0] / cell).floor() as i32;
+        let cy = (p.pos[1] / cell).floor() as i32;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if let Some(list) = hash.get(&(cx + dx, cy + dy)) {
+                    for &j in list {
+                        if i == j {
+                            continue;
+                        }
+                        let q = alive[j];
+                        let ddx = p.pos[0] - q.pos[0];
+                        let ddy = p.pos[1] - q.pos[1];
+                        if ddx * ddx + ddy * ddy > cell * cell {
+                            continue;
+                        }
+                        num_e += (p.emit as f64 - me) * (q.emit as f64 - me);
+                        num_c += (p.crawl as f64 - mc) * (q.crawl as f64 - mc);
+                        wsum += 1.0;
+                    }
+                }
+            }
+        }
+    }
+    let moran = |num: f64, var: f64| {
+        if wsum <= 0.0 || var <= 1e-12 {
+            0.0
+        } else {
+            ((n as f64 / wsum) * (num / (n as f64 * var))) as f32
+        }
+    };
+    let moran_emit = moran(num_e, ve_total);
+    let moran_crawl = moran(num_c, vc_total);
+
+    if let Some(big) = largest {
+        if big.len() >= 50 {
+            let (mut bx0, mut bx1, mut by0, mut by1) = (f32::MAX, f32::MIN, f32::MAX, f32::MIN);
+            for &i in big.iter() {
+                let p = alive[i];
+                bx0 = bx0.min(p.pos[0]);
+                bx1 = bx1.max(p.pos[0]);
+                by0 = by0.min(p.pos[1]);
+                by1 = by1.max(p.pos[1]);
+            }
+            let (cols, rows) = (40usize, 18usize);
+            let w = (bx1 - bx0).max(1e-9);
+            let h = (by1 - by0).max(1e-9);
+            let mut grid = vec![0u32; cols * rows];
+            for &i in big.iter() {
+                let p = alive[i];
+                let cx = (((p.pos[0] - bx0) / w) * (cols - 1) as f32) as usize;
+                let cy = (((p.pos[1] - by0) / h) * (rows - 1) as f32) as usize;
+                grid[cy.min(rows - 1) * cols + cx.min(cols - 1)] += 1;
+            }
+            println!("cross-section of largest body ({} particles):", big.len());
+            for r in (0..rows).rev() {
+                let line: String = (0..cols)
+                    .map(|c| match grid[r * cols + c] {
+                        0 => ' ',
+                        1 => '.',
+                        2..=3 => '-',
+                        4..=7 => '+',
+                        _ => '#',
+                    })
+                    .collect();
+                println!("  |{line}|");
+            }
+        }
+    }
 
     Some(BodyStats {
         bodies: sizes.len(),
@@ -224,6 +314,8 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         } else {
             0.0
         },
+        moran_emit,
+        moran_crawl,
         fst_crawl: fst(within_c, vc_total),
         fst_diet: fst(within_d, vd_total),
     })
@@ -402,11 +494,13 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             b.fst_diet
         );
         println!(
-            "morph: inner30 {:.1}%  hollow bodies {}  eta(emit) {:.2}  eta(crawl) {:.2}",
+            "morph: inner30 {:.1}%  hollow bodies {}  eta(emit) {:.2}  eta(crawl) {:.2}  moran(emit) {:+.2}  moran(crawl) {:+.2}",
             b.inner_frac * 100.0,
             b.hollow_bodies,
             b.eta_emit,
-            b.eta_crawl
+            b.eta_crawl,
+            b.moran_emit,
+            b.moran_crawl
         );
     }
 
