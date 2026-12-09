@@ -184,6 +184,10 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     let gpu = Gpu::new(Backend::parse(args.backend.as_deref().unwrap_or("auto"))?)?;
     let mut sim = Sim::new(&gpu, cfg.clone());
+    if let Some(path) = &args.load {
+        sim.load_state(path)?;
+        println!("loaded {path}");
+    }
 
     // Let the ecosystem settle before the camera rolls, so the clip shows a
     // living equilibrium rather than the initial transient.
