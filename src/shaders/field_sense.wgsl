@@ -93,6 +93,9 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let chem_v = clamp(ch.z, -1.0, 1.0);
   let colour_here = sample_f(pos, aim_ch);
 
+  // Kin fraction, written by the interaction pass into slot 5.w.
+  let kin_frac = perception[idx * PERCEPTION_STRIDE + 5u].w;
+
   // Lineage-specific density: how rich *this cell's own* aim mixture is, rather
   // than the shared glue channel. Two cells in the same place can therefore
   // experience different densities, which is what makes a body of one lineage
@@ -155,7 +158,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let inside = p.channel_mode < 0.5 || own_phi > 0.05;
   let bonus = select(
     1.0,
-    min(1.0 + p.quorum_gain * signal_here, 4.0) * (1.0 + p.settle_bonus * settled),
+    min(1.0 + p.quorum_gain * signal_here, 4.0)
+      * (1.0 + p.settle_bonus * settled * kin_frac),
     inside,
   );
   pt.energy += bite * p.food_energy * bonus;
@@ -329,5 +333,5 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     sample_f(pos, 4u), sample_f(pos, 5u), sample_f(pos, 6u), sample_f(pos, 7u),
   );
   // One gradient direction, plus the sense radius it was measured over.
-  perception[idx * PERCEPTION_STRIDE + 5u] = vec4f(cgx, cgy, rcells / 8.0, 0.0);
+  perception[idx * PERCEPTION_STRIDE + 5u] = vec4f(cgx, cgy, rcells / 8.0, kin_frac);
 }

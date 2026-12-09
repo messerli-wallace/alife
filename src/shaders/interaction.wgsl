@@ -57,6 +57,7 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
     perception[i * PERCEPTION_STRIDE] = vec4f(0.0);
     perception[i * PERCEPTION_STRIDE + 1u] = vec4f(0.0);
     perception[i * PERCEPTION_STRIDE + 2u] = vec4f(0.0);
+    perception[i * PERCEPTION_STRIDE + 5u] = vec4f(0.0);
     perception[i * PERCEPTION_STRIDE + 3u] = vec4f(0.0);
     return;
   }
@@ -68,6 +69,8 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
   var d2 = 0.0;
   var d3 = 0.0;
   var align = 0.0;
+  // Kin count: neighbours close enough in tag to be the same clade.
+  var kin_n = 0.0;
   // Sum of neighbour energy: the *collective* wealth of this body, which is what
   // gates body-level reproduction downstream.
   var e_sum = 0.0;
@@ -121,6 +124,9 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
           default: { d3 += 1.0; }
         }
         align += dot(safe_dir(o.vel), own_dir);
+        if (countOneBits(pt.tag ^ o.tag) <= 2u) {
+          kin_n += 1.0;
+        }
         e_sum += o.energy;
 
         // --- predation ----------------------------------------------------
@@ -146,6 +152,10 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
 
   let inv = 1.0 / (n + 1.0);
   perception[i * PERCEPTION_STRIDE] = vec4f(n * p.inv_neighbours, d0 * inv, d1 * inv, align * inv);
+  // Kin fraction rides in slot 2's .z (unused elsewhere): the field pass uses it
+  // so commitment only compounds inside a clade's own territory.
+  let kin_frac = kin_n * inv;
+  perception[i * PERCEPTION_STRIDE + 5u] = vec4f(0.0, 0.0, 0.0, kin_frac);
   // .w is unused by the brain (its bias is a literal), so it carries the local
   // mean energy instead.
   perception[i * PERCEPTION_STRIDE + 1u] = vec4f(
