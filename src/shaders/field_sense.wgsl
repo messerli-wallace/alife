@@ -165,11 +165,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy += bite * p.food_energy * bonus;
   if (p.channel_mode > 0.5) {
     pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
-    // Being outside your own domain costs energy: territory loss is lethal, not
-    // merely unrewarded. Ramped by commitment, so a newborn or a roamer that has
-    // not built a territory is not killed before domains can exist.
-    if (own_phi <= 0.05) {
-      pt.energy -= p.outside_cost * min(settled / 5.0, 1.0) * p.dt;
+    // Identity-aware cost: pay only when you are inside *someone else's* domain
+    // (the summed +φ of all lineages is high but your own is not). Leaving home
+    // to disperse is free; invading a neighbour is not.
+    let any_domain = sample_f(pos, 4u) + sample_f(pos, 5u) + sample_f(pos, 6u);
+    if (own_phi <= 0.05 && any_domain > 0.1) {
+      pt.energy -= p.outside_cost * (1.0 - kin_frac) * min(settled / 5.0, 1.0) * p.dt;
     }
   }
 
