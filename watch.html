@@ -22,13 +22,13 @@
 </head>
 <body>
   <header>
-    <h1>ALIFE — MASS BUDGET · 300 K SLOTS</h1>
-    <p>20 s · 60 fps · partial projection lets patches set their own size · settled cells</p>
-    <p class="hint">Mean body 9.0 · F<sub>ST</sub> 0.21 (4.7 / 0.31 at high motility).</p>
+    <h1>ALIFE — SETTLE GATING · 300 K SLOTS · 150 K TICKS</h1>
+    <p>20 s · 60 fps · cells slow inside their own +φ territory, fast outside</p>
+    <p class="hint">Mean 4.1 → 4.6 and F<sub>ST</sub> 0.31 → 0.35 versus ungated: both up, modestly.</p>
     <p id="err">Could not load the clip in this browser — tell the agent and it will re-encode.</p>
   </header>
   <div class="stage">
-    <video id="v" src="alife-mass300k-720.mp4" controls autoplay muted loop playsinline></video>
+    <video id="v" src="alife-settle300k-720.mp4" controls autoplay muted loop playsinline></video>
   </div>
 <script>
   const v = document.getElementById('v');

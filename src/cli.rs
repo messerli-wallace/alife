@@ -72,6 +72,7 @@ pub struct Args {
     pub quorum_gain: Option<f32>,
     pub membrane_cost: Option<f32>,
     pub phase_mean_rate: Option<f32>,
+    pub settle_slow: Option<f32>,
     pub save_every: Option<u32>,
     pub save_dir: Option<String>,
     pub load: Option<String>,
@@ -167,6 +168,7 @@ impl Args {
                 "--phase-mean-rate" => {
                     a.phase_mean_rate = Some(need("--phase-mean-rate")?.parse()?)
                 }
+                "--settle-slow" => a.settle_slow = Some(need("--settle-slow")?.parse()?),
                 "--save-every" => a.save_every = Some(need("--save-every")?.parse()?),
                 "--save-dir" => a.save_dir = Some(need("--save-dir")?),
                 "--load" => a.load = Some(need("--load")?),
@@ -301,6 +303,9 @@ impl Args {
         }
         if let Some(v) = self.phase_mean_rate {
             cfg.phase_mean_rate = v;
+        }
+        if let Some(v) = self.settle_slow {
+            cfg.settle_slow = v;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);

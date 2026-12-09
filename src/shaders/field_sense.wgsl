@@ -278,7 +278,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // How hard this lineage chases food is evolvable; moving costs energy.
   let youth = clamp(f32(pt.age) / max(p.crawl_ramp, 1.0), 0.0, 1.0);
   let crawl = p.chemotaxis * (2.0 * pt.crawl) * youth;
-  accel[idx] += vec2f(gx, gy) * crawl + social + pressure + membrane + aim_force;
+  // Motility is gated by territory: inside your own +φ region the cell slows
+  // sharply (settled interior), outside it stays fast (roaming exterior). That
+  // lets one population hold both a mass and the ability to disperse.
+  let settle = select(1.0, 1.0 / (1.0 + p.settle_slow), inside);
+  accel[idx] += (vec2f(gx, gy) * crawl + social + pressure + membrane + aim_force) * settle;
 
   perception[idx * PERCEPTION_STRIDE] = vec4f(
     // Field-derived density: how much of this lineage's own channel is here.
