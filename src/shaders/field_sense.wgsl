@@ -84,10 +84,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // Chemistry: which colour channel this lineage writes to and reads, and what
   // the field does to it. Both evolved, not properties of the tag.
   let ch = chem[idx];
-  let aim_ch = 4u + min(u32(clamp(ch.x, 0.0, 1.0) * 4.0), 3u);
+  let aim_ch = 4u + min(u32(clamp(ch.x, 0.0, 1.0) * f32(N_COLOURS)), N_COLOURS - 1u);
   let chem_e = clamp(ch.y, -1.0, 1.0);
   let chem_v = clamp(ch.z, -1.0, 1.0);
   let colour_here = sample_f(pos, aim_ch);
+
+  // Phase field and its interface. φ = +1 inside a domain, −1 outside, so φ = 0
+  // is the boundary; −φ∇φ = −½∇(φ²) pulls cells toward it from both sides.
+  let phi_here = sample_f(pos, CH_PHASE);
 
   // Gradient over the lineage's own sense radius, which is a gene.
   let rcells = clamp(sense_range[idx], 1.0, 8.0);
@@ -103,6 +107,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let tgy = (sample_f(pos + dy, CH_TOXIN) - sample_f(pos - dy, CH_TOXIN)) * inv;
   let cgx = (sample_f(pos + dx, aim_ch) - sample_f(pos - dx, aim_ch)) * inv;
   let cgy = (sample_f(pos + dy, aim_ch) - sample_f(pos - dy, aim_ch)) * inv;
+  let pgx = (sample_f(pos + dx, CH_PHASE) - sample_f(pos - dx, CH_PHASE)) * inv;
+  let pgy = (sample_f(pos + dy, CH_PHASE) - sample_f(pos - dy, CH_PHASE)) * inv;
 
   // --- eat ----------------------------------------------------------------
   // Saturating intake: a full cell feeds you at `graze_rate`, an emptying cell
@@ -143,6 +149,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   if (p.glue_rate > 0.0) {
     splat(pos, CH_SIGNAL, p.glue_rate * p.dt);
   }
+  // Write the order parameter: a clump pushes its own neighbourhood into the
+  // +1 well, which makes the clump a domain with a membrane around it.
+  if (p.phase_deposit > 0.0) {
+    splat(pos, CH_PHASE, p.phase_deposit * p.dt);
+  }
   // Toxin is the free byproduct: emitted by everyone, and what a dense clump
   // poisons itself with.
   splat(pos, CH_TOXIN, p.toxin_rate * p.dt);
@@ -176,10 +187,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // density peak into a shell with a surface.
   let excess = max(colour_here - p.pressure_rho, 0.0);
   let pressure = -vec2f(cgx, cgy) * (p.pressure * excess);
+  let membrane = -vec2f(pgx, pgy) * (p.membrane_gain * phi_here);
   // How hard this lineage chases food is evolvable; moving costs energy.
   let youth = clamp(f32(pt.age) / max(p.crawl_ramp, 1.0), 0.0, 1.0);
   let crawl = p.chemotaxis * (2.0 * pt.crawl) * youth;
-  accel[idx] += vec2f(gx, gy) * crawl + social + pressure;
+  accel[idx] += vec2f(gx, gy) * crawl + social + pressure + membrane;
 
   perception[idx * PERCEPTION_STRIDE] = vec4f(
     // Field-derived density: how much of this lineage's own channel is here.

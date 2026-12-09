@@ -267,6 +267,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             let fertility = 1.0 + contrast * (n * 2.0 - 1.0);
             field[c * stride + CH_FOOD as usize] = cfg.food_max * 0.5 * fertility;
             field[c * stride + CH_FERT as usize] = fertility;
+            // Start in the "outside" phase; domains form where cells deposit.
+            field[c * stride + CH_PHASE as usize] = -1.0;
         }
     }
 

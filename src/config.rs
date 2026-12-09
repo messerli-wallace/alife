@@ -120,6 +120,13 @@ pub const CH_SIGNAL: u32 = 1;
 pub const CH_TOXIN: u32 = 2;
 /// Habitat fertility. Not a chemical: set once at init, never diffuses or decays.
 pub const CH_FERT: u32 = 3;
+/// Phase field: a Cahn-Hilliard order parameter, not a diffusing chemical.
+/// It has a double-well free energy, so it separates into ±1 domains with a
+/// sharp interface at φ = 0. That interface is the membrane.
+pub const CH_PHASE: u32 = 7;
+/// Number of colour channels lineages can aim at (4..7 reserved, 7 is phase,
+/// so 4..6 are the three colours).
+pub const N_COLOURS: u32 = 3;
 
 /// Number of `vec4f` written per particle by the perception passes.
 ///
@@ -255,6 +262,14 @@ pub struct SimConfig {
     /// settle on that isocontour, which is a boundary layer rather than a filled
     /// blob. 0 = plain monotonic attraction.
     pub taxis_star: f32,
+    /// Cahn-Hilliard mobility of the phase field.
+    pub ch_mobility: f32,
+    /// Linear penalty that arrests coarsening, setting the domain scale.
+    pub ch_lambda: f32,
+    /// Order parameter deposited per cell per second.
+    pub phase_deposit: f32,
+    /// Strength of the force that pulls cells onto the interface (φ = 0).
+    pub membrane_gain: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -407,6 +422,10 @@ impl Default for SimConfig {
             emit_quorum: 0.0,
             glue_rate: 0.0,
             taxis_star: 0.0,
+            ch_mobility: 1.0,
+            ch_lambda: 0.02,
+            phase_deposit: 0.0,
+            membrane_gain: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -628,6 +647,15 @@ pub struct SimParams {
     /// this contour around their own emission peak, which is a boundary layer —
     /// a membrane — instead of a filled blob. 0 = plain monotonic attraction.
     pub taxis_star: f32,
+    /// Phase-field dynamics (Cahn-Hilliard): mobility of the order parameter,
+    /// and a linear penalty that arrests domain coarsening.
+    pub ch_mobility: f32,
+    pub ch_lambda: f32,
+    /// How much order parameter a cell deposits per second (pushes its
+    /// neighbourhood toward +1, so a clump becomes a domain).
+    pub phase_deposit: f32,
+    /// Force toward the interface (φ = 0): -gain * φ ∇φ.
+    pub membrane_gain: f32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -750,6 +778,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("glue_rate", "f32"),
     ("emit_quorum", "f32"),
     ("taxis_star", "f32"),
+    ("ch_mobility", "f32"),
+    ("ch_lambda", "f32"),
+    ("phase_deposit", "f32"),
+    ("membrane_gain", "f32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -857,6 +889,10 @@ impl SimParams {
             glue_rate: cfg.glue_rate.max(0.0),
             emit_quorum: cfg.emit_quorum,
             taxis_star: cfg.taxis_star.max(0.0),
+            ch_mobility: cfg.ch_mobility.max(0.0),
+            ch_lambda: cfg.ch_lambda.max(0.0),
+            phase_deposit: cfg.phase_deposit.max(0.0),
+            membrane_gain: cfg.membrane_gain.max(0.0),
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 

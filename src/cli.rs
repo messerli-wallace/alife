@@ -44,6 +44,10 @@ OPTIONS:
   --emit-quorum F      Emission stops near this local concentration (0 = off)
   --taxis-star F       Concentration where taxis flips to repulsion (0 = off)
   --glue-rate F        Contact adhesion emitted into the short-range channel
+  --ch-mobility F      Phase-field (Cahn-Hilliard) mobility
+  --ch-lambda F        Coarsening penalty; smaller = larger domains
+  --phase-deposit F    Order parameter deposited per cell per second
+  --membrane-gain F    Force pulling cells onto the interface (phi = 0)
   --div-gate F         Division gate threshold (default 0.5)
   --fidelity-cost F    Energy per division per unit of copy fidelity
   --fidelity-mutation F Fraction of mutation removed at fidelity 1
@@ -102,6 +106,10 @@ pub struct Args {
     pub emit_quorum: Option<f32>,
     pub taxis_star: Option<f32>,
     pub glue_rate: Option<f32>,
+    pub ch_mobility: Option<f32>,
+    pub ch_lambda: Option<f32>,
+    pub phase_deposit: Option<f32>,
+    pub membrane_gain: Option<f32>,
     pub source_amp: Option<f32>,
     pub source_radius: Option<f32>,
     pub source_speed: Option<f32>,
@@ -185,6 +193,10 @@ impl Args {
                 "--emit-quorum" => a.emit_quorum = Some(need("--emit-quorum")?.parse()?),
                 "--taxis-star" => a.taxis_star = Some(need("--taxis-star")?.parse()?),
                 "--glue-rate" => a.glue_rate = Some(need("--glue-rate")?.parse()?),
+                "--ch-mobility" => a.ch_mobility = Some(need("--ch-mobility")?.parse()?),
+                "--ch-lambda" => a.ch_lambda = Some(need("--ch-lambda")?.parse()?),
+                "--phase-deposit" => a.phase_deposit = Some(need("--phase-deposit")?.parse()?),
+                "--membrane-gain" => a.membrane_gain = Some(need("--membrane-gain")?.parse()?),
                 "--source-radius" => a.source_radius = Some(need("--source-radius")?.parse()?),
                 "--source-speed" => a.source_speed = Some(need("--source-speed")?.parse()?),
                 "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
@@ -365,6 +377,18 @@ impl Args {
         }
         if let Some(v) = self.glue_rate {
             cfg.glue_rate = v;
+        }
+        if let Some(v) = self.ch_mobility {
+            cfg.ch_mobility = v;
+        }
+        if let Some(v) = self.ch_lambda {
+            cfg.ch_lambda = v;
+        }
+        if let Some(v) = self.phase_deposit {
+            cfg.phase_deposit = v;
+        }
+        if let Some(v) = self.membrane_gain {
+            cfg.membrane_gain = v;
         }
         if let Some(v) = self.source_radius {
             cfg.source_radius = v;

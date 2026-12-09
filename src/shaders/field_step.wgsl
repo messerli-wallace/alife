@@ -43,6 +43,24 @@ fn decay_of(ch: u32) -> f32 {
   return p.decay_extra * p.dt;
 }
 
+/// Order parameter at a grid cell.
+fn phi_at(x: i32, y: i32, ch: u32) -> f32 {
+  let r = i32(p.field_res);
+  let cx = clamp(x, 0, r - 1);
+  let cy = clamp(y, 0, r - 1);
+  return field_in[(u32(cy) * p.field_res + u32(cx)) * FIELD_CHANNELS + ch];
+}
+
+/// Chemical potential of the Cahn-Hilliard free energy:
+/// μ = Aφ + Bφ³ − κ∇²φ, with a double well (A = −1, B = 1) so the stable
+/// phases are φ = ±1 and the interface is φ = 0.
+fn mu_at(x: i32, y: i32, ch: u32) -> f32 {
+  let v = phi_at(x, y, ch);
+  let lap = phi_at(x - 1, y, ch) + phi_at(x + 1, y, ch)
+          + phi_at(x, y - 1, ch) + phi_at(x, y + 1, ch) - 4.0 * v;
+  return -v + v * v * v - 0.6 * lap;
+}
+
 @compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) gid: vec3u) {
   let idx = gid.x;
@@ -86,6 +104,19 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     // Fertility is a map, not a chemical: carried through untouched.
     if (ch == CH_FERT) {
       field_out[d] = c;
+      continue;
+    }
+
+    // Phase field: Cahn-Hilliard. This is not diffusion + decay — it minimises a
+    // free energy with two wells, so the field separates into ±1 domains whose
+    // boundary is a sharp interface rather than a smooth gradient.
+    if (ch == CH_PHASE) {
+      let mu_here = mu_at(x, y, ch);
+      let lap_mu = mu_at(x - 1, y, ch) + mu_at(x + 1, y, ch)
+                 + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
+      var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
+      out += fixed(atomicLoad(&delta[d]));
+      field_out[d] = clamp(out, -1.4, 1.4);
       continue;
     }
 

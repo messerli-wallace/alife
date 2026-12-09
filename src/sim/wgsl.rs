@@ -62,6 +62,8 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("CH_SIGNAL", CH_SIGNAL);
     c!("CH_TOXIN", CH_TOXIN);
     c!("CH_FERT", CH_FERT);
+    c!("CH_PHASE", CH_PHASE);
+    c!("N_COLOURS", N_COLOURS);
     c!("FIELD_CHANNELS", FIELD_CHANNELS);
 
     let _ = writeln!(s, "const FIELD_FIXED: f32 = {:?};", FIELD_FIXED);
