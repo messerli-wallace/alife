@@ -276,11 +276,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     let gx = (sample_f(pos + dx, mine) - sample_f(pos - dx, mine)) * inv;
     let gy = (sample_f(pos + dy, mine) - sample_f(pos - dy, mine)) * inv;
     aim_force = vec2f(gx, gy) * (p.membrane_gain * own_phi);
-    // Core pressure: deep inside the territory, push *down* the own-φ gradient,
-    // i.e. out of the core toward the interface. Opposing the ascent above leaves
-    // a null surface between them — a shell instead of a filled disc.
+    // Core pressure, adaptive: it grows with commitment, so an established
+    // territory holds a lumen open while a sparse or young clump is left alone
+    // (a constant pressure disperses cells faster than they can be replaced).
     if (own_phi > 0.3) {
-      aim_force -= vec2f(gx, gy) * (p.pressure * (own_phi - 0.3));
+      let adapt = clamp(settled / 10.0, 0.0, 1.0);
+      aim_force -= vec2f(gx, gy) * (p.pressure * (own_phi - 0.3) * adapt);
     }
   }
   // Crowding pressure: above a density threshold, push *down* the density
