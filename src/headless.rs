@@ -28,6 +28,15 @@ struct BodyStats {
     /// Size-weighted hollowness of bodies with >= 20 members: ~1 filled disc,
     /// >1.5 a shell.
     shell: f32,
+    /// Median share of a large body's particles lying inside 30% of its radius.
+    /// A filled disc of uniform density gives ~9%; a hollow lumen gives ~0%.
+    inner_frac: f32,
+    /// Bodies (>= 50 members) whose inner 30% holds under 3% of the particles.
+    hollow_bodies: usize,
+    /// Share of total emit variance that is *between* bodies (0..1). High means
+    /// bodies differ from each other more than cells differ within a body.
+    eta_emit: f32,
+    eta_crawl: f32,
     fst_crawl: f32,
     fst_diet: f32,
 }
@@ -108,24 +117,33 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
     };
     let vc_total = vt(|p| p.crawl, mc);
     let vd_total = vt(|p| p.diet, md);
+    let me = mean(|p| p.emit);
+    let ve_total = vt(|p| p.emit, me);
 
     let mut within_c = 0.0f64;
     let mut within_d = 0.0f64;
+    let mut between_e = 0.0f64;
+    let mut between_c = 0.0f64;
+    let mut inner_fracs: Vec<f64> = Vec::new();
+    let mut hollow = 0usize;
     let mut sizes = Vec::with_capacity(groups.len());
     let mut gyr = 0.0f64;
     let (mut shell_sum, mut shell_n) = (0.0f64, 0.0f64);
     for members in groups.values() {
         let k = members.len() as f64;
         let (mut cx, mut cy, mut cc, mut cd) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+        let mut ce = 0.0f64;
         for &i in members {
             cx += alive[i].pos[0] as f64;
             cy += alive[i].pos[1] as f64;
             cc += alive[i].crawl as f64;
             cd += alive[i].diet as f64;
+            ce += alive[i].emit as f64;
         }
         cx /= k;
         cy /= k;
         let (bc, bd) = (cc / k, cd / k);
+        let be = ce / k;
         let mut r = 0.0f64;
         for &i in members {
             let dx = alive[i].pos[0] as f64 - cx;
@@ -144,6 +162,30 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
             shell_sum += rg / (0.5 * (k).sqrt() * cfg.radius as f64);
             shell_n += 1.0;
         }
+        // Lumen test: radial profile. A uniform disc puts ~9% of its particles
+        // inside 30% of its radius; an empty core puts ~0%. R is the RMS radius,
+        // which (unlike the farthest particle) is not inflated by one outlier.
+        if members.len() >= 50 {
+            let rms = (r / k).sqrt();
+            if rms > 1e-9 {
+                let mut inner = 0.0f64;
+                for &i in members {
+                    let dx = alive[i].pos[0] as f64 - cx;
+                    let dy = alive[i].pos[1] as f64 - cy;
+                    if (dx * dx + dy * dy).sqrt() < 0.3 * rms {
+                        inner += 1.0;
+                    }
+                }
+                let frac = inner / k;
+                inner_fracs.push(frac);
+                if frac < 0.03 {
+                    hollow += 1;
+                }
+            }
+        }
+        // Division of labour: variance of body means is the "between" part.
+        between_e += k * (be - me) * (be - me);
+        between_c += k * (bc - mc) * (bc - mc);
         sizes.push(members.len());
     }
     within_c /= n as f64;
@@ -157,6 +199,9 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         }
     };
 
+    inner_fracs.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let inner_median = inner_fracs.get(inner_fracs.len() / 2).copied().unwrap_or(0.0);
+
     Some(BodyStats {
         bodies: sizes.len(),
         mean_size: n as f32 / sizes.len().max(1) as f32,
@@ -164,6 +209,18 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         mean_gyration: (gyr / n as f64) as f32,
         shell: if shell_n > 0.0 {
             (shell_sum / shell_n) as f32
+        } else {
+            0.0
+        },
+        inner_frac: inner_median as f32,
+        hollow_bodies: hollow,
+        eta_emit: if ve_total > 1e-12 {
+            (between_e / (n as f64 * ve_total)).clamp(0.0, 1.0) as f32
+        } else {
+            0.0
+        },
+        eta_crawl: if vc_total > 1e-12 {
+            (between_c / (n as f64 * vc_total)).clamp(0.0, 1.0) as f32
         } else {
             0.0
         },
@@ -343,6 +400,13 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             b.shell,
             b.fst_crawl,
             b.fst_diet
+        );
+        println!(
+            "morph: inner30 {:.1}%  hollow bodies {}  eta(emit) {:.2}  eta(crawl) {:.2}",
+            b.inner_frac * 100.0,
+            b.hollow_bodies,
+            b.eta_emit,
+            b.eta_crawl
         );
     }
 
