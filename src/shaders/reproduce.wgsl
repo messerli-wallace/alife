@@ -199,6 +199,12 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     }
     setG(dst + OFF_SPECIES, sp);
     atomicStore(&genome_refs[child_gid], 1u);
+  } else if (p.unique_genomes > 0.5) {
+    // One net per cell: never share the parent's genome. Give the particle slot
+    // back and skip this birth.
+    let n = atomicAdd(&counters[COUNTER_PFREE], 1u);
+    pfree[n] = child_slot;
+    return;
   } else {
     atomicAdd(&genome_refs[child_gid], 1u);
   }

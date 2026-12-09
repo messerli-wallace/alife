@@ -276,6 +276,12 @@ pub struct SimConfig {
     pub phase_seed: f32,
     /// Strength of the force that pulls cells onto the interface (φ = 0).
     pub membrane_gain: f32,
+    /// Every birth claims its own genome slot; no clone sharing. Gives literally
+    /// one neural net per cell, at the cost of the reference-counted saving.
+    pub unique_genomes: bool,
+    /// The brain's emit writes into the energy channel itself (absorb/emit one
+    /// field), instead of a separate signal channel.
+    pub energy_emit: bool,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -433,6 +439,8 @@ impl Default for SimConfig {
             phase_deposit: 0.0,
             phase_seed: 1.0,
             membrane_gain: 0.0,
+            unique_genomes: false,
+            energy_emit: false,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -665,6 +673,14 @@ pub struct SimParams {
     pub phase_seed: f32,
     /// Force toward the interface (φ = 0): -gain * φ ∇φ.
     pub membrane_gain: f32,
+    /// 1.0 = every birth needs its own genome slot (no clone sharing), which is
+    /// the faithful "one net per cell" mode.
+    pub unique_genomes: f32,
+    /// 1.0 = the brain's emit output writes into the energy channel itself,
+    /// rather than a separate signal channel.
+    pub energy_emit: f32,
+    pub _padq0: f32,
+    pub _padq1: f32,
     pub _padp0: f32,
     pub _padp1: f32,
     pub _padp2: f32,
@@ -795,6 +811,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("phase_deposit", "f32"),
     ("phase_seed", "f32"),
     ("membrane_gain", "f32"),
+    ("unique_genomes", "f32"),
+    ("energy_emit", "f32"),
+    ("_padq0", "f32"),
+    ("_padq1", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
     ("_padp2", "f32"),
@@ -910,6 +930,10 @@ impl SimParams {
             phase_deposit: cfg.phase_deposit.max(0.0),
             phase_seed: cfg.phase_seed.max(1e-3),
             membrane_gain: cfg.membrane_gain.max(0.0),
+            unique_genomes: if cfg.unique_genomes { 1.0 } else { 0.0 },
+            energy_emit: if cfg.energy_emit { 1.0 } else { 0.0 },
+            _padq0: 0.0,
+            _padq1: 0.0,
             _padp0: 0.0,
             _padp1: 0.0,
             _padp2: 0.0,

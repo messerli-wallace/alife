@@ -66,6 +66,9 @@ OPTIONS:
 
 #[derive(Default, Debug)]
 pub struct Args {
+    pub unique_genomes: bool,
+    pub energy_emit: bool,
+    pub fraser: bool,
     pub particles: Option<u32>,
     pub genomes: Option<u32>,
     pub substeps: Option<u32>,
@@ -150,6 +153,9 @@ impl Args {
                 "-h" | "--help" => a.help = true,
                 "--headless" => a.headless = true,
                 "--hidden" => a.hidden = true,
+                "--fraser" => a.fraser = true,
+                "--unique-genomes" => a.unique_genomes = true,
+                "--energy-emit" => a.energy_emit = true,
                 "--particles" => a.particles = Some(need("--particles")?.parse()?),
                 "--genomes" => a.genomes = Some(need("--genomes")?.parse()?),
                 "--substeps" => a.substeps = Some(need("--substeps")?.parse()?),
@@ -243,6 +249,31 @@ impl Args {
 
     pub fn config(&self) -> SimConfig {
         let mut cfg = SimConfig::default();
+        if self.fraser {
+            // Faithful minimal mode: no pairwise force, no predation, no colours,
+            // no phase field, no public goods. One energy field, one net per
+            // cell, absorb/emit it, divide, mutate, die.
+            cfg.force_scale = 0.0;
+            cfg.predate_rate = 0.0;
+            cfg.signal_attract = 0.0;
+            cfg.toxin_rate = 0.0;
+            cfg.toxin_repel = 0.0;
+            cfg.colour_gain = 0.0;
+            cfg.colour_share = 0.0;
+            cfg.glue_rate = 0.0;
+            cfg.pressure = 0.0;
+            cfg.phase_deposit = 0.0;
+            cfg.membrane_gain = 0.0;
+            cfg.signal_uptake = 0.0;
+            cfg.energy_emit = true;
+            cfg.unique_genomes = true;
+        }
+        if self.unique_genomes {
+            cfg.unique_genomes = true;
+        }
+        if self.energy_emit {
+            cfg.energy_emit = true;
+        }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);
             // Start well below capacity so there is room to grow.

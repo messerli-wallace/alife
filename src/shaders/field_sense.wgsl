@@ -142,7 +142,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     p.emit_quorum > 0.0,
   );
   let emit = p.signal_rate * pt.emit * tracked * quorum * p.dt;
-  let emit_ch = select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0);
+  var emit_ch = select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0);
+  // One-field mode: the brain's write goes into the energy channel itself, so a
+  // cell can deposit energy that others (or it) can absorb back.
+  if (p.energy_emit > 0.5) {
+    emit_ch = CH_FOOD;
+  }
   splat(pos, emit_ch, emit);
   // Contact glue: a short-range attractant that only reaches a cell or two, so
   // it acts like adhesion rather than chemotaxis.
