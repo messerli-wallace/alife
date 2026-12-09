@@ -130,6 +130,12 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
       let lap_mu = mu_at(x - 1, y, ch) + mu_at(x + 1, y, ch)
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
       var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
+      // Clade decay: relax toward 0 before this tick's deposits, so only
+      // regions that keep emitting (the rim, under quorum-limited emission)
+      // hold the field up. 0 = off (bitwise identical to before).
+      if (p.clade_decay > 0.0) {
+        out *= 1.0 - clamp(p.clade_decay * p.dt, 0.0, 1.0);
+      }
       out += fixed(atomicLoad(&delta[d]));
       // Per-clade mass conservation with a deadband: remove only the mass that
       // pushes a field's mean outside ±phase_band. A full-mean projection drains

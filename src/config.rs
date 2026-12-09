@@ -324,7 +324,10 @@ pub struct SimConfig {
     /// climbing to the peak: below it they climb, above it they slide back down,
     /// so the equilibrium is a closed curve with an empty core.
     pub ring_phi: f32,
-    pub _padq0: f32,
+    /// Per-second relaxation of the clade fields toward 0, applied after the
+    /// Cahn-Hilliard step and before this tick's deposits. With quorum-limited
+    /// emission (rim emits, interior is quiet) the attractant becomes a shell.
+    pub clade_decay: f32,
     pub _padq1: f32,
     pub _padq2: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
@@ -496,7 +499,7 @@ impl Default for SimConfig {
             phase_band: 0.0,
             boundary: 0.0,
             ring_phi: 0.0,
-            _padq0: 0.0,
+            clade_decay: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
             signal_cost: 0.05,
@@ -764,7 +767,7 @@ pub struct SimParams {
     pub boundary: f32,
     /// Isocontour of the clade field that cells settle on (0 = climb to the peak).
     pub ring_phi: f32,
-    pub _padq10: f32,
+    pub clade_decay: f32,
     pub _padp0: f32,
     pub _padp1: f32,
     pub _padp2: f32,
@@ -910,7 +913,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("_padq7", "f32"),
     ("boundary", "f32"),
     ("ring_phi", "f32"),
-    ("_padq10", "f32"),
+    ("clade_decay", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
     ("_padp2", "f32"),
@@ -1041,7 +1044,7 @@ impl SimParams {
             _padq7: 0.0,
             boundary: cfg.boundary.max(0.0),
             ring_phi: cfg.ring_phi.max(0.0),
-            _padq10: 0.0,
+            clade_decay: cfg.clade_decay.max(0.0),
             _padp0: 0.0,
             _padp1: 0.0,
             _padp2: 0.0,

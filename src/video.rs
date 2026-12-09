@@ -76,7 +76,7 @@ fn glyph(c: char) -> [u8; 5] {
 }
 
 /// Draw `text` into an RGBA buffer. `scale` multiplies the 5x7 cell.
-fn text(
+pub(crate) fn text(
     buf: &mut [u8],
     width: usize,
     height: usize,
@@ -126,7 +126,7 @@ fn line(v: f32) -> String {
 
 /// Darken a rectangle so overlaid text stays readable whatever is behind it.
 #[allow(clippy::too_many_arguments)]
-fn panel(
+pub(crate) fn panel(
     buf: &mut [u8],
     width: usize,
     height: usize,
@@ -148,7 +148,7 @@ fn panel(
     }
 }
 
-fn ffmpeg_cmd() -> String {
+pub(crate) fn ffmpeg_cmd() -> String {
     for candidate in [
         "ffmpeg".to_string(),
         r"ffmpeg".to_string(),

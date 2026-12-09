@@ -64,5 +64,7 @@ fn param_list_order_matches_struct() {
         phase_deposit,
         phase_seed,
         membrane_gain,
+        ring_phi,
+        clade_decay,
     );
 }

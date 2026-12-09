@@ -50,6 +50,72 @@ fn scan() {
   }
 }
 
+// --- parallel prefix sum ---------------------------------------------------
+// The single-thread `scan` above walks every hash cell with dependent loads; at
+// 150k+ slots that one thread dominated the tick. Same result, three passes:
+// `scan_local` scans blocks of SCAN_BLOCK cells, `scan_blocks` scans the block
+// sums (few, so one thread is fine), `scan_add` adds the block offset and seeds
+// the write cursors. Pure integer arithmetic, so it is exactly the old answer.
+@group(0) @binding(6) var<storage, read_write> block_sum: array<u32>;
+
+const SCAN_BLOCK: u32 = 1024u;
+var<workgroup> sh: array<u32, 256>;
+
+@compute @workgroup_size(256)
+fn scan_local(@builtin(local_invocation_id) lid: vec3u,
+              @builtin(workgroup_id) wid: vec3u) {
+  let cells = p.grid_w * p.grid_h;
+  let t = lid.x;
+  let base = wid.x * SCAN_BLOCK + t * 4u;
+  var pre: array<u32, 4>;
+  var s = 0u;
+  for (var k = 0u; k < 4u; k++) {
+    let c = base + k;
+    pre[k] = s;
+    if (c < cells) {
+      let n = atomicLoad(&cell_count[c]);
+      cell_total[c] = n;
+      s += n;
+    }
+  }
+  sh[t] = s;
+  workgroupBarrier();
+  for (var off = 1u; off < 256u; off = off * 2u) {
+    var add = 0u;
+    if (t >= off) { add = sh[t - off]; }
+    workgroupBarrier();
+    sh[t] = sh[t] + add;
+    workgroupBarrier();
+  }
+  let excl = sh[t] - s;
+  for (var k = 0u; k < 4u; k++) {
+    let c = base + k;
+    if (c < cells) { cell_start[c] = excl + pre[k]; }
+  }
+  if (t == 255u) { block_sum[wid.x] = sh[255]; }
+}
+
+@compute @workgroup_size(1)
+fn scan_blocks() {
+  let cells = p.grid_w * p.grid_h;
+  let nb = (cells + SCAN_BLOCK - 1u) / SCAN_BLOCK;
+  var run = 0u;
+  for (var b = 0u; b < nb; b++) {
+    let s = block_sum[b];
+    block_sum[b] = run;
+    run += s;
+  }
+}
+
+@compute @workgroup_size(256)
+fn scan_add(@builtin(global_invocation_id) gid: vec3u) {
+  let c = gid.x;
+  if (c >= p.grid_w * p.grid_h) { return; }
+  let st = cell_start[c] + block_sum[c / SCAN_BLOCK];
+  cell_start[c] = st;
+  atomicStore(&cell_count[c], st);
+}
+
 @compute @workgroup_size(256)
 fn place(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;

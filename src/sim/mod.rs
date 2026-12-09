@@ -126,6 +126,10 @@ pub struct Sim {
     b_hash: wgpu::BindGroup,
     p_hash_scan: wgpu::ComputePipeline,
     b_hash_scan: wgpu::BindGroup,
+    p_scan_blocks: wgpu::ComputePipeline,
+    b_scan_blocks: wgpu::BindGroup,
+    p_scan_add: wgpu::ComputePipeline,
+    b_scan_add: wgpu::BindGroup,
     p_hash_place: wgpu::ComputePipeline,
     b_hash_place: wgpu::BindGroup,
     p_hash_sort: wgpu::ComputePipeline,
@@ -402,6 +406,14 @@ impl Sim {
             &[],
             cfg.max_particles as u64 * 4,
         );
+        // One partial sum per 1024-cell block of the parallel prefix scan.
+        let block_sum = crate::gpu::storage_init(
+            device,
+            &queue,
+            "block_sum",
+            &[],
+            (n_cells / 1024 + 2) * 4,
+        );
 
         let field_floats = cfg.field_cells() as u64 * FIELD_CHANNELS as u64;
         let field_bytes = field_floats * 4;
@@ -449,15 +461,16 @@ impl Sim {
 
         // Counting-sort hash. All entry points share one declaration set, so each
         // layout lists all six bindings; the unused ones are simply not touched.
-        let hash_entries = [u(0), r(1), w(2), w(3), w(4), w(5)];
-        fn hash_bindings<'a>(
+        let hash_entries = [u(0), r(1), w(2), w(3), w(4), w(5), w(6)];
+        fn hash_bindings_b<'a>(
             params: &'a wgpu::Buffer,
             particles: &'a wgpu::Buffer,
             cell_count: &'a wgpu::Buffer,
             cell_items: &'a wgpu::Buffer,
             cell_start: &'a wgpu::Buffer,
             cell_total: &'a wgpu::Buffer,
-        ) -> [wgpu::BindGroupEntry<'a>; 6] {
+            block_sum: &'a wgpu::Buffer,
+        ) -> [wgpu::BindGroupEntry<'a>; 7] {
             [
                 buf_entry(0, params),
                 buf_entry(1, particles),
@@ -465,6 +478,7 @@ impl Sim {
                 buf_entry(3, cell_items),
                 buf_entry(4, cell_start),
                 buf_entry(5, cell_total),
+                buf_entry(6, block_sum),
             ]
         }
         let (p_hash, b_hash) = make_pass(
@@ -472,13 +486,14 @@ impl Sim {
             "hash",
             &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
             &hash_entries,
-            &hash_bindings(
+            &hash_bindings_b(
                 &params_buf,
                 &particles,
                 &cell_count,
                 &cell_items,
                 &cell_start,
                 &cell_total,
+                &block_sum,
             ),
             "count",
         );
@@ -488,29 +503,47 @@ impl Sim {
             "hash_scan",
             &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
             &hash_entries,
-            &hash_bindings(
+            &hash_bindings_b(
                 &params_buf,
                 &particles,
                 &cell_count,
                 &cell_items,
                 &cell_start,
                 &cell_total,
+                &block_sum,
             ),
-            "scan",
+            "scan_local",
         );
+        let hb = || {
+            hash_bindings_b(
+                &params_buf,
+                &particles,
+                &cell_count,
+                &cell_items,
+                &cell_start,
+                &cell_total,
+                &block_sum,
+            )
+        };
+        let hash_src = shader_source("hash", gpu.use_f16, cfg.cell_capacity);
+        let (p_scan_blocks, b_scan_blocks) =
+            make_pass(device, "scan_blocks", &hash_src, &hash_entries, &hb(), "scan_blocks");
+        let (p_scan_add, b_scan_add) =
+            make_pass(device, "scan_add", &hash_src, &hash_entries, &hb(), "scan_add");
 
         let (p_hash_place, b_hash_place) = make_pass(
             device,
             "hash_place",
             &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
             &hash_entries,
-            &hash_bindings(
+            &hash_bindings_b(
                 &params_buf,
                 &particles,
                 &cell_count,
                 &cell_items,
                 &cell_start,
                 &cell_total,
+                &block_sum,
             ),
             "place",
         );
@@ -520,13 +553,14 @@ impl Sim {
             "hash_sort",
             &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
             &hash_entries,
-            &hash_bindings(
+            &hash_bindings_b(
                 &params_buf,
                 &particles,
                 &cell_count,
                 &cell_items,
                 &cell_start,
                 &cell_total,
+                &block_sum,
             ),
             "sort_cells",
         );
@@ -796,6 +830,10 @@ impl Sim {
             b_hash,
             p_hash_scan,
             b_hash_scan,
+            p_scan_blocks,
+            b_scan_blocks,
+            p_scan_add,
+            b_scan_add,
             p_hash_place,
             b_hash_place,
             p_hash_sort,
@@ -908,9 +946,29 @@ impl Sim {
                 label: Some("hash_scan"),
                 timestamp_writes: None,
             });
+            let cells = self.cfg.grid_dim() * self.cfg.grid_dim();
             pass.set_pipeline(&self.p_hash_scan);
             pass.set_bind_group(0, &self.b_hash_scan, &[]);
+            pass.dispatch_workgroups(cells.div_ceil(1024), 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("scan_blocks"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_scan_blocks);
+            pass.set_bind_group(0, &self.b_scan_blocks, &[]);
             pass.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            let cells = self.cfg.grid_dim() * self.cfg.grid_dim();
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("scan_add"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_scan_add);
+            pass.set_bind_group(0, &self.b_scan_add, &[]);
+            pass.dispatch_workgroups(cells.div_ceil(256), 1, 1);
         }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

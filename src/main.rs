@@ -6,6 +6,9 @@ fn main() -> Result<()> {
     )
     .init();
 
+    if std::env::args().nth(1).as_deref() == Some("pure") {
+        return alife::pure::run(std::env::args().skip(2));
+    }
     let args = alife::cli::Args::parse(std::env::args().skip(1))?;
     if args.help {
         println!("{}", alife::cli::HELP);
