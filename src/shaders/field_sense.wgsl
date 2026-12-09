@@ -283,6 +283,15 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
       let adapt = clamp(settled / 10.0, 0.0, 1.0);
       aim_force -= vec2f(gx, gy) * (p.pressure * (own_phi - 0.3) * adapt);
     }
+    // Clade boundary: if another clade's field is near while we sit in our own,
+    // push back along the negative of *that* field's gradient. Crossing into a
+    // neighbour now costs force, not just energy.
+    let g4x = (sample_f(pos + dx, 4u) - sample_f(pos - dx, 4u)) * inv;
+    let g4y = (sample_f(pos + dy, 4u) - sample_f(pos - dy, 4u)) * inv;
+    let others = sample_f(pos, 4u) - own_phi;
+    if (own_phi > 0.05 && others > 0.05) {
+      aim_force -= vec2f(g4x - gx, g4y - gy) * p.boundary;
+    }
   }
   // Crowding pressure: above a density threshold, push *down* the density
   // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it

@@ -110,6 +110,17 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
       continue;
     }
 
+    // Aggregate channel: channel 4 is the sum of all clade fields, so the sense
+    // pass can find "another clade is near" with one sample instead of 24.
+    if (ch == 4u) {
+      var tot = 0.0;
+      for (var k = CH_CLADE0; k < FIELD_CHANNELS; k++) {
+        tot += field_in[base + k];
+      }
+      field_out[d] = max(tot, 0.0);
+      continue;
+    }
+
     // Phase field: Cahn-Hilliard. Channels 4..6 are one order parameter per aim
     // channel, so each lineage can have a domain with its own boundary. Not
     // diffusion + decay: this minimises a free energy with two wells, so the

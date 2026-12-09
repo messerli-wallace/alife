@@ -315,6 +315,8 @@ pub struct SimConfig {
     pub outside_cost: f32,
     /// Deadband on a clade field's mean; mass beyond it is removed.
     pub phase_band: f32,
+    /// Force repelling a cell from a neighbouring clade's boundary.
+    pub boundary: f32,
     pub _padq0: f32,
     pub _padq1: f32,
     pub _padq2: f32,
@@ -485,6 +487,7 @@ impl Default for SimConfig {
             settle_bonus: 0.0,
             outside_cost: 0.0,
             phase_band: 0.0,
+            boundary: 0.0,
             _padq0: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
@@ -748,7 +751,7 @@ pub struct SimParams {
     pub _padq5: f32,
     pub _padq6: f32,
     pub _padq7: f32,
-    pub _padq8: f32,
+    pub boundary: f32,
     pub _padq9: f32,
     pub _padq10: f32,
     pub _padp0: f32,
@@ -894,7 +897,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("_padq5", "f32"),
     ("_padq6", "f32"),
     ("_padq7", "f32"),
-    ("_padq8", "f32"),
+    ("boundary", "f32"),
     ("_padq9", "f32"),
     ("_padq10", "f32"),
     ("_padp0", "f32"),
@@ -1025,7 +1028,7 @@ impl SimParams {
             _padq5: 0.0,
             _padq6: 0.0,
             _padq7: 0.0,
-            _padq8: 0.0,
+            boundary: cfg.boundary.max(0.0),
             _padq9: 0.0,
             _padq10: 0.0,
             _padp0: 0.0,
@@ -1080,6 +1083,7 @@ impl SimParams {
         }
     }
 }
+
 
 
 
