@@ -78,6 +78,8 @@ struct Params {
     crowd_cost: f32,
     encl_r: f32,
     cohesion: f32,
+    g_split: u32,
+    _y: [u32; 3],
 }
 
 #[repr(C)]
@@ -129,6 +131,11 @@ pub struct PureCfg {
     /// (which is the checkpoint's tick on --load), so a population can adapt.
     pub phase_in: f32,
     pub start_tick: u32,
+    /// Set by the engine: first slot whose genome lives in the second buffer.
+    pub g_split: u32,
+    /// Load this checkpoint tiled k x k into a world k times wider (k = res /
+    /// checkpoint res), living cells only.
+    pub tile: Option<String>,
     pub emit_max: f32,
     pub emit_cost: f32,
     pub upkeep: f32,
@@ -195,6 +202,8 @@ impl Default for PureCfg {
             cohesion: 0.0,
             phase_in: 20000.0,
             start_tick: 0,
+            g_split: 0,
+            tile: None,
             emit_max: 0.02,
             emit_cost: 0.15,
             upkeep: 0.004,
@@ -283,6 +292,7 @@ impl PureCfg {
             "crowd_cost" => self.crowd_cost = f()?,
             "encl_r" => self.encl_r = f()?,
             "cohesion" => self.cohesion = f()?,
+            "tile" => self.tile = Some(v.to_string()),
             "phase_in" => self.phase_in = f()?,
             "phase_start" => self.start_tick = u()?,
             "emit_max" => self.emit_max = f()?,
@@ -371,6 +381,8 @@ impl PureCfg {
             crowd_cost: self.crowd_cost,
             encl_r: self.encl_r,
             cohesion: self.cohesion,
+            g_split: self.g_split,
+            _y: [0; 3],
         }
     }
 }
@@ -394,6 +406,7 @@ pub struct Engine {
     params: wgpu::Buffer,
     particles: wgpu::Buffer,
     genomes: wgpu::Buffer,
+    genomes_b: wgpu::Buffer,
     hidden: wgpu::Buffer,
     field: wgpu::Buffer,
     field_next: wgpu::Buffer,
@@ -423,19 +436,24 @@ pub struct Stats {
 }
 
 impl Engine {
-    pub fn new(cfg: PureCfg) -> Result<Self> {
+    pub fn new(mut cfg: PureCfg) -> Result<Self> {
         let gpu = Gpu::new(Backend::Auto)?;
         let device = &gpu.device;
         let queue = &gpu.queue;
         let n = cfg.n_max as u64;
         let cells = (cfg.res as u64) * (cfg.res as u64);
-        let genome_bytes = n * GS as u64 * 4;
+        // Two genome buffers, half the slots each, so ~2x the single-binding cap.
+        let split = (n + 1) / 2;
+        cfg.g_split = split as u32;
+        let bytes_a = split * GS as u64 * 4;
+        let bytes_b = (n - split).max(1) * GS as u64 * 4;
         let lim = device.limits();
-        if genome_bytes > lim.max_storage_buffer_binding_size as u64 || genome_bytes > lim.max_buffer_size {
+        let cap = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size);
+        if bytes_a > cap {
             bail!(
-                "genome buffer {} MB exceeds device limit {} MB; lower --particles",
-                genome_bytes >> 20,
-                lim.max_storage_buffer_binding_size >> 20
+                "genome buffers 2 x {} MB exceed device limit {} MB each; lower --particles",
+                bytes_a >> 20,
+                cap >> 20
             );
         }
 
@@ -480,8 +498,16 @@ impl Engine {
         }
 
         let particles = storage_init(device, queue, "particles", bytemuck::cast_slice(&parts), n * 32);
-        let genomes_buf = storage_init(device, queue, "genomes", &[], genome_bytes);
-        queue.write_buffer(&genomes_buf, 0, bytemuck::cast_slice(&genomes));
+        let genomes_buf = storage_init(device, queue, "genomes", &[], bytes_a);
+        let genomes_b = storage_init(device, queue, "genomes_b", &[], bytes_b);
+        {
+            let s = split as usize;
+            let a = n_init.min(s);
+            queue.write_buffer(&genomes_buf, 0, bytemuck::cast_slice(&genomes[..a * GS]));
+            if n_init > s {
+                queue.write_buffer(&genomes_b, 0, bytemuck::cast_slice(&genomes[s * GS..n_init * GS]));
+            }
+        }
         let hidden = storage_init(device, queue, "hidden", &[], n * 32);
         let field_buf = storage_init(device, queue, "field", bytemuck::cast_slice(&field), cells * C as u64 * 4);
         let field_next = storage_init(device, queue, "field_next", &[], cells * C as u64 * 4);
@@ -510,6 +536,7 @@ impl Engine {
                 storage_entry(7, false, vis),
                 storage_entry(8, false, vis),
                 storage_entry(9, false, vis),
+                storage_entry(10, false, vis),
             ],
         });
         fn e(b: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> { wgpu::BindGroupEntry { binding: b, resource: buf.as_entire_binding() } }
@@ -527,6 +554,7 @@ impl Engine {
                 e(7, &stats),
                 e(8, &gate),
                 e(9, &behave),
+                e(10, &genomes_b),
             ],
         });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -556,6 +584,7 @@ impl Engine {
             params,
             particles,
             genomes: genomes_buf,
+            genomes_b,
             hidden,
             field: field_buf,
             field_next,
@@ -569,6 +598,8 @@ impl Engine {
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
+        } else if let Some(path) = eng.cfg.tile.clone() {
+            eng.load_tiled(&path)?;
         }
         Ok(eng)
     }
@@ -663,38 +694,59 @@ impl Engine {
         f.chunks(C).map(|c| c[0]).collect()
     }
 
-    pub fn genome_clades(&self) -> Vec<f32> {
-        // Only the clade column; read whole rows in chunks to bound memory.
-        let n = self.cfg.n_max as usize;
-        let mut out = Vec::with_capacity(n);
-        let chunk = 65536usize;
-        let mut start = 0usize;
-        while start < n {
-            let len = chunk.min(n - start);
-            let size = (len * GS * 4) as u64;
-            let device = &self.gpu.device;
-            let staging = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("g-readback"),
-                size,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(&self.genomes, (start * GS * 4) as u64, &staging, 0, size);
-            self.gpu.queue.submit([enc.finish()]);
-            let slice = staging.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-            {
-                let raw = slice.get_mapped_range().expect("mapped");
-                let g: &[f32] = bytemuck::cast_slice(&raw);
-                for r in 0..len {
-                    out.push(g[r * GS + G_CLADE]);
-                }
+    /// Stream every genome row, in slot order, through `f` in chunks; the rows
+    /// span both genome buffers.
+    fn genome_rows(&self, mut f: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let n = self.cfg.n_max as u64;
+        let split = self.cfg.g_split as u64;
+        let row = GS as u64 * 4;
+        let device = &self.gpu.device;
+        for (buf, rows) in [(&self.genomes, split), (&self.genomes_b, n - split)] {
+            let total = rows * row;
+            let chunk = 65536 * row;
+            let mut off = 0u64;
+            while off < total {
+                let len = chunk.min(total - off);
+                let staging = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("g-readback"),
+                    size: len,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let mut enc = device.create_command_encoder(&Default::default());
+                enc.copy_buffer_to_buffer(buf, off, &staging, 0, len);
+                self.gpu.queue.submit([enc.finish()]);
+                let slice = staging.slice(..);
+                slice.map_async(wgpu::MapMode::Read, |_| {});
+                let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+                f(&slice.get_mapped_range().expect("mapped"))?;
+                staging.unmap();
+                off += len;
             }
-            staging.unmap();
-            start += len;
         }
+        Ok(())
+    }
+
+    /// Write genome rows (slot order, starting at slot 0) across both buffers.
+    fn write_genome_rows(&self, data: &[u8]) {
+        let row = GS * 4;
+        let split = self.cfg.g_split as usize;
+        let rows = data.len() / row;
+        let a = rows.min(split);
+        let q = &self.gpu.queue;
+        q.write_buffer(&self.genomes, 0, &data[..a * row]);
+        if rows > split {
+            q.write_buffer(&self.genomes_b, 0, &data[split * row..rows * row]);
+        }
+    }
+
+    pub fn genome_clades(&self) -> Vec<f32> {
+        let mut out = Vec::with_capacity(self.cfg.n_max as usize);
+        let _ = self.genome_rows(|raw| {
+            let g: &[f32] = bytemuck::cast_slice(raw);
+            out.extend(g.chunks(GS).map(|r| r[G_CLADE]));
+            Ok(())
+        });
         out
     }
 
@@ -710,29 +762,8 @@ impl Engine {
         f.write_all(&self.read(&self.particles, n * 32))?;
         f.write_all(&self.read(&self.hidden, n * 32))?;
         f.write_all(&self.read(&self.field, cells * C as u64 * 4))?;
-        // Genomes in chunks (can exceed a single readback comfortably).
-        let chunk = 65536u64 * GS as u64 * 4;
-        let total = n * GS as u64 * 4;
-        let mut off = 0u64;
-        while off < total {
-            let len = chunk.min(total - off);
-            let device = &self.gpu.device;
-            let staging = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("save"),
-                size: len,
-                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-            let mut enc = device.create_command_encoder(&Default::default());
-            enc.copy_buffer_to_buffer(&self.genomes, off, &staging, 0, len);
-            self.gpu.queue.submit([enc.finish()]);
-            let slice = staging.slice(..);
-            slice.map_async(wgpu::MapMode::Read, |_| {});
-            let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-            f.write_all(&slice.get_mapped_range().expect("mapped"))?;
-            staging.unmap();
-            off += len;
-        }
+        // Genomes in slot order (the file format is the same as with one buffer).
+        self.genome_rows(|raw| Ok(f.write_all(raw)?))?;
         Ok(())
     }
 
@@ -756,8 +787,73 @@ impl Engine {
         o += n * 32;
         q.write_buffer(&self.field, 0, &data[o..o + cells * C * 4]);
         o += cells * C * 4;
-        q.write_buffer(&self.genomes, 0, &data[o..o + n * GS * 4]);
+        self.write_genome_rows(&data[o..o + n * GS * 4]);
         self.tick = tick;
+        Ok(())
+    }
+
+    /// Seed a bigger world from a smaller checkpoint: k x k copies of its
+    /// living cells, field and all, where k = this res / its res. Positions map
+    /// into each tile; speeds and field are in grid units, so the physics each
+    /// copy sees is unchanged. The copies diverge at once (noise is per slot).
+    fn load_tiled(&mut self, path: &str) -> Result<()> {
+        let data = std::fs::read(path).with_context(|| format!("reading {path}"))?;
+        if &data[0..8] != b"PURE0001" {
+            bail!("{path} is not a pure checkpoint");
+        }
+        let rd = |o: usize| u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
+        let (tick, n, res) = (rd(8) as u32, rd(12) as usize, rd(16));
+        if self.cfg.res % res != 0 {
+            bail!("--res {} is not a multiple of the checkpoint's res {res}", self.cfg.res);
+        }
+        let k = (self.cfg.res / res) as usize;
+        let cells = (res * res) as usize;
+        let mut o = 20;
+        let parts: &[Particle] = bytemuck::cast_slice(&data[o..o + n * 32]);
+        o += n * 32;
+        let hid = &data[o..o + n * 32];
+        o += n * 32;
+        let fld: &[f32] = bytemuck::cast_slice(&data[o..o + cells * C * 4]);
+        o += cells * C * 4;
+        let gens = &data[o..o + n * GS * 4];
+        let alive: Vec<usize> = (0..n).filter(|&i| parts[i].alive != 0).collect();
+        let need = alive.len() * k * k;
+        if need > self.cfg.n_max as usize {
+            bail!("{} living cells x {} tiles = {need} > --particles {}", alive.len(), k * k, self.cfg.n_max);
+        }
+        let nm = self.cfg.n_max as usize;
+        let mut np = vec![Particle::default(); nm];
+        let mut nh = vec![0u8; nm * 32];
+        let mut ng = vec![0u8; need * GS * 4];
+        let big = self.cfg.res as usize;
+        let mut nf = vec![0f32; big * big * C];
+        let mut s = 0usize;
+        for ty in 0..k {
+            for tx in 0..k {
+                // Tile (tx, ty) covers [-1 + 2tx/k, -1 + 2(tx+1)/k] in x.
+                let (ox, oy) = (-1.0 + (2 * tx + 1) as f32 / k as f32, -1.0 + (2 * ty + 1) as f32 / k as f32);
+                for &i in &alive {
+                    let mut pp = parts[i];
+                    pp.pos = [pp.pos[0] / k as f32 + ox, pp.pos[1] / k as f32 + oy];
+                    np[s] = pp;
+                    nh[s * 32..(s + 1) * 32].copy_from_slice(&hid[i * 32..(i + 1) * 32]);
+                    ng[s * GS * 4..(s + 1) * GS * 4].copy_from_slice(&gens[i * GS * 4..(i + 1) * GS * 4]);
+                    s += 1;
+                }
+                let r = res as usize;
+                for y in 0..r {
+                    let dst = ((ty * r + y) * big + tx * r) * C;
+                    nf[dst..dst + r * C].copy_from_slice(&fld[y * r * C..(y + 1) * r * C]);
+                }
+            }
+        }
+        let q = &self.gpu.queue;
+        q.write_buffer(&self.particles, 0, bytemuck::cast_slice(&np));
+        q.write_buffer(&self.hidden, 0, &nh);
+        q.write_buffer(&self.field, 0, bytemuck::cast_slice(&nf));
+        self.write_genome_rows(&ng);
+        self.tick = tick;
+        println!("tiled {path}: {} living cells x {}x{} = {need} at res {}", alive.len(), k, k, big);
         Ok(())
     }
 }

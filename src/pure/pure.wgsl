@@ -59,6 +59,9 @@ struct Params {
   decay: array<vec4f, 2>,
   scale: array<vec4f, 2>,
   rho_max: f32, crowd_cost: f32, encl_r: f32, cohesion: f32,
+  // Genomes live in two buffers (a device caps one binding at ~2 GB): slots
+  // below g_split in genomes, the rest in genomes_b.
+  g_split: u32, _y1: u32, _y2: u32, _y3: u32,
 };
 
 struct Particle {
@@ -73,6 +76,7 @@ struct Particle {
 @group(0) @binding(0) var<uniform> p: Params;
 @group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> genomes: array<f32>;
+@group(0) @binding(10) var<storage, read_write> genomes_b: array<f32>;
 @group(0) @binding(3) var<storage, read_write> hidden: array<vec4f>;
 @group(0) @binding(4) var<storage, read> field: array<f32>;
 @group(0) @binding(5) var<storage, read_write> field_next: array<f32>;
@@ -133,6 +137,15 @@ fn splat(g: vec2f, ch: u32, amount: f32) {
   atomicAdd(&delta[cidx(i.x + 1, i.y) * C + ch], fx(amount * f.x * (1.0 - f.y)));
   atomicAdd(&delta[cidx(i.x, i.y + 1) * C + ch], fx(amount * (1.0 - f.x) * f.y));
   atomicAdd(&delta[cidx(i.x + 1, i.y + 1) * C + ch], fx(amount * f.x * f.y));
+}
+
+fn gread(slot: u32, off: u32) -> f32 {
+  if (slot < p.g_split) { return genomes[slot * GS + off]; }
+  return genomes_b[(slot - p.g_split) * GS + off];
+}
+
+fn gwrite(slot: u32, off: u32, v: f32) {
+  if (slot < p.g_split) { genomes[slot * GS + off] = v; } else { genomes_b[(slot - p.g_split) * GS + off] = v; }
 }
 
 fn sigm(x: f32) -> f32 { return 1.0 / (1.0 + exp(-x)); }
@@ -248,13 +261,12 @@ fn agents(@builtin(global_invocation_id) gid: vec3u) {
   x[18] = h1.x; x[19] = h1.y; x[20] = h1.z; x[21] = h1.w;
 
   // --- recurrent net ----------------------------------------------------------
-  let gb = i * GS;
   var h: array<f32, 8>;
   for (var j = 0u; j < NH; j++) {
-    var s = genomes[gb + B1 + j];
-    let row = gb + W1 + j * (NI + NH);
+    var s = gread(i, B1 + j);
+    let row = W1 + j * (NI + NH);
     for (var k = 0u; k < NI + NH; k++) {
-      s += genomes[row + k] * x[k];
+      s += gread(i, row + k) * x[k];
     }
     h[j] = tanh(s);
   }
@@ -262,10 +274,10 @@ fn agents(@builtin(global_invocation_id) gid: vec3u) {
   hidden[i * 2u + 1u] = vec4f(h[4], h[5], h[6], h[7]);
   var o: array<f32, 16>;
   for (var j = 0u; j < NO; j++) {
-    var s = genomes[gb + B2 + j];
-    let row = gb + W2 + j * NH;
+    var s = gread(i, B2 + j);
+    let row = W2 + j * NH;
     for (var k = 0u; k < NH; k++) {
-      s += genomes[row + k] * h[k];
+      s += gread(i, row + k) * h[k];
     }
     o[j] = s;
   }
@@ -489,10 +501,8 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   c.alive = 1u;
   c.colour = pt.colour;
 
-  let src = i * GS;
-  let dst = child * GS;
   for (var q = 0u; q < GS; q++) {
-    var w = genomes[src + q];
+    var w = gread(i, q);
     if (q < G_CLADE) {
       let hq = pcg(r0 ^ (q * 0x27D4EB2Fu));
       if (rnd(hq) < p.mut_rate) {
@@ -500,7 +510,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
         w = clamp(w + m * p.mut_scale, -8.0, 8.0);
       }
     }
-    genomes[dst + q] = w;
+    gwrite(child, q, w);
   }
   hidden[child * 2u] = vec4f(0.0);
   hidden[child * 2u + 1u] = vec4f(0.0);
