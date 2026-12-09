@@ -447,11 +447,35 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             );
         }
 
-        // Phase fields: channels 4..6, one per aim channel.
+        // Clade phase fields: CH_CLADE0 .. FIELD_CHANNELS.
         let field = sim.read_field_raw();
         let res = sim.cfg.field_grid().0 as usize;
         let stride = crate::config::FIELD_CHANNELS as usize;
         if field.len() >= res * res * stride {
+            let lo = crate::config::CH_CLADE0 as usize;
+            let (mut psum, mut pmax, mut pmin) = (0.0f64, f32::MIN, f32::MAX);
+            let mut in_domain = 0usize;
+            for c in 0..res * res {
+                for ch in lo..stride {
+                    let v = field[c * stride + ch];
+                    psum += v as f64;
+                    pmax = pmax.max(v);
+                    pmin = pmin.min(v);
+                    if v > 0.1 {
+                        in_domain += 1;
+                    }
+                }
+            }
+            let n = (res * res) as f64 * (stride - lo) as f64;
+            println!(
+                "clades: mean {:.4}  min {:.4}  max {:.4}  in_domain {:.1}%",
+                psum / n,
+                pmin,
+                pmax,
+                100.0 * in_domain as f64 / n
+            );
+        }
+        if false {
             for ch in 4..7usize {
                 let (mut psum, mut pmax, mut pmin) = (0.0f64, f32::MIN, f32::MAX);
                 for c in 0..res * res {

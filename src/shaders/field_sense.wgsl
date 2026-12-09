@@ -103,10 +103,10 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   var own_phi = 0.0;
   var settle_gene = 1.0;
   var settled = chem3[idx].w;
-  // Clade-indexed phase field: channels 4..7, one per 2-bit clade of the tag, so
-  // "inside my territory" is owned by construction rather than approximated.
-  let clade = pt.tag & 3u;
-  let mine = 4u + clade;
+  // Clade-indexed phase field: 24 channels from CH_CLADE0, so "inside my
+  // territory" is owned by construction rather than approximated.
+  let clade = pt.tag % N_CLADES;
+  let mine = CH_CLADE0 + clade;
   if (p.channel_mode > 0.5) {
     own_phi = sample_f(pos, mine);
     settle_gene = clamp(aim[idx].w, 0.0, 1.0);
@@ -164,12 +164,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy += bite * p.food_energy * bonus;
   if (p.channel_mode > 0.5) {
     pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
-    // Identity-aware cost: pay only when you are inside another clade's domain
-    // (their field is high where yours is not). Leaving home to disperse is free;
-    // invading a neighbour is not.
-    let others = sample_f(pos, 4u) + sample_f(pos, 5u) + sample_f(pos, 6u)
-               + sample_f(pos, 7u) - own_phi;
-    if (own_phi <= 0.05 && others > 0.1) {
+    // Identity-aware cost: pay only when you are away from your own field and not
+    // among kin. Dispersal is free; living inside another clade's territory is
+    // not. (Summing 24 channels per cell is too expensive; the kin fraction is
+    // the cheap proxy for "in someone else's house".)
+    if (own_phi <= 0.05 && kin_frac < 0.5) {
       pt.energy -= p.outside_cost * (1.0 - kin_frac) * min(settled / 5.0, 1.0) * p.dt;
     }
   }

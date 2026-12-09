@@ -114,13 +114,13 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     // channel, so each lineage can have a domain with its own boundary. Not
     // diffusion + decay: this minimises a free energy with two wells, so the
     // field separates into domains whose boundary is a sharp interface.
-    if (ch >= 4u && ch <= 7u) {
+    if (ch >= CH_CLADE0) {
       let mu_here = mu_at(x, y, ch);
       let lap_mu = mu_at(x - 1, y, ch) + mu_at(x + 1, y, ch)
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
       var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
       out += fixed(atomicLoad(&delta[d]));
-      let mean = f32(bitcast<i32>(atomicLoad(&phase_acc[ch - 4u])))
+      let mean = f32(bitcast<i32>(atomicLoad(&phase_acc[ch - CH_CLADE0])))
                * (1.0 / PHASE_SUM_SCALE) / max(f32(p.field_cells), 1.0);
       // Partial projection: 1.0 pins the mean (and caps total domain mass, so a
       // clade cannot grow); 0.0 lets each patch set its own size against the

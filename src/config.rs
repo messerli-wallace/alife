@@ -125,7 +125,7 @@ const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 // food is consumed by grazing, signal and toxin are emitted by metabolism, and
 // the 4th is habitat fertility. 4..8 are free: nothing writes them until the
 // brain learns to (see TODO.md step 3).
-pub const FIELD_CHANNELS: u32 = 8;
+pub const FIELD_CHANNELS: u32 = 32;
 
 pub const CH_FOOD: u32 = 0;
 pub const CH_SIGNAL: u32 = 1;
@@ -136,6 +136,11 @@ pub const CH_FERT: u32 = 3;
 /// It has a double-well free energy, so it separates into ±1 domains with a
 /// sharp interface at φ = 0. That interface is the membrane.
 pub const CH_PHASE: u32 = 7;
+/// First clade-indexed phase field. Channels `CH_CLADE0 .. FIELD_CHANNELS` are
+/// one Cahn-Hilliard order parameter per clade (24 of them at 32 channels), so a
+/// lineage's territory is owned rather than approximated.
+pub const CH_CLADE0: u32 = 8;
+pub const N_CLADES: u32 = FIELD_CHANNELS - CH_CLADE0;
 /// Fixed-point scale for the phase-field mean reduction.
 pub const PHASE_SUM_SCALE: f32 = 1024.0;
 /// Number of colour channels lineages can aim at (4..7 reserved, 7 is phase,
