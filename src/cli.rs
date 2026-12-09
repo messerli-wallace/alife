@@ -68,6 +68,7 @@ OPTIONS:
 pub struct Args {
     pub unique_genomes: bool,
     pub energy_emit: bool,
+    pub channel_mode: bool,
     pub fraser: bool,
     pub particles: Option<u32>,
     pub genomes: Option<u32>,
@@ -154,6 +155,7 @@ impl Args {
                 "--headless" => a.headless = true,
                 "--hidden" => a.hidden = true,
                 "--fraser" => a.fraser = true,
+                "--channel-mode" => a.channel_mode = true,
                 "--unique-genomes" => a.unique_genomes = true,
                 "--energy-emit" => a.energy_emit = true,
                 "--particles" => a.particles = Some(need("--particles")?.parse()?),
@@ -273,6 +275,9 @@ impl Args {
         }
         if self.energy_emit {
             cfg.energy_emit = true;
+        }
+        if self.channel_mode {
+            cfg.channel_mode = true;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);

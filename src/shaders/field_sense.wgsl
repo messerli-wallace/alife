@@ -142,7 +142,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     p.emit_quorum > 0.0,
   );
   let emit = p.signal_rate * pt.emit * tracked * quorum * p.dt;
-  var emit_ch = select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0);
+  var emit_ch = select(
+    select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0),
+    aim_ch,
+    p.channel_mode > 0.5,
+  );
   // One-field mode: the brain's write goes into the energy channel itself, so a
   // cell can deposit energy that others (or it) can absorb back.
   if (p.energy_emit > 0.5) {
@@ -169,7 +173,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy -= pt.emit * intent[idx].w * p.signal_cost * p.dt;
 
   // Absorb the aim channel. Chemistry decides whether that is food or heat.
-  let eaten_here = select(signal_here, colour_here, p.colour_gain > 0.0);
+  let eaten_here = select(
+    select(signal_here, colour_here, p.colour_gain > 0.0),
+    colour_here,
+    p.channel_mode > 0.5,
+  );
   let uptake = min(eaten_here, eaten_here * p.signal_uptake * p.dt);
   splat(pos, emit_ch, -uptake);
   pt.energy += uptake * p.uptake_gain * chem_e;
