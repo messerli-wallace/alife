@@ -58,7 +58,7 @@ fn mu_at(x: i32, y: i32, ch: u32) -> f32 {
   let v = phi_at(x, y, ch);
   let lap = phi_at(x - 1, y, ch) + phi_at(x + 1, y, ch)
           + phi_at(x, y - 1, ch) + phi_at(x, y + 1, ch) - 4.0 * v;
-  return -v + v * v * v - 0.6 * lap;
+  return -0.25 * v + v * v * v - 0.6 * lap;
 }
 
 @compute @workgroup_size(64)
@@ -116,7 +116,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
       var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
       out += fixed(atomicLoad(&delta[d]));
-      field_out[d] = clamp(out, -1.4, 1.4);
+      field_out[d] = clamp(out, -0.6, 0.6);
       continue;
     }
 

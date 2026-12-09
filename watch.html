@@ -22,13 +22,13 @@
 </head>
 <body>
   <header>
-    <h1>ALIFE — 1 M SLOTS · CAHN–HILLIARD PHASE FIELD · REAL TIME (1×)</h1>
-    <p>20 s · 60 fps · order parameter with a double well · cells pulled onto φ = 0</p>
-    <p class="hint">Mechanism implemented and under test; the interface is still not visible as a membrane at this scale.</p>
+    <h1>ALIFE — 1 M SLOTS · PHASE FIELD · REAL TIME (1×)</h1>
+    <p>20 s · 60 fps · 131 k alive · density-gated Cahn–Hilliard order parameter</p>
+    <p class="hint">φ diagnostics: the field relaxes to a spatially uniform value at these parameters, so no interface forms yet.</p>
     <p id="err">Could not load the clip in this browser — tell the agent and it will re-encode.</p>
   </header>
   <div class="stage">
-    <video id="v" src="alife-phase1m-720.mp4" controls autoplay muted loop playsinline></video>
+    <video id="v" src="alife-phase2-1m-720.mp4" controls autoplay muted loop playsinline></video>
   </div>
 <script>
   const v = document.getElementById('v');

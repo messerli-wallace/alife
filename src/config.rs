@@ -268,6 +268,10 @@ pub struct SimConfig {
     pub ch_lambda: f32,
     /// Order parameter deposited per cell per second.
     pub phase_deposit: f32,
+    /// Local colour density at which phase deposition saturates. Deposition is
+    /// proportional to density² so only an existing clump nucleates a domain;
+    /// lone cells never push the field out of the −1 well.
+    pub phase_seed: f32,
     /// Strength of the force that pulls cells onto the interface (φ = 0).
     pub membrane_gain: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
@@ -425,6 +429,7 @@ impl Default for SimConfig {
             ch_mobility: 1.0,
             ch_lambda: 0.02,
             phase_deposit: 0.0,
+            phase_seed: 1.0,
             membrane_gain: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
@@ -654,8 +659,13 @@ pub struct SimParams {
     /// How much order parameter a cell deposits per second (pushes its
     /// neighbourhood toward +1, so a clump becomes a domain).
     pub phase_deposit: f32,
+    /// Local density at which deposition saturates (nucleation threshold).
+    pub phase_seed: f32,
     /// Force toward the interface (φ = 0): -gain * φ ∇φ.
     pub membrane_gain: f32,
+    pub _padp0: f32,
+    pub _padp1: f32,
+    pub _padp2: f32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -781,7 +791,11 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("ch_mobility", "f32"),
     ("ch_lambda", "f32"),
     ("phase_deposit", "f32"),
+    ("phase_seed", "f32"),
     ("membrane_gain", "f32"),
+    ("_padp0", "f32"),
+    ("_padp1", "f32"),
+    ("_padp2", "f32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -892,7 +906,11 @@ impl SimParams {
             ch_mobility: cfg.ch_mobility.max(0.0),
             ch_lambda: cfg.ch_lambda.max(0.0),
             phase_deposit: cfg.phase_deposit.max(0.0),
+            phase_seed: cfg.phase_seed.max(1e-3),
             membrane_gain: cfg.membrane_gain.max(0.0),
+            _padp0: 0.0,
+            _padp1: 0.0,
+            _padp2: 0.0,
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 

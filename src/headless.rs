@@ -430,6 +430,26 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             );
         }
 
+        // Phase field: is it actually leaving its well?
+        let field = sim.read_field_raw();
+        let res = sim.cfg.field_grid().0 as usize;
+        let stride = crate::config::FIELD_CHANNELS as usize;
+        if field.len() >= res * res * stride {
+            let (mut psum, mut pmax, mut pmin) = (0.0f64, f32::MIN, f32::MAX);
+            for c in 0..res * res {
+                let v = field[c * stride + crate::config::CH_PHASE as usize];
+                psum += v as f64;
+                pmax = pmax.max(v);
+                pmin = pmin.min(v);
+            }
+            println!(
+                "phase: mean {:.3}  min {:.3}  max {:.3}",
+                psum / (res * res) as f64,
+                pmin,
+                pmax
+            );
+        }
+
         // Are creatures actually sitting on the good ground? Fertility is the
         // 4th channel of the field. `bias` is occupancy-weighted fertility minus
         // the global mean: positive means habitat selection has evolved.

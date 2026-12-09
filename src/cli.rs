@@ -47,6 +47,7 @@ OPTIONS:
   --ch-mobility F      Phase-field (Cahn-Hilliard) mobility
   --ch-lambda F        Coarsening penalty; smaller = larger domains
   --phase-deposit F    Order parameter deposited per cell per second
+  --phase-seed F       Local density at which deposition saturates
   --membrane-gain F    Force pulling cells onto the interface (phi = 0)
   --div-gate F         Division gate threshold (default 0.5)
   --fidelity-cost F    Energy per division per unit of copy fidelity
@@ -109,6 +110,7 @@ pub struct Args {
     pub ch_mobility: Option<f32>,
     pub ch_lambda: Option<f32>,
     pub phase_deposit: Option<f32>,
+    pub phase_seed: Option<f32>,
     pub membrane_gain: Option<f32>,
     pub source_amp: Option<f32>,
     pub source_radius: Option<f32>,
@@ -196,6 +198,7 @@ impl Args {
                 "--ch-mobility" => a.ch_mobility = Some(need("--ch-mobility")?.parse()?),
                 "--ch-lambda" => a.ch_lambda = Some(need("--ch-lambda")?.parse()?),
                 "--phase-deposit" => a.phase_deposit = Some(need("--phase-deposit")?.parse()?),
+                "--phase-seed" => a.phase_seed = Some(need("--phase-seed")?.parse()?),
                 "--membrane-gain" => a.membrane_gain = Some(need("--membrane-gain")?.parse()?),
                 "--source-radius" => a.source_radius = Some(need("--source-radius")?.parse()?),
                 "--source-speed" => a.source_speed = Some(need("--source-speed")?.parse()?),
@@ -386,6 +389,9 @@ impl Args {
         }
         if let Some(v) = self.phase_deposit {
             cfg.phase_deposit = v;
+        }
+        if let Some(v) = self.phase_seed {
+            cfg.phase_seed = v;
         }
         if let Some(v) = self.membrane_gain {
             cfg.membrane_gain = v;

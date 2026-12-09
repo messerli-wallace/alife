@@ -152,7 +152,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // Write the order parameter: a clump pushes its own neighbourhood into the
   // +1 well, which makes the clump a domain with a membrane around it.
   if (p.phase_deposit > 0.0) {
-    splat(pos, CH_PHASE, p.phase_deposit * p.dt);
+    // Only clumps nucleate a domain, and sparse ground is pushed the other way,
+    // so the field stays near zero mean and can phase-separate. Without the
+    // negative term the whole arena fills uniformly and there is no interface.
+    let seed = clamp(signal_here / p.phase_seed, 0.0, 1.0);
+    splat(pos, CH_PHASE, p.phase_deposit * (seed * seed - 0.3) * p.dt);
   }
   // Toxin is the free byproduct: emitted by everyone, and what a dense clump
   // poisons itself with.
