@@ -31,9 +31,13 @@
 @group(0) @binding(14) var<storage, read_write> chem2: array<vec4f>;
 @group(0) @binding(15) var<storage, read_write> chem3: array<vec4f>;
 @group(0) @binding(16) var<storage, read_write> clade_id: array<f32>;
+/// Staging buffer for births. `decide` writes the child here; `apply` moves it
+/// into `particles`. Splitting the pass is what makes reproduction deterministic:
+/// no thread reads a particle that another thread is writing in the same pass.
+@group(0) @binding(17) var<storage, read_write> born: array<Particle>;
 
 @compute @workgroup_size(256)
-fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
+fn decide(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
   var pt = particles[i];
@@ -70,30 +74,20 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let roll = rand01(pt.seed ^ (p.tick * 0x9E3779B9u) ^ 0xA5A5A5A5u);
   if (roll >= p.repro_rate * p.dt) { return; }
 
-  // --- 1. claim a particle slot (concurrent stack pop) ---------------------
-  var child_slot = INVALID_SLOT;
-  loop {
-    let n = atomicLoad(&counters[COUNTER_PFREE]);
-    if (n == 0u) { break; }
-    if (atomicCompareExchangeWeak(&counters[COUNTER_PFREE], n, n - 1u).exchanged) {
-      child_slot = pfree[n - 1u];
-      break;
-    }
-  }
-  if (child_slot == INVALID_SLOT) { return; }
+  // --- 1. deterministic child slot ----------------------------------------
+  // child = (i + tick) mod slots is a permutation of the slot array, so no two
+  // parents can collide and the choice depends only on the slot and the tick.
+  // A birth succeeds only if the target slot is empty; the free fraction is
+  // recycled every tick because the permutation rotates.
+  let child_slot = (i + p.tick) % p.max_slots;
+  if (child_slot == i) { return; }
+  if (is_alive(particles[child_slot])) { return; }
 
-  // --- 2. claim a genome slot; fall back to cloning the parent's ----------
-  var child_gid = pt.genome;
-  var fresh = false;
-  loop {
-    let n = atomicLoad(&counters[COUNTER_GFREE]);
-    if (n == 0u) { break; }
-    if (atomicCompareExchangeWeak(&counters[COUNTER_GFREE], n, n - 1u).exchanged) {
-      child_gid = genome_free[n - 1u];
-      fresh = true;
-      break;
-    }
-  }
+  // --- 2. genome: one row per slot ----------------------------------------
+  // The child slot owns genome row `child_slot`, so there is no pool to contend
+  // over. `fresh` stays true: every birth writes a mutated copy of the parent.
+  let child_gid = child_slot;
+  let fresh = true;
 
   let rng = hash_u32(pt.seed ^ p.tick ^ 0xC0FFEEu);
 
@@ -245,14 +239,6 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     }
     setG(dst + OFF_SPECIES, sp);
     atomicStore(&genome_refs[child_gid], 1u);
-  } else if (p.unique_genomes > 0.5) {
-    // One net per cell: never share the parent's genome. Give the particle slot
-    // back and skip this birth.
-    let n = atomicAdd(&counters[COUNTER_PFREE], 1u);
-    pfree[n] = child_slot;
-    return;
-  } else {
-    atomicAdd(&genome_refs[child_gid], 1u);
   }
 
   // --- 3. build the child -------------------------------------------------
@@ -309,34 +295,55 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   pt.energy = estate * (1.0 - split);
   particles[i] = pt;
-  particles[child_slot] = child;
-  hidden[child_slot] = vec4f(0.0);
-  chem[child_slot] = vec4f(
+  // Stage the child. `apply` publishes it in a later pass, so no thread can read
+  // a half-written particle.
+  born[child_slot] = child;
+}
+
+/// Second half of reproduction: publish staged births.
+///
+/// `decide` may only write its own slot and the staging buffer, so this pass is
+/// a single sweep with no read/write hazard: every child it installs was fully
+/// computed by the previous dispatch.
+@compute @workgroup_size(256)
+fn apply(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.max_slots) { return; }
+  let child = born[i];
+  if (!is_alive(child)) { return; }
+  particles[i] = child;
+  born[i] = Particle();
+
+  // Per-slot cached state, rebuilt from the child's own genome row.
+  let gbase = i * GENOME_STRIDE;
+  hidden[i] = vec4f(0.0);
+  chem[i] = vec4f(
     G(gbase + OFF_AIM),
     clamp(G(gbase + OFF_CHEM_E), -1.0, 1.0),
     clamp(G(gbase + OFF_CHEM_V), -1.0, 1.0),
-    split,
+    clamp(G(gbase + OFF_SPLIT), 0.05, 0.95),
   );
-  sense_range[child_slot] = 1.0 + 7.0 * clamp(G(gbase + OFF_RANGE), 0.0, 1.0);
-  aim[child_slot] = vec4f(
+  sense_range[i] = 1.0 + 7.0 * clamp(G(gbase + OFF_RANGE), 0.0, 1.0);
+  aim[i] = vec4f(
     G(gbase + OFF_AIM1),
     G(gbase + OFF_AIM2),
     G(gbase + OFF_AIM3),
     clamp(G(gbase + OFF_SETTLE), 0.0, 1.0),
   );
-  chem2[child_slot] = vec4f(
+  chem2[i] = vec4f(
     clamp(G(gbase + OFF_CHEM1), -1.0, 1.0),
     clamp(G(gbase + OFF_CHEM2), -1.0, 1.0),
     clamp(G(gbase + OFF_CHEM3), -1.0, 1.0),
     0.0,
   );
-  chem3[child_slot] = vec4f(
+  chem3[i] = vec4f(
     clamp(G(gbase + OFF_CHEM1 + 3), -1.0, 1.0),
     clamp(G(gbase + OFF_CHEM1 + 4), -1.0, 1.0),
     clamp(G(gbase + OFF_CHEM1 + 5), -1.0, 1.0),
     0.0,
   );
-  clade_id[child_slot] = G(gbase + OFF_CLADE);
+  clade_id[i] = G(gbase + OFF_CLADE);
+  atomicStore(&genome_refs[i], 1u);
 }
 
 

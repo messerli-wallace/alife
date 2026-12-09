@@ -276,11 +276,19 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     // their own territory, and the interface is the boundary to other clades.
     let gx = (sample_f(pos + dx, mine) - sample_f(pos - dx, mine)) * inv;
     let gy = (sample_f(pos + dy, mine) - sample_f(pos - dy, mine)) * inv;
-    aim_force = vec2f(gx, gy) * (p.membrane_gain * own_phi);
+    if (p.ring_phi > 0.0) {
+      // Ring: cells settle on the isocontour phi == ring_phi. Where the field is
+      // below that they climb the gradient, where it is above they slide back
+      // down, so the equilibrium set is a closed curve rather than the peak.
+      aim_force = vec2f(gx, gy) * (p.membrane_gain * (p.ring_phi - own_phi));
+    } else {
+      aim_force = vec2f(gx, gy) * (p.membrane_gain * own_phi);
+    }
     // Core pressure, adaptive: it grows with commitment, so an established
     // territory holds a lumen open while a sparse or young clump is left alone
     // (a constant pressure disperses cells faster than they can be replaced).
-    if (own_phi > 0.3) {
+    // Disabled in ring mode, where the isocontour term already opens the core.
+    if (p.ring_phi <= 0.0 && own_phi > 0.3) {
       let adapt = clamp(settled / 10.0, 0.0, 1.0);
       aim_force -= vec2f(gx, gy) * (p.pressure * (own_phi - 0.3) * adapt);
     }

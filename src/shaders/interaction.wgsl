@@ -15,12 +15,13 @@
 // neighbour scan.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
-@group(0) @binding(2) var<storage, read> cell_count: array<atomic<u32>>;
+@group(0) @binding(2) var<storage, read> cell_start: array<u32>;
 @group(0) @binding(3) var<storage, read> cell_items: array<u32>;
 @group(0) @binding(4) var<storage, read_write> accel: array<vec2f>;
 @group(0) @binding(5) var<storage, read_write> perception: array<vec4f>;
 @group(0) @binding(6) var<storage, read> intent: array<vec4f>;
 @group(0) @binding(7) var<storage, read_write> bite: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read> cell_total: array<u32>;
 
 // Classic particle-life force curve: repulsive core, tunable mid-range, zero
 // beyond the radius.
@@ -91,8 +92,8 @@ fn interact(@builtin(global_invocation_id) gid: vec3u) {
     for (var dx = -1; dx <= 1; dx++) {
       let cc = clamp(base + vec2i(dx, dy), vec2i(0, 0), hi);
       let cell = u32(cc.y) * p.grid_w + u32(cc.x);
-      let count = min(atomicLoad(&cell_count[cell]), CELL_CAP);
-      let cell_base = cell * CELL_CAP;
+      let count = cell_total[cell];
+      let cell_base = cell_start[cell];
 
       for (var k = 0u; k < count; k++) {
         let j = cell_items[cell_base + k];

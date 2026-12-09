@@ -42,6 +42,10 @@ struct BodyStats {
     /// internal specialisation (patches of emitters, patches of crawlers).
     moran_emit: f32,
     moran_crawl: f32,
+    /// Radial density profile of large bodies in Mahalanobis radius, eight bins
+    /// from d = 0 to d = 2, normalised so a uniform filled ellipse reads 1.0 in
+    /// every bin. A core-heavy body falls from >1, an annulus peaks in the middle.
+    radial: [f32; 8],
     fst_crawl: f32,
     fst_diet: f32,
 }
@@ -131,6 +135,10 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
     let mut between_c = 0.0f64;
     let mut inner_fracs: Vec<f64> = Vec::new();
     let mut hollow = 0usize;
+    // Radial density profile: share of a body in each Mahalanobis shell, averaged
+    // over bodies with >= 50 members.
+    let mut radial = [0.0f64; 8];
+    let mut radial_bodies = 0.0f64;
     // Largest body, for the cross-section print.
     let mut largest: Option<&Vec<usize>> = None;
     let mut sizes = Vec::with_capacity(groups.len());
@@ -189,15 +197,27 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
             if det > 1e-18 {
                 let inv = 1.0 / det;
                 let mut inner = 0.0f64;
+                let mut bins = [0.0f64; 8];
+                let mut dmax = 0.0f64;
                 for &i in members {
                     let dx = alive[i].pos[0] as f64 - cx;
                     let dy = alive[i].pos[1] as f64 - cy;
                     // Mahalanobis distance squared.
                     let d2 = (syy * dx * dx - 2.0 * sxy * dx * dy + sxx * dy * dy) * inv;
-                    if d2.sqrt() < 0.6 {
+                    let d = d2.sqrt();
+                    if d < 0.6 {
                         inner += 1.0;
                     }
+                    dmax = dmax.max(d);
+                    // Eight equal-width shells from d = 0 to d = 2.
+                    let b = ((d * 4.0) as usize).min(7);
+                    bins[b] += 1.0;
                 }
+                for b in 0..8 {
+                    radial[b] += bins[b] / k;
+                }
+                radial_bodies += 1.0;
+                let _ = dmax;
                 let frac = inner / k;
                 inner_fracs.push(frac);
                 if frac < 0.05 {
@@ -226,6 +246,19 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
 
     inner_fracs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     let inner_median = inner_fracs.get(inner_fracs.len() / 2).copied().unwrap_or(0.0);
+
+    // Normalise the radial profile: for a uniform filled ellipse the share in
+    // shell [a,b) is (b^2 - a^2) / 4, because Mahalanobis radius is 2r/R on a
+    // whitened disc. Dividing by that makes a filled body read 1.0 everywhere.
+    let mut radial_norm = [0.0f32; 8];
+    if radial_bodies > 0.0 {
+        for b in 0..8 {
+            let a = (b as f64) * 0.25;
+            let e = ((b + 1) as f64) * 0.25;
+            let expected = (e * e - a * a) / 4.0;
+            radial_norm[b] = (radial[b] / radial_bodies / expected) as f32;
+        }
+    }
 
     // Spatial autocorrelation (Moran's I) within 2 radii, over all alive cells.
     let cell = (cfg.radius * 2.0).max(1e-6);
@@ -331,6 +364,7 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         },
         moran_emit,
         moran_crawl,
+        radial: radial_norm,
         fst_crawl: fst(within_c, vc_total),
         fst_diet: fst(within_d, vd_total),
     })
@@ -509,13 +543,30 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
             b.fst_diet
         );
         println!(
-            "morph: inner30 {:.1}%  hollow bodies {}  eta(emit) {:.2}  eta(crawl) {:.2}  moran(emit) {:+.2}  moran(crawl) {:+.2}",
+            "morph: bodies {}  mean {:.1}  largest {}  Fst(crawl) {:.2}  inner30 {:.1}%  hollow {}  eta(emit) {:.2}  eta(crawl) {:.2}  moran(emit) {:+.2}  moran(crawl) {:+.2}  cell_max {}/{}",
+            b.bodies,
+            b.mean_size,
+            b.max_size,
+            b.fst_crawl,
             b.inner_frac * 100.0,
             b.hollow_bodies,
             b.eta_emit,
             b.eta_crawl,
             b.moran_emit,
-            b.moran_crawl
+            b.moran_crawl,
+            sim.read_cell_max(),
+            sim.cfg.cell_capacity
+        );
+        println!(
+            "radial  {:.2} {:.2} {:.2} {:.2}  {:.2} {:.2} {:.2} {:.2}   (1.0 = uniform ellipse, core-heavy falls from left, ring peaks mid)",
+            b.radial[0],
+            b.radial[1],
+            b.radial[2],
+            b.radial[3],
+            b.radial[4],
+            b.radial[5],
+            b.radial[6],
+            b.radial[7]
         );
     }
 

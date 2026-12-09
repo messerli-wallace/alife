@@ -77,6 +77,7 @@ pub struct Args {
     pub outside_cost: Option<f32>,
     pub phase_band: Option<f32>,
     pub boundary: Option<f32>,
+    pub ring_phi: Option<f32>,
     pub save_every: Option<u32>,
     pub save_dir: Option<String>,
     pub load: Option<String>,
@@ -177,6 +178,7 @@ impl Args {
                 "--outside-cost" => a.outside_cost = Some(need("--outside-cost")?.parse()?),
                 "--phase-band" => a.phase_band = Some(need("--phase-band")?.parse()?),
                 "--boundary" => a.boundary = Some(need("--boundary")?.parse()?),
+                "--ring-phi" => a.ring_phi = Some(need("--ring-phi")?.parse()?),
                 "--save-every" => a.save_every = Some(need("--save-every")?.parse()?),
                 "--save-dir" => a.save_dir = Some(need("--save-dir")?),
                 "--load" => a.load = Some(need("--load")?),
@@ -326,6 +328,9 @@ impl Args {
         }
         if let Some(v) = self.boundary {
             cfg.boundary = v;
+        }
+        if let Some(v) = self.ring_phi {
+            cfg.ring_phi = v;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);
@@ -514,6 +519,7 @@ impl Args {
         cfg
     }
 }
+
 
 
 

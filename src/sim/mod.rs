@@ -14,12 +14,13 @@ use crate::config::{
 };
 use crate::gpu::{Gpu, storage_entry, uniform_entry};
 use spawn::{Instance, Particle};
+use bytemuck::Zeroable;
 use std::sync::mpsc;
 
 // --- GPU-side layout constants (mirrored into WGSL by `sim::wgsl`) ----------
 
-/// Bucket capacity of the spatial hash. Overflow is dropped, never resized.
-/// Floor for the spatial hash bucket size; the real value is per-simulation.\npub const CELL_CAP_MIN: u32 = 64;
+/// Floor for the spatial hash bucket size; the real value is per-simulation.
+pub const CELL_CAP_MIN: u32 = 512;
 pub const FLAG_ALIVE: u32 = 1;
 pub const INVALID_SLOT: u32 = 0xFFFF_FFFF;
 
@@ -106,11 +107,15 @@ pub struct Sim {
     genome_refs: wgpu::Buffer,
     genome_free: wgpu::Buffer,
     pfree: wgpu::Buffer,
+    /// Birth staging buffer: `decide` writes here, `apply` publishes it.
+    born: wgpu::Buffer,
     counters: wgpu::Buffer,
     stats: wgpu::Buffer,
     population: wgpu::Buffer,
     stats_read: wgpu::Buffer,
     cell_count: wgpu::Buffer,
+    cell_start: wgpu::Buffer,
+    cell_total: wgpu::Buffer,
     cell_items: wgpu::Buffer,
     instances: wgpu::Buffer,
     indirect: wgpu::Buffer,
@@ -119,6 +124,12 @@ pub struct Sim {
     // --- passes ----------------------------------------------------------
     p_hash: wgpu::ComputePipeline,
     b_hash: wgpu::BindGroup,
+    p_hash_scan: wgpu::ComputePipeline,
+    b_hash_scan: wgpu::BindGroup,
+    p_hash_place: wgpu::ComputePipeline,
+    b_hash_place: wgpu::BindGroup,
+    p_hash_sort: wgpu::ComputePipeline,
+    b_hash_sort: wgpu::BindGroup,
     p_interact: wgpu::ComputePipeline,
     b_interact: wgpu::BindGroup,
     p_brain: wgpu::ComputePipeline,
@@ -129,6 +140,7 @@ pub struct Sim {
     b_life: wgpu::BindGroup,
     p_repro: wgpu::ComputePipeline,
     b_repro: wgpu::BindGroup,
+    p_repro_apply: wgpu::ComputePipeline,
     p_gc: wgpu::ComputePipeline,
     p_gc_scan: wgpu::ComputePipeline,
     b_gc: wgpu::BindGroup,
@@ -192,6 +204,22 @@ fn make_pass(
     bindings: &[wgpu::BindGroupEntry<'_>],
     entry_point: &str,
 ) -> (wgpu::ComputePipeline, wgpu::BindGroup) {
+    let (pipeline, bind_group, _) =
+        make_pass_full(device, label, shader, entries, bindings, entry_point);
+    (pipeline, bind_group)
+}
+
+/// As [`make_pass`], but also hands back the pipeline layout so a shader with a
+/// second entry point can share the identical bind group and module resources.
+#[allow(clippy::too_many_arguments)]
+fn make_pass_full(
+    device: &wgpu::Device,
+    label: &str,
+    shader: &str,
+    entries: &[wgpu::BindGroupLayoutEntry],
+    bindings: &[wgpu::BindGroupEntry<'_>],
+    entry_point: &str,
+) -> (wgpu::ComputePipeline, wgpu::BindGroup, wgpu::PipelineLayout) {
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some(&format!("{label}-bgl")),
         entries,
@@ -218,7 +246,7 @@ fn make_pass(
         layout: &bgl,
         entries: bindings,
     });
-    (pipeline, bind_group)
+    (pipeline, bind_group, layout)
 }
 
 fn buf_entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
@@ -297,6 +325,13 @@ impl Sim {
             bytemuck::cast_slice(&init.genome_free),
             cap * 4,
         );
+        let born = crate::gpu::storage_init(
+            device,
+            &queue,
+            "born",
+            bytemuck::cast_slice(&vec![Particle::zeroed(); max as usize]),
+            max * std::mem::size_of::<Particle>() as u64,
+        );
         let pfree = crate::gpu::storage_init(
             device,
             &queue,
@@ -353,12 +388,19 @@ impl Sim {
         let cell_count = crate::gpu::storage_init(
             device,
             &queue, "cell_count", &[], n_cells * 4);
+        let cell_start = crate::gpu::storage_init(
+            device,
+            &queue, "cell_start", &[], n_cells * 4);
+        let cell_total = crate::gpu::storage_init(
+            device,
+            &queue, "cell_total", &[], n_cells * 4);
+        // Exact capacity: the counting sort stores every alive slot exactly once.
         let cell_items = crate::gpu::storage_init(
             device,
             &queue,
             "cell_items",
             &[],
-            n_cells * cfg.cell_capacity as u64 * 4,
+            cfg.max_particles as u64 * 4,
         );
 
         let field_floats = cfg.field_cells() as u64 * FIELD_CHANNELS as u64;
@@ -405,34 +447,105 @@ impl Sim {
         let r = |b: u32| storage_entry(b, true, COMPUTE);
         let w = |b: u32| storage_entry(b, false, COMPUTE);
 
+        // Counting-sort hash. All entry points share one declaration set, so each
+        // layout lists all six bindings; the unused ones are simply not touched.
+        let hash_entries = [u(0), r(1), w(2), w(3), w(4), w(5)];
+        fn hash_bindings<'a>(
+            params: &'a wgpu::Buffer,
+            particles: &'a wgpu::Buffer,
+            cell_count: &'a wgpu::Buffer,
+            cell_items: &'a wgpu::Buffer,
+            cell_start: &'a wgpu::Buffer,
+            cell_total: &'a wgpu::Buffer,
+        ) -> [wgpu::BindGroupEntry<'a>; 6] {
+            [
+                buf_entry(0, params),
+                buf_entry(1, particles),
+                buf_entry(2, cell_count),
+                buf_entry(3, cell_items),
+                buf_entry(4, cell_start),
+                buf_entry(5, cell_total),
+            ]
+        }
         let (p_hash, b_hash) = make_pass(
             device,
             "hash",
             &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), w(2), w(3)],
-            &[
-                buf_entry(0, &params_buf),
-                buf_entry(1, &particles),
-                buf_entry(2, &cell_count),
-                buf_entry(3, &cell_items),
-            ],
-            "build",
+            &hash_entries,
+            &hash_bindings(
+                &params_buf,
+                &particles,
+                &cell_count,
+                &cell_items,
+                &cell_start,
+                &cell_total,
+            ),
+            "count",
+        );
+
+        let (p_hash_scan, b_hash_scan) = make_pass(
+            device,
+            "hash_scan",
+            &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
+            &hash_entries,
+            &hash_bindings(
+                &params_buf,
+                &particles,
+                &cell_count,
+                &cell_items,
+                &cell_start,
+                &cell_total,
+            ),
+            "scan",
+        );
+
+        let (p_hash_place, b_hash_place) = make_pass(
+            device,
+            "hash_place",
+            &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
+            &hash_entries,
+            &hash_bindings(
+                &params_buf,
+                &particles,
+                &cell_count,
+                &cell_items,
+                &cell_start,
+                &cell_total,
+            ),
+            "place",
+        );
+
+        let (p_hash_sort, b_hash_sort) = make_pass(
+            device,
+            "hash_sort",
+            &shader_source("hash", gpu.use_f16, cfg.cell_capacity),
+            &hash_entries,
+            &hash_bindings(
+                &params_buf,
+                &particles,
+                &cell_count,
+                &cell_items,
+                &cell_start,
+                &cell_total,
+            ),
+            "sort_cells",
         );
 
         let (p_interact, b_interact) = make_pass(
             device,
             "interact",
             &shader_source("interaction", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), r(2), r(3), w(4), w(5), r(6), w(7)],
+            &[u(0), r(1), r(2), r(3), w(4), w(5), r(6), w(7), r(8)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
-                buf_entry(2, &cell_count),
+                buf_entry(2, &cell_start),
                 buf_entry(3, &cell_items),
                 buf_entry(4, &accel),
                 buf_entry(5, &perception),
                 buf_entry(6, &intent),
                 buf_entry(7, &bite),
+                buf_entry(8, &cell_total),
             ],
             "interact",
         );
@@ -544,11 +657,11 @@ impl Sim {
             "sense",
         );
 
-        let (p_repro, b_repro) = make_pass(
+        let (p_repro, b_repro, repro_layout) = make_pass_full(
             device,
             "reproduce",
             &shader_source("reproduce", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8), r(9), w(10), w(11), w(12), w(13), w(14), w(15), w(16)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8), r(9), w(10), w(11), w(12), w(13), w(14), w(15), w(16), w(17)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -567,9 +680,24 @@ impl Sim {
                 buf_entry(14, &chem2),
                 buf_entry(15, &chem3),
                 buf_entry(16, &clade_id),
+                buf_entry(17, &born),
             ],
-            "reproduce",
+            "decide",
         );
+        let repro_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("reproduce-apply-shader"),
+            source: wgpu::ShaderSource::Wgsl(
+                shader_source("reproduce", gpu.use_f16, cfg.cell_capacity).into(),
+            ),
+        });
+        let p_repro_apply = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("reproduce-apply-pipeline"),
+            layout: Some(&repro_layout),
+            module: &repro_module,
+            entry_point: Some("apply"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
 
         let (p_gc, b_gc) = make_pass(
             device,
@@ -652,17 +780,26 @@ impl Sim {
             genome_refs,
             genome_free,
             pfree,
+            born,
             counters,
             stats,
             population,
             stats_read,
             cell_count,
+            cell_start,
+            cell_total,
             cell_items,
             instances,
             indirect,
             params_buf,
             p_hash,
             b_hash,
+            p_hash_scan,
+            b_hash_scan,
+            p_hash_place,
+            b_hash_place,
+            p_hash_sort,
+            b_hash_sort,
             p_interact,
             b_interact,
             p_brain,
@@ -673,6 +810,7 @@ impl Sim {
             b_life,
             p_repro,
             b_repro,
+            p_repro_apply,
             p_gc,
             p_gc_scan,
             b_gc,
@@ -756,6 +894,7 @@ impl Sim {
         }
 
         {
+            // Counting sort: tally, prefix-sum, place, then canonicalise order.
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("hash"),
                 timestamp_writes: None,
@@ -763,6 +902,36 @@ impl Sim {
             pass.set_pipeline(&self.p_hash);
             pass.set_bind_group(0, &self.b_hash, &[]);
             pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hash_scan"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_hash_scan);
+            pass.set_bind_group(0, &self.b_hash_scan, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hash_place"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_hash_place);
+            pass.set_bind_group(0, &self.b_hash_place, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
+        }
+        {
+            // Canonical neighbour order: sort each bucket by slot index so float
+            // sums do not depend on atomic append order.
+            let cells = self.cfg.grid_dim() * self.cfg.grid_dim();
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("hash_sort"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_hash_sort);
+            pass.set_bind_group(0, &self.b_hash_sort, &[]);
+            pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
         }
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -817,6 +986,17 @@ impl Sim {
             pass.set_pipeline(&self.p_repro);
             pass.set_bind_group(0, &self.b_repro, &[]);
             pass.dispatch_workgroups(repro_groups, 1, 1);
+        }
+        {
+            // Publish staged births in a second pass, so no thread of `decide`
+            // can observe a particle another thread is writing.
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("reproduce-apply"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_repro_apply);
+            pass.set_bind_group(0, &self.b_repro, &[]);
+            pass.dispatch_workgroups(groups, 1, 1);
         }
         if self.params.tick % self.params.gc_interval == 0 {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1130,6 +1310,47 @@ impl Sim {
         out
     }
 
+    /// Largest bucket occupancy in the last built spatial hash.
+    ///
+    /// This is the determinism sentinel: if it exceeds `cell_capacity`, the hash
+    /// dropped an arbitrary subset of particles and two runs of the same seed can
+    /// diverge. A reproducible run must report this below the capacity.
+    pub fn read_cell_max(&mut self) -> u32 {
+        let cells = self.cfg.grid_dim() * self.cfg.grid_dim();
+        let size = cells as u64 * 4;
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cell_count_read"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("cell_count_read"),
+            });
+        enc.copy_buffer_to_buffer(&self.cell_total, 0, &staging, 0, size);
+        self.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        if rx.recv().ok().and_then(|r| r.ok()).is_none() {
+            return 0;
+        }
+        let out = match slice.get_mapped_range() {
+            Ok(d) => bytemuck::cast_slice::<u8, u32>(&d).iter().copied().max().unwrap_or(0),
+            Err(_) => 0,
+        };
+        staging.unmap();
+        out
+    }
+
     /// Read back the genome pool (debugging / headless metrics).
     ///
     /// Guard this by pool size: at 1 M slots it is ~1.5 GB of f32.
@@ -1231,6 +1452,9 @@ impl Sim {
         out
     }
 }
+
+
+
 
 
 

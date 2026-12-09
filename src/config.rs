@@ -320,6 +320,10 @@ pub struct SimConfig {
     pub phase_band: f32,
     /// Force repelling a cell from a neighbouring clade's boundary.
     pub boundary: f32,
+    /// If > 0, cells settle on the isocontour `own_phi == ring_phi` instead of
+    /// climbing to the peak: below it they climb, above it they slide back down,
+    /// so the equilibrium is a closed curve with an empty core.
+    pub ring_phi: f32,
     pub _padq0: f32,
     pub _padq1: f32,
     pub _padq2: f32,
@@ -491,6 +495,7 @@ impl Default for SimConfig {
             outside_cost: 0.0,
             phase_band: 0.0,
             boundary: 0.0,
+            ring_phi: 0.0,
             _padq0: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
@@ -547,8 +552,10 @@ impl SimConfig {
         self.world_half = (area * 0.25).sqrt().max(0.25);
         // A hash bucket must hold a dense cell without dropping anyone. Cells are
         // sized at one radius, so the expected occupancy is the neighbour count;
-        // allow 4x for clustering, rounded up to a power of two.
-        let want = (self.target_neighbours * 4.0).max(64.0) as u32;
+        // allow 6x for clustering, rounded up to a power of two. The floor is high
+        // on purpose: which particles get dropped on overflow depends on atomic
+        // arrival order, so *any* overflow destroys run-to-run reproducibility.
+        let want = (self.target_neighbours * 6.0).max(512.0) as u32;
         self.cell_capacity = want.next_power_of_two();
         if self.genome_capacity == 0 {
             self.genome_capacity = self.max_particles.max(2048);
@@ -755,7 +762,8 @@ pub struct SimParams {
     pub _padq6: f32,
     pub _padq7: f32,
     pub boundary: f32,
-    pub _padq9: f32,
+    /// Isocontour of the clade field that cells settle on (0 = climb to the peak).
+    pub ring_phi: f32,
     pub _padq10: f32,
     pub _padp0: f32,
     pub _padp1: f32,
@@ -901,7 +909,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("_padq6", "f32"),
     ("_padq7", "f32"),
     ("boundary", "f32"),
-    ("_padq9", "f32"),
+    ("ring_phi", "f32"),
     ("_padq10", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
@@ -1032,7 +1040,7 @@ impl SimParams {
             _padq6: 0.0,
             _padq7: 0.0,
             boundary: cfg.boundary.max(0.0),
-            _padq9: 0.0,
+            ring_phi: cfg.ring_phi.max(0.0),
             _padq10: 0.0,
             _padp0: 0.0,
             _padp1: 0.0,
@@ -1086,6 +1094,8 @@ impl SimParams {
         }
     }
 }
+
+
 
 
 

@@ -1,13 +1,21 @@
-// Spatial hash: bucket particle slots into a fixed-capacity grid.
+// Spatial hash: exact counting sort.
 //
-// A 3x3 cell scan is exact because `cell_size == radius`. Overflow past
-// CELL_CAP is dropped rather than resized — with cell_size == radius that only
-// happens in severe pile-ups, and dropping is far cheaper than a scan-based
-// counting sort. Swap in counting sort when we need strictness at 4M+.
+// An earlier version appended particles into fixed-capacity buckets with
+// `atomicAdd` and dropped whatever did not fit. That is not reproducible: when a
+// bucket overflows, *which* particles are dropped depends on GPU scheduling, and
+// the neighbour sums are order-sensitive, so two runs of the same seed diverge.
+//
+// This version never drops anyone. `count` tallies per cell, `scan` turns the
+// tallies into start offsets (single thread, cheap at any grid the sim uses),
+// `place` writes every alive particle into its cell's exact range, and
+// `sort_cells` orders each range by slot index. The result is a canonical
+// neighbour list, which is the precondition for bitwise-identical reruns.
 
 @group(0) @binding(1) var<storage, read> particles: array<Particle>;
 @group(0) @binding(2) var<storage, read_write> cell_count: array<atomic<u32>>;
 @group(0) @binding(3) var<storage, read_write> cell_items: array<u32>;
+@group(0) @binding(4) var<storage, read_write> cell_start: array<u32>;
+@group(0) @binding(5) var<storage, read_write> cell_total: array<u32>;
 
 fn cell_of(pos: vec2f) -> u32 {
   let c = (pos + vec2f(p.world)) * p.inv_cell;
@@ -18,17 +26,62 @@ fn cell_of(pos: vec2f) -> u32 {
 }
 
 @compute @workgroup_size(256)
-fn build(@builtin(global_invocation_id) gid: vec3u) {
+fn count(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.max_slots) { return; }
   let pt = particles[i];
   if (!is_alive(pt)) { return; }
+  atomicAdd(&cell_count[cell_of(pt.pos)], 1u);
+}
 
-  let cell = cell_of(pt.pos);
-  let slot = atomicAdd(&cell_count[cell], 1u);
-  if (slot < CELL_CAP) {
-    cell_items[cell * CELL_CAP + slot] = i;
+/// Prefix sum over cells. Writes `cell_start` / `cell_total` and leaves
+/// `cell_count` holding each cell's write cursor, so `place` can append without
+/// a second tallier.
+@compute @workgroup_size(1)
+fn scan() {
+  let cells = p.grid_w * p.grid_h;
+  var run = 0u;
+  for (var c = 0u; c < cells; c++) {
+    let n = atomicLoad(&cell_count[c]);
+    cell_start[c] = run;
+    cell_total[c] = n;
+    atomicStore(&cell_count[c], run);
+    run += n;
   }
 }
 
+@compute @workgroup_size(256)
+fn place(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.max_slots) { return; }
+  let pt = particles[i];
+  if (!is_alive(pt)) { return; }
+  let cell = cell_of(pt.pos);
+  let k = atomicAdd(&cell_count[cell], 1u);
+  cell_items[k] = i;
+}
 
+/// Canonical bucket order: sort each cell's range by slot index.
+///
+/// Buckets are short (about one neighbour count plus clustering), so insertion
+/// sort is the cheapest thing that is exactly ordered.
+@compute @workgroup_size(64)
+fn sort_cells(@builtin(global_invocation_id) gid: vec3u) {
+  let cell = gid.x;
+  if (cell >= p.grid_w * p.grid_h) { return; }
+  let n = cell_total[cell];
+  if (n < 2u) { return; }
+  let base = cell_start[cell];
+  for (var i = 1u; i < n; i++) {
+    let v = cell_items[base + i];
+    var j = i;
+    loop {
+      if (j == 0u) { break; }
+      let prev = cell_items[base + j - 1u];
+      if (prev <= v) { break; }
+      cell_items[base + j] = prev;
+      j -= 1u;
+    }
+    cell_items[base + j] = v;
+  }
+}

@@ -210,7 +210,9 @@ pub fn build(cfg: &SimConfig) -> InitialState {
 
     // --- genomes ------------------------------------------------------------
     let mut genomes = vec![0.0f32; cap * GENOME_STRIDE];
-    for g in 0..n_gen {
+    // One genome row per slot: a birth mutates the row of the slot it occupies,
+    // so there is no genome pool and no allocation race.
+    for g in 0..pop.min(cap) {
         let dna = random_genome(&mut rng, cfg.fidelity_init);
         genomes[g * GENOME_STRIDE..(g + 1) * GENOME_STRIDE].copy_from_slice(&dna);
     }
@@ -226,7 +228,8 @@ pub fn build(cfg: &SimConfig) -> InitialState {
     let mut particles = vec![Particle::zeroed(); max];
     for i in 0..pop {
         let gid = (i % n_gen) as u32;
-        let gbase = gid as usize * GENOME_STRIDE;
+        let own = i as u32;
+        let gbase = own as usize * GENOME_STRIDE;
         let species = genomes[gbase + OFF_SPECIES].clamp(0.0, N_SPECIES as f32 - 1.0) as u32;
         // Each founding genome gets a lineage tag; descendants inherit it.
         let tag = rng.next_u32();
@@ -244,7 +247,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             vel: [angle.cos() * speed, angle.sin() * speed],
             tag,
             energy: cfg.repro_energy * 0.9,
-            genome: gid,
+            genome: own,
             seed: rng.next_u32(),
             flags: crate::sim::FLAG_ALIVE,
             species,
