@@ -122,7 +122,10 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
       out += fixed(atomicLoad(&delta[d]));
       let mean = f32(bitcast<i32>(atomicLoad(&phase_acc[ch - 4u])))
                * (1.0 / PHASE_SUM_SCALE) / max(f32(p.field_cells), 1.0);
-      out -= mean;
+      // Partial projection: 1.0 pins the mean (and caps total domain mass, so a
+      // clade cannot grow); 0.0 lets each patch set its own size against the
+      // field's decay, so a clade can hold several bounded patches.
+      out -= mean * p.phase_mean_rate;
       field_out[d] = clamp(out, -0.6, 0.6);
       continue;
     }

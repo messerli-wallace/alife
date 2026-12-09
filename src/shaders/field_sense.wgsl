@@ -262,7 +262,10 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
       let ph = sample_f(pos, 4u + k);
       let gx = (sample_f(pos + dx, 4u + k) - sample_f(pos - dx, 4u + k)) * inv;
       let gy = (sample_f(pos + dy, 4u + k) - sample_f(pos - dy, 4u + k)) * inv;
-      aim_force += -vec2f(gx, gy) * (p.membrane_gain * w[k] * vv[k] * ph);
+      // Gradient ascent, not toward the interface: a cell should occupy its own
+      // territory's interior, with the interface acting as the boundary to
+      // others. Pulling cells *onto* φ = 0 is what made every body a thin line.
+      aim_force += vec2f(gx, gy) * (p.membrane_gain * w[k] * vv[k] * ph);
     }
   }
   // Crowding pressure: above a density threshold, push *down* the density
