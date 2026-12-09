@@ -297,6 +297,11 @@ pub struct SimConfig {
     pub channel_mode: bool,
     /// Absorption bonus per unit of local density: grouping pays.
     pub quorum_gain: f32,
+    /// Upkeep per unit of depth inside the lineage's own domain.
+    pub membrane_cost: f32,
+    pub _padq0: f32,
+    pub _padq1: f32,
+    pub _padq2: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -458,6 +463,10 @@ impl Default for SimConfig {
             energy_emit: false,
             channel_mode: false,
             quorum_gain: 0.0,
+            membrane_cost: 0.0,
+            _padq0: 0.0,
+            _padq1: 0.0,
+            _padq2: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -702,6 +711,11 @@ pub struct SimParams {
     /// Density bonus on absorption: grouping pays. The local glue channel is a
     /// short-range proxy for how many cells are here.
     pub quorum_gain: f32,
+    /// Upkeep per unit of depth inside the lineage's own +φ domain.
+    pub membrane_cost: f32,
+    pub _padq0: f32,
+    pub _padq1: f32,
+    pub _padq2: f32,
     pub _padp0: f32,
     pub _padp1: f32,
     pub _padp2: f32,
@@ -836,6 +850,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("energy_emit", "f32"),
     ("channel_mode", "f32"),
     ("quorum_gain", "f32"),
+    ("membrane_cost", "f32"),
+    ("_padq0", "f32"),
+    ("_padq1", "f32"),
+    ("_padq2", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
     ("_padp2", "f32"),
@@ -955,6 +973,10 @@ impl SimParams {
             energy_emit: if cfg.energy_emit { 1.0 } else { 0.0 },
             channel_mode: if cfg.channel_mode { 1.0 } else { 0.0 },
             quorum_gain: cfg.quorum_gain.max(0.0),
+            membrane_cost: cfg.membrane_cost.max(0.0),
+            _padq0: 0.0,
+            _padq1: 0.0,
+            _padq2: 0.0,
             _padp0: 0.0,
             _padp1: 0.0,
             _padp2: 0.0,

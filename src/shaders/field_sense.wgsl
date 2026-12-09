@@ -97,13 +97,14 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // than the shared glue channel. Two cells in the same place can therefore
   // experience different densities, which is what makes a body of one lineage
   // outperform a mixed crowd.
-  var own_density = signal_here;
+  var own_phi = 0.0;
   if (p.channel_mode > 0.5) {
+    // φ of the cell's own aim mixture: > 0 means it is inside its own domain.
     let aw = aim[idx];
     let tot = max(aw.x + aw.y + aw.z, 1e-3);
-    own_density = (sample_f(pos, 4u) * aw.x
-                 + sample_f(pos, 5u) * aw.y
-                 + sample_f(pos, 6u) * aw.z) / tot;
+    own_phi = (sample_f(pos, 4u) * aw.x
+             + sample_f(pos, 5u) * aw.y
+             + sample_f(pos, 6u) * aw.z) / tot;
   }
 
   // Phase field and its interface. φ = +1 inside a domain, −1 outside, so φ = 0
@@ -135,10 +136,20 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let graze = p.graze_rate * (0.75 + 0.5 * pt.diet) * sick;
   let available = food_here;
   let bite = min(available, graze * p.dt * (available / (available + p.half_sat)));
-  // Grouping pays, but only on ambient food: a quorum bonus on the channel cycle
-  // would let emit/absorb print energy, which is exactly what happened at first.
-  let bonus = min(1.0 + p.quorum_gain * own_density, 4.0);
+  // The quorum bonus is only granted inside the lineage's own +φ region, and
+  // upkeep scales with depth inside it: holding a boundary is what buys the
+  // bonus, and an interior costs energy to maintain. A body that cannot hold its
+  // edge loses the bonus and starves.
+  let inside = p.channel_mode < 0.5 || own_phi > 0.05;
+  let bonus = select(
+    1.0,
+    min(1.0 + p.quorum_gain * signal_here, 4.0),
+    inside,
+  );
   pt.energy += bite * p.food_energy * bonus;
+  if (p.channel_mode > 0.5) {
+    pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
+  }
 
   splat(pos, CH_FOOD, -bite);
 

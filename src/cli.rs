@@ -70,6 +70,7 @@ pub struct Args {
     pub energy_emit: bool,
     pub channel_mode: bool,
     pub quorum_gain: Option<f32>,
+    pub membrane_cost: Option<f32>,
     pub save_every: Option<u32>,
     pub save_dir: Option<String>,
     pub load: Option<String>,
@@ -161,6 +162,7 @@ impl Args {
                 "--fraser" => a.fraser = true,
                 "--channel-mode" => a.channel_mode = true,
                 "--quorum-gain" => a.quorum_gain = Some(need("--quorum-gain")?.parse()?),
+                "--membrane-cost" => a.membrane_cost = Some(need("--membrane-cost")?.parse()?),
                 "--save-every" => a.save_every = Some(need("--save-every")?.parse()?),
                 "--save-dir" => a.save_dir = Some(need("--save-dir")?),
                 "--load" => a.load = Some(need("--load")?),
@@ -289,6 +291,9 @@ impl Args {
         }
         if let Some(v) = self.quorum_gain {
             cfg.quorum_gain = v;
+        }
+        if let Some(v) = self.membrane_cost {
+            cfg.membrane_cost = v;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);
