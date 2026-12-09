@@ -122,7 +122,10 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let graze = p.graze_rate * (0.75 + 0.5 * pt.diet) * sick;
   let available = food_here;
   let bite = min(available, graze * p.dt * (available / (available + p.half_sat)));
-  pt.energy += bite * p.food_energy;
+  // Grouping pays, but only on ambient food: a quorum bonus on the channel cycle
+  // would let emit/absorb print energy, which is exactly what happened at first.
+  let bonus = min(1.0 + p.quorum_gain * signal_here, 4.0);
+  pt.energy += bite * p.food_energy * bonus;
 
   splat(pos, CH_FOOD, -bite);
 

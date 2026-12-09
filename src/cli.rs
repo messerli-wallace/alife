@@ -69,6 +69,7 @@ pub struct Args {
     pub unique_genomes: bool,
     pub energy_emit: bool,
     pub channel_mode: bool,
+    pub quorum_gain: Option<f32>,
     pub save_every: Option<u32>,
     pub save_dir: Option<String>,
     pub load: Option<String>,
@@ -159,6 +160,7 @@ impl Args {
                 "--hidden" => a.hidden = true,
                 "--fraser" => a.fraser = true,
                 "--channel-mode" => a.channel_mode = true,
+                "--quorum-gain" => a.quorum_gain = Some(need("--quorum-gain")?.parse()?),
                 "--save-every" => a.save_every = Some(need("--save-every")?.parse()?),
                 "--save-dir" => a.save_dir = Some(need("--save-dir")?),
                 "--load" => a.load = Some(need("--load")?),
@@ -284,6 +286,9 @@ impl Args {
         }
         if self.channel_mode {
             cfg.channel_mode = true;
+        }
+        if let Some(v) = self.quorum_gain {
+            cfg.quorum_gain = v;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);

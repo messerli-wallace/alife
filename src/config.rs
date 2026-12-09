@@ -295,6 +295,8 @@ pub struct SimConfig {
     /// Generic channel mode: emit and absorb go to the lineage's own free
     /// channel, with no attraction and no designed machinery.
     pub channel_mode: bool,
+    /// Absorption bonus per unit of local density: grouping pays.
+    pub quorum_gain: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -455,6 +457,7 @@ impl Default for SimConfig {
             unique_genomes: false,
             energy_emit: false,
             channel_mode: false,
+            quorum_gain: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -696,7 +699,9 @@ pub struct SimParams {
     /// 1.0 = generic channel mode: cells emit into and absorb from their chosen
     /// field channel with no attraction, no phase field, no designed chemistry.
     pub channel_mode: f32,
-    pub _padq1: f32,
+    /// Density bonus on absorption: grouping pays. The local glue channel is a
+    /// short-range proxy for how many cells are here.
+    pub quorum_gain: f32,
     pub _padp0: f32,
     pub _padp1: f32,
     pub _padp2: f32,
@@ -830,7 +835,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("unique_genomes", "f32"),
     ("energy_emit", "f32"),
     ("channel_mode", "f32"),
-    ("_padq1", "f32"),
+    ("quorum_gain", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
     ("_padp2", "f32"),
@@ -949,7 +954,7 @@ impl SimParams {
             unique_genomes: if cfg.unique_genomes { 1.0 } else { 0.0 },
             energy_emit: if cfg.energy_emit { 1.0 } else { 0.0 },
             channel_mode: if cfg.channel_mode { 1.0 } else { 0.0 },
-            _padq1: 0.0,
+            quorum_gain: cfg.quorum_gain.max(0.0),
             _padp0: 0.0,
             _padp1: 0.0,
             _padp2: 0.0,

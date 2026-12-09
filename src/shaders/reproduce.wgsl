@@ -251,24 +251,30 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   let species = u32(clamp(G(gbase + OFF_SPECIES), 0.0, f32(N_SPECIES) - 1.0));
 
   var child: Particle;
-  // Bud outward, in a random direction, so a colony grows at its edge rather
-  // than filling in its own interior. If the cell can sense a density gradient
-  // it buds *down* it — i.e. away from the body, extending the rim instead of
-  // packing the core.
+  // Bud direction. A full-random direction re-mixes every generation, so a
+  // lineage cannot hold a region. Instead the direction is inherited: the
+  // lineage's own tag gives a persistent heading, the membrane tangent bends it
+  // along the interface, and a narrow jitter keeps it from being a straight line.
+  let tag_ang = f32(pt.tag & 0xFFu) / 255.0 * 6.2831853;
   let ang = rand01(hash_u32(pt.seed ^ 0x11u)) * 6.2831853;
-  var dir = vec2f(cos(ang), sin(ang));
+  var base = vec2f(cos(tag_ang), sin(tag_ang));
   let cg = perception[i * PERCEPTION_STRIDE + 5u].xy;
   let cgl = length(cg);
   let pg = perception[i * PERCEPTION_STRIDE + 3u].zw;
   let pgl = length(pg);
   if (pgl > 1e-6) {
-    // On a membrane, bud along the interface *tangent* rather than away from the
-    // density peak. A strand then extends along the contour instead of shooting
-    // off it, which is what lets it wrap around and close into a loop.
-    dir = vec2f(-pg.y, pg.x) / pgl;
+    let tangent = vec2f(-pg.y, pg.x) / pgl;
+    base = normalize(base * 0.35 + tangent * 0.65);
   } else if (cgl > 1e-6) {
-    dir = -cg / cgl;
+    base = -cg / cgl;
+  } else {
+    base = vec2f(cos(ang), sin(ang));
   }
+  // Narrow jitter (±0.3 rad) rather than a uniform direction.
+  let jitter = (rand01(hash_u32(pt.seed ^ 0x77u)) * 2.0 - 1.0) * 0.3;
+  let cj = cos(jitter);
+  let sj = sin(jitter);
+  let dir = vec2f(base.x * cj - base.y * sj, base.x * sj + base.y * cj);
   child.pos = pt.pos + dir * (p.radius * 1.05);
   // Buds start at rest so they accrete onto the parent rather than drifting off.
   child.vel = pt.vel * 0.1;
