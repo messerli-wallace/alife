@@ -95,9 +95,14 @@ pub const OFF_B2: usize = OFF_W2 + BRAIN_HIDDEN * BRAIN_OUT;
 /// Optional second hidden layer (same width), only used when `OFF_LAYERS` is on.
 pub const OFF_W3: usize = OFF_B2 + BRAIN_OUT;
 pub const OFF_B3: usize = OFF_W3 + BRAIN_HIDDEN * BRAIN_HIDDEN;
+/// Aim vector: three softmax weights, so a cell writes into and reads from a
+/// mixture of channels rather than a single one.
+pub const OFF_AIM1: usize = OFF_B3 + BRAIN_HIDDEN;
+pub const OFF_AIM2: usize = OFF_AIM1 + 1;
+pub const OFF_AIM3: usize = OFF_AIM1 + 2;
 
 /// Number of genome floats that carry meaning (the rest of the stride is pad).
-pub const GENOME_USED: usize = OFF_B3 + BRAIN_HIDDEN;
+pub const GENOME_USED: usize = OFF_AIM3 + 1;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 

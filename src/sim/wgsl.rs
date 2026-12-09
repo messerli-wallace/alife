@@ -36,6 +36,9 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("OFF_WIDTH", OFF_WIDTH);
     c!("OFF_LAYERS", OFF_LAYERS);
     c!("OFF_AIM", OFF_AIM);
+    c!("OFF_AIM1", OFF_AIM1);
+    c!("OFF_AIM2", OFF_AIM2);
+    c!("OFF_AIM3", OFF_AIM3);
     c!("OFF_CHEM_E", OFF_CHEM_E);
     c!("OFF_CHEM_V", OFF_CHEM_V);
     c!("OFF_SPLIT", OFF_SPLIT);

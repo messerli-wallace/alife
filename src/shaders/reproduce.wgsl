@@ -27,6 +27,7 @@
 @group(0) @binding(11) var<storage, read_write> chem: array<vec4f>;
 /// Sense radius, seeded for the child so its first ticks are not blind.
 @group(0) @binding(12) var<storage, read_write> sense_range: array<f32>;
+@group(0) @binding(13) var<storage, read_write> aim: array<vec4f>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -100,7 +101,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       var w = G(src + g);
       if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY
           && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS
-          && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT && g != OFF_RANGE) {
+          && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT && g != OFF_RANGE
+          && g != OFF_AIM1 && g != OFF_AIM2 && g != OFF_AIM3) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -179,6 +181,22 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     ));
     setG(dst + OFF_RANGE, clamp(
       G(src + OFF_RANGE) + (rand01(hash_u32(rng ^ 0x6E29u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    // Aim mixture: three weights, normalised in the brain when used.
+    setG(dst + OFF_AIM1, clamp(
+      G(src + OFF_AIM1) + (rand01(hash_u32(rng ^ 0x1C8Fu)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_AIM2, clamp(
+      G(src + OFF_AIM2) + (rand01(hash_u32(rng ^ 0x2D71u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
+    setG(dst + OFF_AIM3, clamp(
+      G(src + OFF_AIM3) + (rand01(hash_u32(rng ^ 0x3E53u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
       0.0,
       1.0,
     ));
@@ -266,6 +284,12 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     split,
   );
   sense_range[child_slot] = 1.0 + 7.0 * clamp(G(gbase + OFF_RANGE), 0.0, 1.0);
+  aim[child_slot] = vec4f(
+    G(gbase + OFF_AIM1),
+    G(gbase + OFF_AIM2),
+    G(gbase + OFF_AIM3),
+    0.0,
+  );
 }
 
 

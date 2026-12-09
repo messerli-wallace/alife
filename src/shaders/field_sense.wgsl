@@ -20,6 +20,8 @@
 @group(0) @binding(6) var<storage, read> intent: array<vec4f>;
 @group(0) @binding(7) var<storage, read> chem: array<vec4f>;
 @group(0) @binding(8) var<storage, read> sense_range: array<f32>;
+/// Normalised aim mixture over the three free channels.
+@group(0) @binding(9) var<storage, read> aim: array<vec4f>;
 
 fn at(cell: u32, ch: u32) -> f32 {
   return field[cell * FIELD_CHANNELS + ch];
@@ -152,7 +154,30 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   if (p.energy_emit > 0.5) {
     emit_ch = CH_FOOD;
   }
-  splat(pos, emit_ch, emit);
+  if (p.channel_mode > 0.5) {
+    // Aim vector: write into a mixture of the three free channels, weighted by
+    // the softmax of the aim genes. A cell can therefore shape several channels
+    // at once instead of committing to a single one.
+    let a = aim[idx];
+    let tot = max(a.x + a.y + a.z, 1e-3);
+    splat(pos, 4u, emit * (a.x / tot));
+    splat(pos, 5u, emit * (a.y / tot));
+    splat(pos, 6u, emit * (a.z / tot));
+    // Absorb the same mixture. Chemistry is per cell, so the same field can be
+    // food for one lineage and poison for another.
+    let c1 = sample_f(pos, 4u);
+    let c2 = sample_f(pos, 5u);
+    let c3 = sample_f(pos, 6u);
+    let u1 = min(c1, c1 * p.signal_uptake * p.dt);
+    let u2 = min(c2, c2 * p.signal_uptake * p.dt);
+    let u3 = min(c3, c3 * p.signal_uptake * p.dt);
+    splat(pos, 4u, -u1);
+    splat(pos, 5u, -u2);
+    splat(pos, 6u, -u3);
+    pt.energy += (u1 + u2 + u3) * p.uptake_gain * chem_e;
+  } else {
+    splat(pos, emit_ch, emit);
+  }
   // Contact glue: a short-range attractant that only reaches a cell or two, so
   // it acts like adhesion rather than chemotaxis.
   if (p.glue_rate > 0.0) {
@@ -173,14 +198,13 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy -= pt.emit * intent[idx].w * p.signal_cost * p.dt;
 
   // Absorb the aim channel. Chemistry decides whether that is food or heat.
-  let eaten_here = select(
-    select(signal_here, colour_here, p.colour_gain > 0.0),
-    colour_here,
-    p.channel_mode > 0.5,
-  );
-  let uptake = min(eaten_here, eaten_here * p.signal_uptake * p.dt);
-  splat(pos, emit_ch, -uptake);
-  pt.energy += uptake * p.uptake_gain * chem_e;
+  // In channel mode the mixture above already did the absorbing.
+  if (p.channel_mode < 0.5) {
+    let eaten_here = select(signal_here, colour_here, p.colour_gain > 0.0);
+    let uptake = min(eaten_here, eaten_here * p.signal_uptake * p.dt);
+    splat(pos, emit_ch, -uptake);
+    pt.energy += uptake * p.uptake_gain * chem_e;
+  }
 
   particles[idx] = pt;
 

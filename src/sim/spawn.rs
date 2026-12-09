@@ -144,6 +144,9 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     // Chemistry starts as the harmless default: aim at the lineage's own
     // colour, absorb it as food, be attracted by it, split evenly.
     g[OFF_AIM] = rng.range(0.0, 0.999);
+    g[OFF_AIM1] = rng.range(0.0, 1.0);
+    g[OFF_AIM2] = rng.range(0.0, 1.0);
+    g[OFF_AIM3] = rng.range(0.0, 1.0);
     g[OFF_CHEM_E] = 1.0;
     g[OFF_CHEM_V] = 1.0;
     g[OFF_SPLIT] = 0.5;
