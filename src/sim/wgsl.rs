@@ -42,6 +42,7 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("OFF_CHEM1", OFF_CHEM1);
     c!("OFF_CHEM2", OFF_CHEM2);
     c!("OFF_CHEM3", OFF_CHEM3);
+    c!("OFF_SETTLE", OFF_SETTLE);
     c!("OFF_CHEM_E", OFF_CHEM_E);
     c!("OFF_CHEM_V", OFF_CHEM_V);
     c!("OFF_SPLIT", OFF_SPLIT);

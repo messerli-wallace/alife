@@ -149,7 +149,7 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     G(base + OFF_AIM1),
     G(base + OFF_AIM2),
     G(base + OFF_AIM3),
-    0.0,
+    clamp(G(base + OFF_SETTLE), 0.0, 1.0),
   );
   chem2[i] = vec4f(
     clamp(G(base + OFF_CHEM1), -1.0, 1.0),
@@ -157,11 +157,13 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     clamp(G(base + OFF_CHEM3), -1.0, 1.0),
     0.0,
   );
+  // Preserve the accumulated settle time (w) rather than resetting it.
+  let settled = chem3[i].w;
   chem3[i] = vec4f(
     clamp(G(base + OFF_CHEM1 + 3), -1.0, 1.0),
     clamp(G(base + OFF_CHEM1 + 4), -1.0, 1.0),
     clamp(G(base + OFF_CHEM1 + 5), -1.0, 1.0),
-    0.0,
+    settled,
   );
   hidden[i] = vec4f(h[0], h[1], h[2], h[3]);
 }

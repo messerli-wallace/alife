@@ -105,7 +105,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
           && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS
           && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT && g != OFF_RANGE
           && g != OFF_AIM1 && g != OFF_AIM2 && g != OFF_AIM3
-          && g != OFF_CHEM1 && g != OFF_CHEM2 && g != OFF_CHEM3) {
+          && g != OFF_CHEM1 && g != OFF_CHEM2 && g != OFF_CHEM3 && g != OFF_SETTLE) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -219,6 +219,11 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       -1.0,
       1.0,
     ));
+    setG(dst + OFF_SETTLE, clamp(
+      G(src + OFF_SETTLE) + (rand01(hash_u32(rng ^ 0x8D41u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      0.0,
+      1.0,
+    ));
     // Fidelity drifts rarely: a trait that sets the error rate cannot itself
     // mutate as fast as the errors it controls, or it could never hold a value.
     if (rand01(hash_u32(rng ^ 0x71F1u)) < 0.01) {
@@ -313,7 +318,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     G(gbase + OFF_AIM1),
     G(gbase + OFF_AIM2),
     G(gbase + OFF_AIM3),
-    0.0,
+    clamp(G(gbase + OFF_SETTLE), 0.0, 1.0),
   );
   chem2[child_slot] = vec4f(
     clamp(G(gbase + OFF_CHEM1), -1.0, 1.0),

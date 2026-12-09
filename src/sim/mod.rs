@@ -523,7 +523,7 @@ impl Sim {
             device,
             "field_sense",
             &shader_source("field_sense", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), r(2), w(3), w(4), w(5), r(6), r(7), r(8), r(9), r(10), r(11)],
+            &[u(0), w(1), r(2), w(3), w(4), w(5), r(6), r(7), r(8), r(9), r(10), w(11)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),

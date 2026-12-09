@@ -23,7 +23,7 @@
 /// Normalised aim mixture over the three free channels.
 @group(0) @binding(9) var<storage, read> aim: array<vec4f>;
 @group(0) @binding(10) var<storage, read> chem2: array<vec4f>;
-@group(0) @binding(11) var<storage, read> chem3: array<vec4f>;
+@group(0) @binding(11) var<storage, read_write> chem3: array<vec4f>;
 
 fn at(cell: u32, ch: u32) -> f32 {
   return field[cell * FIELD_CHANNELS + ch];
@@ -98,6 +98,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // experience different densities, which is what makes a body of one lineage
   // outperform a mixed crowd.
   var own_phi = 0.0;
+  var settle_gene = 1.0;
+  var settled = chem3[idx].w;
   if (p.channel_mode > 0.5) {
     // φ of the cell's own aim mixture: > 0 means it is inside its own domain.
     let aw = aim[idx];
@@ -105,7 +107,17 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     own_phi = (sample_f(pos, 4u) * aw.x
              + sample_f(pos, 5u) * aw.y
              + sample_f(pos, 6u) * aw.z) / tot;
+    settle_gene = clamp(aw.w, 0.0, 1.0);
   }
+  // Commitment accumulates while inside your own territory and decays outside:
+  // a lineage that stays put compounds its advantage.
+  let is_in = p.channel_mode > 0.5 && own_phi > 0.05;
+  if (is_in) {
+    settled = min(settled + p.dt, 20.0);
+  } else {
+    settled = max(settled - p.dt, 0.0);
+  }
+  chem3[idx] = vec4f(chem3[idx].x, chem3[idx].y, chem3[idx].z, settled);
 
   // Phase field and its interface. φ = +1 inside a domain, −1 outside, so φ = 0
   // is the boundary; −φ∇φ = −½∇(φ²) pulls cells toward it from both sides.
@@ -143,7 +155,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let inside = p.channel_mode < 0.5 || own_phi > 0.05;
   let bonus = select(
     1.0,
-    min(1.0 + p.quorum_gain * signal_here, 4.0),
+    min(1.0 + p.quorum_gain * signal_here, 4.0) * (1.0 + p.settle_bonus * settled),
     inside,
   );
   pt.energy += bite * p.food_energy * bonus;
@@ -281,7 +293,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // Motility is gated by territory: inside your own +φ region the cell slows
   // sharply (settled interior), outside it stays fast (roaming exterior). That
   // lets one population hold both a mass and the ability to disperse.
-  let settle = select(1.0, 1.0 / (1.0 + p.settle_slow), inside);
+  let settle = select(1.0, 1.0 / (1.0 + p.settle_slow * settle_gene), inside);
   accel[idx] += (vec2f(gx, gy) * crawl + social + pressure + membrane + aim_force) * settle;
 
   perception[idx * PERCEPTION_STRIDE] = vec4f(

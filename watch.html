@@ -22,13 +22,13 @@
 </head>
 <body>
   <header>
-    <h1>ALIFE — SETTLE GATING · 300 K SLOTS · 150 K TICKS</h1>
-    <p>20 s · 60 fps · cells slow inside their own +φ territory, fast outside</p>
-    <p class="hint">Mean 4.1 → 4.6 and F<sub>ST</sub> 0.31 → 0.35 versus ungated: both up, modestly.</p>
+    <h1>ALIFE — HERITABLE SETTLE · 300 K SLOTS</h1>
+    <p>20 s · 60 fps · settle strength is a gene; commitment compounds with time</p>
+    <p class="hint">Bodies grow with time (7.6 → 9.2 → 9.9 over 150k) while F<sub>ST</sub> falls (0.31 → 0.19).</p>
     <p id="err">Could not load the clip in this browser — tell the agent and it will re-encode.</p>
   </header>
   <div class="stage">
-    <video id="v" src="alife-settle300k-720.mp4" controls autoplay muted loop playsinline></video>
+    <video id="v" src="alife-commit300k-720.mp4" controls autoplay muted loop playsinline></video>
   </div>
 <script>
   const v = document.getElementById('v');

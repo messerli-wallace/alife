@@ -105,9 +105,11 @@ pub const OFF_AIM3: usize = OFF_AIM1 + 2;
 pub const OFF_CHEM1: usize = OFF_AIM3 + 1;
 pub const OFF_CHEM2: usize = OFF_CHEM1 + 1;
 pub const OFF_CHEM3: usize = OFF_CHEM1 + 2;
+/// How strongly this lineage settles inside its own territory (0..1).
+pub const OFF_SETTLE: usize = OFF_CHEM1 + 6;
 
 /// Number of genome floats that carry meaning (the rest of the stride is pad).
-pub const GENOME_USED: usize = OFF_CHEM1 + 6;
+pub const GENOME_USED: usize = OFF_SETTLE + 1;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 
@@ -303,6 +305,7 @@ pub struct SimConfig {
     pub phase_mean_rate: f32,
     /// How much slower a cell moves inside its own +φ territory.
     pub settle_slow: f32,
+    pub settle_bonus: f32,
     pub _padq0: f32,
     pub _padq1: f32,
     pub _padq2: f32,
@@ -470,6 +473,7 @@ impl Default for SimConfig {
             membrane_cost: 0.0,
             phase_mean_rate: 1.0,
             settle_slow: 0.0,
+            settle_bonus: 0.0,
             _padq0: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
@@ -725,7 +729,7 @@ pub struct SimParams {
     pub phase_mean_rate: f32,
     /// How much slower a cell moves inside its own +φ territory.
     pub settle_slow: f32,
-    pub _padq3: f32,
+    pub settle_bonus: f32,
     pub _padq4: f32,
     pub _padq5: f32,
     pub _padq6: f32,
@@ -867,7 +871,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("membrane_cost", "f32"),
     ("phase_mean_rate", "f32"),
     ("settle_slow", "f32"),
-    ("_padq3", "f32"),
+    ("settle_bonus", "f32"),
     ("_padq4", "f32"),
     ("_padq5", "f32"),
     ("_padq6", "f32"),
@@ -994,7 +998,7 @@ impl SimParams {
             membrane_cost: cfg.membrane_cost.max(0.0),
             phase_mean_rate: cfg.phase_mean_rate.clamp(0.0, 1.0),
             settle_slow: cfg.settle_slow.max(0.0),
-            _padq3: 0.0,
+            settle_bonus: cfg.settle_bonus.max(0.0),
             _padq4: 0.0,
             _padq5: 0.0,
             _padq6: 0.0,
