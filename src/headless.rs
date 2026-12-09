@@ -169,23 +169,38 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
             shell_sum += rg / (0.5 * (k).sqrt() * cfg.radius as f64);
             shell_n += 1.0;
         }
-        // Lumen test: radial profile. A uniform disc puts ~9% of its particles
-        // inside 30% of its radius; an empty core puts ~0%. R is the RMS radius,
-        // which (unlike the farthest particle) is not inflated by one outlier.
+        // Lumen test, elongation-invariant: Mahalanobis radius (using the body's
+        // own covariance) removes the bias that made a filament look hollow. A
+        // uniform filled ellipse puts ~9% of its particles inside 30% of its
+        // maximum Mahalanobis radius; an empty core puts ~0%.
         if members.len() >= 50 {
-            let rms = (r / k).sqrt();
-            if rms > 1e-9 {
+            let (mut sxx, mut sxy, mut syy) = (0.0f64, 0.0f64, 0.0f64);
+            for &i in members {
+                let dx = alive[i].pos[0] as f64 - cx;
+                let dy = alive[i].pos[1] as f64 - cy;
+                sxx += dx * dx;
+                sxy += dx * dy;
+                syy += dy * dy;
+            }
+            sxx /= k;
+            sxy /= k;
+            syy /= k;
+            let det = sxx * syy - sxy * sxy;
+            if det > 1e-18 {
+                let inv = 1.0 / det;
                 let mut inner = 0.0f64;
                 for &i in members {
                     let dx = alive[i].pos[0] as f64 - cx;
                     let dy = alive[i].pos[1] as f64 - cy;
-                    if (dx * dx + dy * dy).sqrt() < 0.3 * rms {
+                    // Mahalanobis distance squared.
+                    let d2 = (syy * dx * dx - 2.0 * sxy * dx * dy + sxx * dy * dy) * inv;
+                    if d2.sqrt() < 0.6 {
                         inner += 1.0;
                     }
                 }
                 let frac = inner / k;
                 inner_fracs.push(frac);
-                if frac < 0.03 {
+                if frac < 0.05 {
                     hollow += 1;
                 }
             }
