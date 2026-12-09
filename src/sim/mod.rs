@@ -5,6 +5,7 @@
 //! rendering. Tick order matters and is documented in [`Sim::tick`].
 
 pub mod spawn;
+pub mod state;
 pub mod wgsl;
 
 use crate::config::{

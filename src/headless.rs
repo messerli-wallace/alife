@@ -258,6 +258,12 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     );
 
     let mut sim = Sim::new(&gpu, cfg.clone());
+    if let Some(path) = &args.load {
+        match sim.load_state(path) {
+            Ok(()) => println!("loaded {path}"),
+            Err(e) => return Err(anyhow::anyhow!("load failed: {e}")),
+        }
+    }
     let frames = args.frames.unwrap_or(2000);
     let every = args.stats_every.unwrap_or(60).max(1);
     // Body analysis walks the whole population on the CPU, so sample it far less
@@ -269,6 +275,17 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
     for i in 0..frames {
         for _ in 0..cfg.substeps.max(1) {
             sim.tick();
+        }
+        if let Some(every_save) = args.save_every {
+            if (i + 1) % every_save.max(1) as u64 == 0 {
+                let dir = args.save_dir.clone().unwrap_or_else(|| ".".to_string());
+                let _ = std::fs::create_dir_all(&dir);
+                let path = format!("{dir}/state-{:08}.bin", i + 1);
+                match sim.save_state(&path) {
+                    Ok(()) => println!("saved {path}"),
+                    Err(e) => eprintln!("save failed: {e}"),
+                }
+            }
         }
         if (i + 1) % every == 0 {
             if let Some(s) = sim.read_stats() {
