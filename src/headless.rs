@@ -25,6 +25,9 @@ struct BodyStats {
     mean_size: f32,
     max_size: usize,
     mean_gyration: f32,
+    /// Size-weighted hollowness of bodies with >= 20 members: ~1 filled disc,
+    /// >1.5 a shell.
+    shell: f32,
     fst_crawl: f32,
     fst_diet: f32,
 }
@@ -110,6 +113,7 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
     let mut within_d = 0.0f64;
     let mut sizes = Vec::with_capacity(groups.len());
     let mut gyr = 0.0f64;
+    let (mut shell_sum, mut shell_n) = (0.0f64, 0.0f64);
     for members in groups.values() {
         let k = members.len() as f64;
         let (mut cx, mut cy, mut cc, mut cd) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
@@ -133,6 +137,13 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
             within_d += dd * dd;
         }
         gyr += (r / k).sqrt() * k; // size-weighted
+        // Hollowness: a filled disc of k particles has r_g ~ 0.5*sqrt(k)*radius;
+        // a ring at radius R has r_g ~ R. Ratio ~1 = disc, >1.5 = shell.
+        if members.len() >= 20 {
+            let rg = (r / k).sqrt();
+            shell_sum += rg / (0.5 * (k).sqrt() * cfg.radius as f64);
+            shell_n += 1.0;
+        }
         sizes.push(members.len());
     }
     within_c /= n as f64;
@@ -151,6 +162,11 @@ fn analyse_bodies(cfg: &SimConfig, ps: &[Particle]) -> Option<BodyStats> {
         mean_size: n as f32 / sizes.len().max(1) as f32,
         max_size: sizes.iter().copied().max().unwrap_or(0),
         mean_gyration: (gyr / n as f64) as f32,
+        shell: if shell_n > 0.0 {
+            (shell_sum / shell_n) as f32
+        } else {
+            0.0
+        },
         fst_crawl: fst(within_c, vc_total),
         fst_diet: fst(within_d, vd_total),
     })
@@ -301,9 +317,15 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     if let Some(b) = analyse_bodies(&cfg, &parts) {
         println!(
-            "bodies: {}  mean size {:.1}  largest {}  mean radius {:.4}  \
+            "bodies: {}  mean size {:.1}  largest {}  mean radius {:.4}  shell {:.2}  \
              Fst(crawl) {:.2}  Fst(diet) {:.2}",
-            b.bodies, b.mean_size, b.max_size, b.mean_gyration, b.fst_crawl, b.fst_diet
+            b.bodies,
+            b.mean_size,
+            b.max_size,
+            b.mean_gyration,
+            b.shell,
+            b.fst_crawl,
+            b.fst_diet
         );
     }
 

@@ -239,6 +239,22 @@ pub struct SimConfig {
     /// Energy recovered per unit of colour channel absorbed. 1.0 makes recycling
     /// lossless; below that, sharing is a real cost to the sharer.
     pub uptake_gain: f32,
+    /// Crowding pressure: force per unit of excess own-channel density, down the
+    /// density gradient. Without it a clump is a compressible wave; with it the
+    /// interior is pushed to the rim, which is what gives a body a boundary.
+    pub pressure: f32,
+    /// Density above which pressure applies.
+    pub pressure_rho: f32,
+    /// Emission stops as the local field approaches this concentration. Interior
+    /// cells then go quiet while the rim keeps emitting, so the attractant peaks
+    /// at the boundary and cells pile there instead of at the centre. 0 = off.
+    pub emit_quorum: f32,
+    /// Constant emission into the short-range channel (1): contact adhesion.
+    pub glue_rate: f32,
+    /// Concentration at which taxis flips from attraction to repulsion. Cells
+    /// settle on that isocontour, which is a boundary layer rather than a filled
+    /// blob. 0 = plain monotonic attraction.
+    pub taxis_star: f32,
     /// Energy cost per unit of signal emitted — what makes silence viable.
     pub signal_cost: f32,
     /// Predation: energy per second an attacker can drain at full attack intent.
@@ -386,6 +402,11 @@ impl Default for SimConfig {
             div_gate: 0.5,
             colour_share: 0.0,
             uptake_gain: 0.0,
+            pressure: 0.0,
+            pressure_rho: 0.2,
+            emit_quorum: 0.0,
+            glue_rate: 0.0,
+            taxis_star: 0.0,
             signal_cost: 0.05,
             predate_rate: 0.35,
             predate_efficiency: 0.45,
@@ -598,8 +619,15 @@ pub struct SimParams {
     pub colour_share: f32,
     /// Energy recovered per unit absorbed from the colour channel.
     pub uptake_gain: f32,
+    pub pressure: f32,
+    pub pressure_rho: f32,
     pub _padc0: f32,
-    pub _padc1: f32,
+    pub glue_rate: f32,
+    pub emit_quorum: f32,
+    /// Isocontour where taxis flips from attraction to repulsion. Cells pile on
+    /// this contour around their own emission peak, which is a boundary layer —
+    /// a membrane — instead of a filled blob. 0 = plain monotonic attraction.
+    pub taxis_star: f32,
     pub field_inv_cell: f32,
     pub diffusion_food: f32,
 
@@ -716,8 +744,12 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("div_gate", "f32"),
     ("colour_share", "f32"),
     ("uptake_gain", "f32"),
+    ("pressure", "f32"),
+    ("pressure_rho", "f32"),
     ("_padc0", "f32"),
-    ("_padc1", "f32"),
+    ("glue_rate", "f32"),
+    ("emit_quorum", "f32"),
+    ("taxis_star", "f32"),
     ("field_inv_cell", "f32"),
     ("diffusion_food", "f32"),
     ("diffusion_signal", "f32"),
@@ -819,8 +851,12 @@ impl SimParams {
             div_gate: cfg.div_gate,
             colour_share: cfg.colour_share.clamp(0.0, 1.0),
             uptake_gain: cfg.uptake_gain.max(0.0),
+            pressure: cfg.pressure,
+            pressure_rho: cfg.pressure_rho,
             _padc0: 0.0,
-            _padc1: 0.0,
+            glue_rate: cfg.glue_rate.max(0.0),
+            emit_quorum: cfg.emit_quorum,
+            taxis_star: cfg.taxis_star.max(0.0),
             field_inv_cell: 1.0 / fgrid.1,
             diffusion_food: cfg.diffusion[0],
 

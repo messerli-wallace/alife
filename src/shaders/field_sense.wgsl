@@ -127,9 +127,22 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let loud = p.signal_basal + (1.0 - p.signal_basal) * intent[idx].w;
   let fed = clamp(food_here / p.food_max, 0.0, 1.0);
   let tracked = loud * (1.0 - p.signal_fed + p.signal_fed * fed);
-  let emit = p.signal_rate * pt.emit * tracked * p.dt;
+  // Quorum-limited emission: once the local field is rich enough, the cell stops
+  // adding to it. Interior cells go quiet, the rim keeps emitting, so the
+  // attractant peaks at the boundary — a shell instead of a filled peak.
+  let quorum = select(
+    1.0,
+    max(0.0, 1.0 - colour_here / max(p.emit_quorum, 1e-3)),
+    p.emit_quorum > 0.0,
+  );
+  let emit = p.signal_rate * pt.emit * tracked * quorum * p.dt;
   let emit_ch = select(CH_SIGNAL, aim_ch, p.colour_gain > 0.0);
   splat(pos, emit_ch, emit);
+  // Contact glue: a short-range attractant that only reaches a cell or two, so
+  // it acts like adhesion rather than chemotaxis.
+  if (p.glue_rate > 0.0) {
+    splat(pos, CH_SIGNAL, p.glue_rate * p.dt);
+  }
   // Toxin is the free byproduct: emitted by everyone, and what a dense clump
   // poisons itself with.
   splat(pos, CH_TOXIN, p.toxin_rate * p.dt);
@@ -146,13 +159,27 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // --- react --------------------------------------------------------------
   let sat = 1.0 / (1.0 + signal_here * p.signal_saturation);
   let csat = 1.0 / (1.0 + colour_here * p.signal_saturation);
+  // Flux-limited taxis: attraction fades as the local field fills, and past
+  // `taxis_star` it turns into repulsion. Cells then stop on an isocontour
+  // around their own emission peak, which is a shell rather than a solid blob.
+  let ctaxis = select(
+    csat,
+    1.0 - colour_here / max(p.taxis_star, 1e-3),
+    p.taxis_star > 0.0,
+  );
   let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
-             + vec2f(cgx, cgy) * (p.colour_gain * chem_v * csat)
+             + vec2f(cgx, cgy) * (p.colour_gain * chem_v * ctaxis)
              - vec2f(tgx, tgy) * p.toxin_repel;
+  // Crowding pressure: above a density threshold, push *down* the density
+  // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it
+  // points inward, so the pressure pushes outward. That is what turns a diffuse
+  // density peak into a shell with a surface.
+  let excess = max(colour_here - p.pressure_rho, 0.0);
+  let pressure = -vec2f(cgx, cgy) * (p.pressure * excess);
   // How hard this lineage chases food is evolvable; moving costs energy.
   let youth = clamp(f32(pt.age) / max(p.crawl_ramp, 1.0), 0.0, 1.0);
   let crawl = p.chemotaxis * (2.0 * pt.crawl) * youth;
-  accel[idx] += vec2f(gx, gy) * crawl + social;
+  accel[idx] += vec2f(gx, gy) * crawl + social + pressure;
 
   perception[idx * PERCEPTION_STRIDE] = vec4f(
     // Field-derived density: how much of this lineage's own channel is here.

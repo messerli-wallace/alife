@@ -39,6 +39,11 @@ OPTIONS:
   --source-amp F       Moving Gaussian energy sources: peak injection/s
   --source-radius F    Source radius in world units
   --source-speed F     Angular speed of the drifting sources
+  --pressure F         Crowding pressure (push down the density gradient)
+  --pressure-rho F     Density above which pressure applies
+  --emit-quorum F      Emission stops near this local concentration (0 = off)
+  --taxis-star F       Concentration where taxis flips to repulsion (0 = off)
+  --glue-rate F        Contact adhesion emitted into the short-range channel
   --div-gate F         Division gate threshold (default 0.5)
   --fidelity-cost F    Energy per division per unit of copy fidelity
   --fidelity-mutation F Fraction of mutation removed at fidelity 1
@@ -92,6 +97,11 @@ pub struct Args {
     pub colour_decay: Option<f32>,
     pub colour_share: Option<f32>,
     pub uptake_gain: Option<f32>,
+    pub pressure: Option<f32>,
+    pub pressure_rho: Option<f32>,
+    pub emit_quorum: Option<f32>,
+    pub taxis_star: Option<f32>,
+    pub glue_rate: Option<f32>,
     pub source_amp: Option<f32>,
     pub source_radius: Option<f32>,
     pub source_speed: Option<f32>,
@@ -170,6 +180,11 @@ impl Args {
                 "--colour-share" => a.colour_share = Some(need("--colour-share")?.parse()?),
                 "--uptake-gain" => a.uptake_gain = Some(need("--uptake-gain")?.parse()?),
                 "--source-amp" => a.source_amp = Some(need("--source-amp")?.parse()?),
+                "--pressure" => a.pressure = Some(need("--pressure")?.parse()?),
+                "--pressure-rho" => a.pressure_rho = Some(need("--pressure-rho")?.parse()?),
+                "--emit-quorum" => a.emit_quorum = Some(need("--emit-quorum")?.parse()?),
+                "--taxis-star" => a.taxis_star = Some(need("--taxis-star")?.parse()?),
+                "--glue-rate" => a.glue_rate = Some(need("--glue-rate")?.parse()?),
                 "--source-radius" => a.source_radius = Some(need("--source-radius")?.parse()?),
                 "--source-speed" => a.source_speed = Some(need("--source-speed")?.parse()?),
                 "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
@@ -335,6 +350,21 @@ impl Args {
         }
         if let Some(v) = self.source_amp {
             cfg.source_amp = v;
+        }
+        if let Some(v) = self.pressure {
+            cfg.pressure = v;
+        }
+        if let Some(v) = self.pressure_rho {
+            cfg.pressure_rho = v;
+        }
+        if let Some(v) = self.emit_quorum {
+            cfg.emit_quorum = v;
+        }
+        if let Some(v) = self.taxis_star {
+            cfg.taxis_star = v;
+        }
+        if let Some(v) = self.glue_rate {
+            cfg.glue_rate = v;
         }
         if let Some(v) = self.source_radius {
             cfg.source_radius = v;

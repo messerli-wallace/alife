@@ -209,9 +209,17 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
 
   var child: Particle;
   // Bud outward, in a random direction, so a colony grows at its edge rather
-  // than filling in its own interior.
+  // than filling in its own interior. If the cell can sense a density gradient
+  // it buds *down* it — i.e. away from the body, extending the rim instead of
+  // packing the core.
   let ang = rand01(hash_u32(pt.seed ^ 0x11u)) * 6.2831853;
-  child.pos = pt.pos + vec2f(cos(ang), sin(ang)) * (p.radius * 1.05);
+  var dir = vec2f(cos(ang), sin(ang));
+  let cg = perception[i * PERCEPTION_STRIDE + 5u].xy;
+  let cgl = length(cg);
+  if (cgl > 1e-6) {
+    dir = -cg / cgl;
+  }
+  child.pos = pt.pos + dir * (p.radius * 1.05);
   // Buds start at rest so they accrete onto the parent rather than drifting off.
   child.vel = pt.vel * 0.1;
   // How the estate is split is a trait: a lineage can favour small cheap
