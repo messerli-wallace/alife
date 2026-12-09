@@ -313,6 +313,8 @@ pub struct SimConfig {
     pub settle_bonus: f32,
     /// Energy per second paid for being outside the lineage's own +φ domain.
     pub outside_cost: f32,
+    /// Deadband on a clade field's mean; mass beyond it is removed.
+    pub phase_band: f32,
     pub _padq0: f32,
     pub _padq1: f32,
     pub _padq2: f32,
@@ -482,6 +484,7 @@ impl Default for SimConfig {
             settle_slow: 0.0,
             settle_bonus: 0.0,
             outside_cost: 0.0,
+            phase_band: 0.0,
             _padq0: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
@@ -740,9 +743,14 @@ pub struct SimParams {
     pub settle_bonus: f32,
     /// Energy per second paid for being outside the lineage's own +φ domain.
     pub outside_cost: f32,
+    /// Deadband on a clade field's mean; mass beyond it is removed.
+    pub phase_band: f32,
     pub _padq5: f32,
     pub _padq6: f32,
     pub _padq7: f32,
+    pub _padq8: f32,
+    pub _padq9: f32,
+    pub _padq10: f32,
     pub _padp0: f32,
     pub _padp1: f32,
     pub _padp2: f32,
@@ -882,9 +890,13 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("settle_slow", "f32"),
     ("settle_bonus", "f32"),
     ("outside_cost", "f32"),
+    ("phase_band", "f32"),
     ("_padq5", "f32"),
     ("_padq6", "f32"),
     ("_padq7", "f32"),
+    ("_padq8", "f32"),
+    ("_padq9", "f32"),
+    ("_padq10", "f32"),
     ("_padp0", "f32"),
     ("_padp1", "f32"),
     ("_padp2", "f32"),
@@ -1009,9 +1021,13 @@ impl SimParams {
             settle_slow: cfg.settle_slow.max(0.0),
             settle_bonus: cfg.settle_bonus.max(0.0),
             outside_cost: cfg.outside_cost.max(0.0),
+            phase_band: cfg.phase_band.max(0.0),
             _padq5: 0.0,
             _padq6: 0.0,
             _padq7: 0.0,
+            _padq8: 0.0,
+            _padq9: 0.0,
+            _padq10: 0.0,
             _padp0: 0.0,
             _padp1: 0.0,
             _padp2: 0.0,
@@ -1064,6 +1080,7 @@ impl SimParams {
         }
     }
 }
+
 
 
 

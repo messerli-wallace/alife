@@ -120,12 +120,15 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
       var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
       out += fixed(atomicLoad(&delta[d]));
+      // Per-clade mass conservation with a deadband: remove only the mass that
+      // pushes a field's mean outside ±phase_band. A full-mean projection drains
+      // every positive domain a little each tick, which is why territories shrank
+      // over long runs.
       let mean = f32(bitcast<i32>(atomicLoad(&phase_acc[ch - CH_CLADE0])))
                * (1.0 / PHASE_SUM_SCALE) / max(f32(p.field_cells), 1.0);
-      // Partial projection: 1.0 pins the mean (and caps total domain mass, so a
-      // clade cannot grow); 0.0 lets each patch set its own size against the
-      // field's decay, so a clade can hold several bounded patches.
-      out -= mean * p.phase_mean_rate;
+      let over = max(abs(mean) - p.phase_band, 0.0);
+      let sgn = select(-1.0, 1.0, mean >= 0.0);
+      out -= sgn * over * p.phase_mean_rate;
       field_out[d] = clamp(out, -0.6, 0.6);
       continue;
     }
