@@ -306,6 +306,8 @@ pub struct SimConfig {
     /// How much slower a cell moves inside its own +φ territory.
     pub settle_slow: f32,
     pub settle_bonus: f32,
+    /// Energy per second paid for being outside the lineage's own +φ domain.
+    pub outside_cost: f32,
     pub _padq0: f32,
     pub _padq1: f32,
     pub _padq2: f32,
@@ -474,6 +476,7 @@ impl Default for SimConfig {
             phase_mean_rate: 1.0,
             settle_slow: 0.0,
             settle_bonus: 0.0,
+            outside_cost: 0.0,
             _padq0: 0.0,
             _padq1: 0.0,
             _padq2: 0.0,
@@ -730,7 +733,8 @@ pub struct SimParams {
     /// How much slower a cell moves inside its own +φ territory.
     pub settle_slow: f32,
     pub settle_bonus: f32,
-    pub _padq4: f32,
+    /// Energy per second paid for being outside the lineage's own +φ domain.
+    pub outside_cost: f32,
     pub _padq5: f32,
     pub _padq6: f32,
     pub _padq7: f32,
@@ -872,7 +876,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("phase_mean_rate", "f32"),
     ("settle_slow", "f32"),
     ("settle_bonus", "f32"),
-    ("_padq4", "f32"),
+    ("outside_cost", "f32"),
     ("_padq5", "f32"),
     ("_padq6", "f32"),
     ("_padq7", "f32"),
@@ -999,7 +1003,7 @@ impl SimParams {
             phase_mean_rate: cfg.phase_mean_rate.clamp(0.0, 1.0),
             settle_slow: cfg.settle_slow.max(0.0),
             settle_bonus: cfg.settle_bonus.max(0.0),
-            _padq4: 0.0,
+            outside_cost: cfg.outside_cost.max(0.0),
             _padq5: 0.0,
             _padq6: 0.0,
             _padq7: 0.0,

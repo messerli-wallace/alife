@@ -184,6 +184,9 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     let gpu = Gpu::new(Backend::parse(args.backend.as_deref().unwrap_or("auto"))?)?;
     let mut sim = Sim::new(&gpu, cfg.clone());
+    // Cached HUD field means, refreshed occasionally (per-frame readbacks leak
+    // staging buffers and eventually lose the device).
+    let mut hud_field = (0.0f32, 0.0f32, 0.0f32);
     if let Some(path) = &args.load {
         sim.load_state(path)?;
         println!("loaded {path}");
@@ -362,7 +365,10 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
         // --- HUD ----------------------------------------------------------
         let t = f as f32 / frames.max(1) as f32;
-        let (food, signal, toxin) = sim.read_field_means();
+        if f % 30 == 0 {
+            hud_field = sim.read_field_means();
+        }
+        let (food, signal, toxin) = hud_field;
         let s = 3;
         let cell = 6 * s; // glyph advance in pixels
         let pad = 30;

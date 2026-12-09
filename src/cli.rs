@@ -74,6 +74,7 @@ pub struct Args {
     pub phase_mean_rate: Option<f32>,
     pub settle_slow: Option<f32>,
     pub settle_bonus: Option<f32>,
+    pub outside_cost: Option<f32>,
     pub save_every: Option<u32>,
     pub save_dir: Option<String>,
     pub load: Option<String>,
@@ -171,6 +172,7 @@ impl Args {
                 }
                 "--settle-slow" => a.settle_slow = Some(need("--settle-slow")?.parse()?),
                 "--settle-bonus" => a.settle_bonus = Some(need("--settle-bonus")?.parse()?),
+                "--outside-cost" => a.outside_cost = Some(need("--outside-cost")?.parse()?),
                 "--save-every" => a.save_every = Some(need("--save-every")?.parse()?),
                 "--save-dir" => a.save_dir = Some(need("--save-dir")?),
                 "--load" => a.load = Some(need("--load")?),
@@ -311,6 +313,9 @@ impl Args {
         }
         if let Some(v) = self.settle_bonus {
             cfg.settle_bonus = v;
+        }
+        if let Some(v) = self.outside_cost {
+            cfg.outside_cost = v;
         }
         if let Some(n) = self.particles {
             cfg.max_particles = n.max(1);

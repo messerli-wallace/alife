@@ -165,6 +165,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy += bite * p.food_energy * bonus;
   if (p.channel_mode > 0.5) {
     pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
+    // Being outside your own domain costs energy: territory loss is lethal, not
+    // merely unrewarded. Ramped by commitment, so a newborn or a roamer that has
+    // not built a territory is not killed before domains can exist.
+    if (own_phi <= 0.05) {
+      pt.energy -= p.outside_cost * min(settled / 5.0, 1.0) * p.dt;
+    }
   }
 
   splat(pos, CH_FOOD, -bite);
