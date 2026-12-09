@@ -1,0 +1,489 @@
+// `alife neural`: an evolution sim built to Fraser Price's published spec.
+//
+// Particles never touch. A G x G x 32 field is the only medium: each particle
+// absorbs from it, is pushed or pulled by what it absorbs, and writes energy
+// back into it. What absorbing a channel does (energy gained or lost, push or
+// pull, how fast) is a heritable per-particle "chemistry". A recurrent net with
+// an evolvable number of active units reads the field and decides when to
+// split, how much the child gets, and where (which channel mix) and how much
+// energy to write. Random newcomers spawn every tick. Nothing else is coded:
+// no roles for channels, no cohesion, no fitness -- only death.
+
+const F: u32 = 32u;          // field channels
+const H: u32 = 32u;          // max hidden units
+const NIN: u32 = 100u;       // inputs: 32 values, 64 grads, energy, noise, bias, age
+const L1: u32 = 132u;        // NIN + H, halves per W1 row
+const L1W: u32 = 66u;        // words per W1 row
+const NOUT: u32 = 36u;       // split, share, write gate, write amount, 32 aim logits
+const L2W: u32 = 17u;        // words per W2 row: 32 weights + bias + pad
+const OFF_W2: u32 = 2112u;   // = H * L1W
+const OFF_CHEM: u32 = 2724u; // = OFF_W2 + NOUT * L2W
+const OFF_TRAIT: u32 = 2772u;// = OFF_CHEM + 48
+const GW: u32 = 2776u;       // words per genome (two f16 per word)
+const FIX: f32 = 65536.0;
+const INV_FIX: f32 = 1.0 / 65536.0;
+const ACT: u32 = 36u;        // cached net outputs per particle
+
+struct Params {
+  n: u32, res: u32, tick: u32, seed: u32,
+  cell: f32, noise: f32, max_speed: f32, damping: f32,
+  move_gain: f32, absorb_max: f32, absorb_eff: f32, upkeep: f32,
+  brain_cost: f32, move_cost: f32, write_max: f32, write_eff: f32,
+  div_min: f32, div_cost: f32, fid_cost: f32, mut_rate: f32,
+  mut_scale: f32, init_w: f32, sun_cap: f32, lifespan: u32,
+  spawn_n: u32, spawn_e: f32, think_every: u32, per_buf: u32,
+  n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
+  floor: f32, push_scale: f32, _p2: f32, _p3: f32,
+  src: array<vec4f, 16>,     // x, y (world), radius, amplitude
+  src_ch: array<vec4u, 4>,   // channel each source feeds
+  diff: array<vec4f, 8>,
+  decay: array<vec4f, 8>,
+};
+
+struct Particle {
+  pos: vec2f,
+  vel: vec2f,
+  energy: f32,
+  age: u32,
+  alive: u32,
+  colour: u32,
+};
+
+@group(0) @binding(0) var<uniform> p: Params;
+@group(0) @binding(1) var<storage, read_write> particles: array<Particle>;
+@group(0) @binding(2) var<storage, read_write> hidden: array<f32>;
+@group(0) @binding(3) var<storage, read_write> act: array<f32>;
+@group(0) @binding(4) var<storage, read> field: array<f32>;
+@group(0) @binding(5) var<storage, read_write> field_next: array<f32>;
+@group(0) @binding(6) var<storage, read_write> delta: array<atomic<i32>>;
+@group(0) @binding(7) var<storage, read_write> stats: array<atomic<u32>>;
+@group(0) @binding(8) var<storage, read_write> g0: array<u32>;
+@group(0) @binding(9) var<storage, read_write> g1: array<u32>;
+@group(0) @binding(10) var<storage, read_write> g2: array<u32>;
+@group(0) @binding(11) var<storage, read_write> g3: array<u32>;
+@group(0) @binding(12) var<storage, read_write> g4: array<u32>;
+@group(0) @binding(13) var<storage, read_write> g5: array<u32>;
+@group(0) @binding(14) var<storage, read_write> g6: array<u32>;
+@group(0) @binding(15) var<storage, read_write> g7: array<u32>;
+
+// --- genome storage: slots are spread over 8 buffers (a binding caps at 2 GB) ---
+fn gw(slot: u32, w: u32) -> u32 {
+  let b = slot / p.per_buf;
+  let o = (slot - b * p.per_buf) * GW + w;
+  switch b {
+    case 0u: { return g0[o]; }
+    case 1u: { return g1[o]; }
+    case 2u: { return g2[o]; }
+    case 3u: { return g3[o]; }
+    case 4u: { return g4[o]; }
+    case 5u: { return g5[o]; }
+    case 6u: { return g6[o]; }
+    default: { return g7[o]; }
+  }
+}
+
+fn gw_set(slot: u32, w: u32, v: u32) {
+  let b = slot / p.per_buf;
+  let o = (slot - b * p.per_buf) * GW + w;
+  switch b {
+    case 0u: { g0[o] = v; }
+    case 1u: { g1[o] = v; }
+    case 2u: { g2[o] = v; }
+    case 3u: { g3[o] = v; }
+    case 4u: { g4[o] = v; }
+    case 5u: { g5[o] = v; }
+    case 6u: { g6[o] = v; }
+    default: { g7[o] = v; }
+  }
+}
+
+fn gh(slot: u32, half: u32) -> f32 {
+  let v = unpack2x16float(gw(slot, half >> 1u));
+  return select(v.x, v.y, (half & 1u) == 1u);
+}
+
+// --- small helpers -------------------------------------------------------------
+fn pcg(v: u32) -> u32 {
+  let s = v * 747796405u + 2891336453u;
+  let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+  return (w >> 22u) ^ w;
+}
+fn rnd(v: u32) -> f32 { return f32(pcg(v) >> 8u) / 16777216.0; }
+fn sigm(x: f32) -> f32 { return 1.0 / (1.0 + exp(-x)); }
+
+fn cidx(x: i32, y: i32) -> u32 {
+  let r = i32(p.res);
+  return u32(clamp(y, 0, r - 1)) * p.res + u32(clamp(x, 0, r - 1));
+}
+fn grid_of(pos: vec2f) -> vec2f { return (pos + vec2f(1.0)) / p.cell - vec2f(0.5); }
+
+fn diff_of(c: u32) -> f32 { return p.diff[c / 4u][c % 4u]; }
+fn decay_of(c: u32) -> f32 { return p.decay[c / 4u][c % 4u]; }
+
+fn sample(g: vec2f, c: u32) -> f32 {
+  let i = vec2i(floor(g));
+  let f = g - floor(g);
+  let a = field[cidx(i.x, i.y) * F + c];
+  let b = field[cidx(i.x + 1, i.y) * F + c];
+  let d = field[cidx(i.x, i.y + 1) * F + c];
+  let e = field[cidx(i.x + 1, i.y + 1) * F + c];
+  return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+
+fn fx(v: f32) -> i32 { return i32(round(v * FIX)); }
+
+// Deposits/removals go to the nearest grid cell (one atomic per channel).
+fn put(g: vec2f, c: u32, amount: f32) {
+  let i = vec2i(round(g));
+  atomicAdd(&delta[cidx(i.x, i.y) * F + c], fx(amount));
+}
+
+fn pack(rgb: vec3f) -> u32 {
+  let c = clamp(rgb, vec3f(0.0), vec3f(1.0)) * 255.0;
+  return u32(c.x) | (u32(c.y) << 8u) | (u32(c.z) << 16u) | (255u << 24u);
+}
+
+// --- field ------------------------------------------------------------------------
+@compute @workgroup_size(64)
+fn field_step(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= p.res * p.res) { return; }
+  let x = i32(id % p.res);
+  let y = i32(id / p.res);
+  let wp = (vec2f(f32(x), f32(y)) + 0.5) * p.cell - vec2f(1.0);
+  let n0 = cidx(x - 1, y) * F;
+  let n1 = cidx(x + 1, y) * F;
+  let n2 = cidx(x, y - 1) * F;
+  let n3 = cidx(x, y + 1) * F;
+  let base = id * F;
+  for (var c = 0u; c < F; c++) {
+    let v = field[base + c];
+    let lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
+    var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
+    field_next[base + c] = out;
+  }
+  // Sunlight: drifting Gaussian sources, each feeding one channel, logistic.
+  for (var s = 0u; s < p.n_src; s++) {
+    let src = p.src[s];
+    let d = wp - src.xy;
+    let g = exp(-dot(d, d) / (src.z * src.z));
+    if (g < 0.01) { continue; }
+    let c = p.src_ch[s / 4u][s % 4u];
+    let v = field_next[base + c];
+    field_next[base + c] = v + src.w * g * max(1.0 - v / p.sun_cap, 0.0);
+  }
+  for (var c = 0u; c < F; c++) {
+    field_next[base + c] = max(field_next[base + c], 0.0);
+  }
+  // Last tick's head count per grid cell, so absorption can be shared fairly.
+  let cc = p.res * p.res * F + id;
+  field_next[cc] = f32(atomicLoad(&delta[cc]));
+}
+
+// --- a random particle (initial seeding and continuous spawning) ------------------
+fn make_random(slot: u32, key: u32) {
+  var pt: Particle;
+  pt.pos = vec2f(rnd(key ^ 0x1u), rnd(key ^ 0x2u)) * 1.96 - vec2f(0.98);
+  pt.vel = vec2f(0.0);
+  pt.energy = p.spawn_e;
+  pt.age = 1u;
+  pt.alive = 1u;
+  pt.colour = 0xff808080u;
+  let wscale = p.init_w / sqrt(f32(NIN) * 0.5);
+  for (var w = 0u; w < GW; w++) {
+    let k = pcg(key ^ (w * 0x9E3779B9u));
+    var a = rnd(k) * 2.0 - 1.0;
+    var b = rnd(k ^ 0x5bd1e995u) * 2.0 - 1.0;
+    if (w < OFF_W2) {
+      a *= wscale; b *= wscale;
+    } else if (w < OFF_CHEM) {
+      a *= p.init_w * 0.35; b *= p.init_w * 0.35;
+    } else if (w < OFF_CHEM + 32u) {
+      // energy value and push/pull per channel: uniform in [-1, 1]
+    } else if (w < OFF_TRAIT) {
+      // absorption rate logits, mostly low: a particle starts by tasting a few channels
+      a = a * 2.5 - 1.5; b = b * 2.5 - 1.5;
+    } else if (w == OFF_TRAIT) {
+      a = a * 2.0;                       // sense range logit
+      b = 4.0 + rnd(k ^ 77u) * 28.0;     // active hidden units, 4..32
+    } else if (w == OFF_TRAIT + 1u) {
+      a = rnd(k) * 2.0;                  // copy fidelity q (mutation scale 2^-q)
+      b = rnd(k ^ 99u);                  // lineage hue
+    } else {
+      a = 0.0; b = 0.0;
+    }
+    gw_set(slot, w, pack2x16float(vec2f(a, b)));
+  }
+  for (var j = 0u; j < H; j++) { hidden[slot * H + j] = 0.0; }
+  for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
+  particles[slot] = pt;
+}
+
+@compute @workgroup_size(64)
+fn seed_pass(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.init_n || i >= p.n) { return; }
+  make_random(i, pcg(i * 0x27D4EB2Fu ^ p.seed * 0x85EBCA6Bu));
+}
+
+@compute @workgroup_size(64)
+fn spawn(@builtin(global_invocation_id) gid: vec3u) {
+  let j = gid.x;
+  if (j >= p.spawn_n) { return; }
+  // Distinct slots within a tick: base + j * stride, stride * spawn_n < n.
+  let stride = max(p.n / max(p.spawn_n, 1u), 1u);
+  let slot = (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * stride) % p.n;
+  if (particles[slot].alive != 0u) { return; }
+  make_random(slot, pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed));
+  atomicAdd(&stats[3], 1u);
+}
+
+// --- agents: absorb, move, think, write, live or die ----------------------------
+// One 32-lane workgroup per particle: lane c senses, tastes and writes channel c,
+// and computes hidden unit c and output c of the net.
+var<workgroup> s_flag: u32;
+var<workgroup> s_red: array<vec4f, 32>;
+var<workgroup> s_x: array<f32, 132>;
+var<workgroup> s_h: array<f32, 32>;
+var<workgroup> s_o: array<f32, 36>;
+
+fn out_unit(i: u32, q: u32) -> f32 {
+  let row = OFF_W2 + q * L2W;
+  var s = 0.0;
+  for (var k = 0u; k < 16u; k++) {
+    let wv = unpack2x16float(gw(i, row + k));
+    s += wv.x * s_h[2u * k] + wv.y * s_h[2u * k + 1u];
+  }
+  return s + unpack2x16float(gw(i, row + 16u)).x;
+}
+
+@compute @workgroup_size(32)
+fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = wid.y * 65535u + wid.x;
+  if (l == 0u) {
+    var a = 0u;
+    if (i < p.n) { a = particles[i].alive; }
+    s_flag = a;
+  }
+  if (workgroupUniformLoad(&s_flag) == 0u) { return; }
+  var pt = particles[i];
+  let c = l;
+
+  let g = grid_of(pt.pos);
+  let tr0 = unpack2x16float(gw(i, OFF_TRAIT));
+  let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
+  let range = 0.5 + sigm(tr0.x) * p.range_max;
+  let h_act = u32(clamp(tr0.y, 1.0, f32(H)));
+
+  // Sense channel c: value here, gradient at the evolved range.
+  let val = sample(g, c);
+  let gx = sample(g + vec2f(range, 0.0), c) - sample(g - vec2f(range, 0.0), c);
+  let gy = sample(g + vec2f(0.0, range), c) - sample(g - vec2f(0.0, range), c);
+  let grd = vec2f(gx, gy) / (2.0 * range);
+
+  // Particles in the same grid cell split what is there.
+  let gi = vec2i(round(g));
+  let ci = cidx(gi.x, gi.y);
+  let crowd = max(field[p.res * p.res * F + ci], 1.0);
+  if (l == 0u) { atomicAdd(&delta[p.res * p.res * F + ci], 1); }
+
+  // Chemistry for channel c: heritable rate, energy value and push/pull.
+  let ev = unpack2x16float(gw(i, OFF_CHEM + c / 2u));
+  let pv = unpack2x16float(gw(i, OFF_CHEM + 16u + c / 2u));
+  let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
+  let odd = (c & 1u) == 1u;
+  let rate = sigm(select(av.x, av.y, odd));
+  let take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
+  var de = 0.0;
+  if (take > 1e-6) {
+    put(g, c, -take);
+    de = select(ev.x, ev.y, odd) * take * p.absorb_eff;
+  }
+  let push = select(pv.x, pv.y, odd) * rate * clamp(grd / (val + p.floor) * p.push_scale, vec2f(-1.0), vec2f(1.0));
+  s_red[l] = vec4f(push, de, 0.0);
+  workgroupBarrier();
+  for (var s = 16u; s > 0u; s = s >> 1u) {
+    if (l < s) { s_red[l] += s_red[l + s]; }
+    workgroupBarrier();
+  }
+  let tot = s_red[0];
+  var acc = tot.xy;
+  let gain = tot.z;
+  var e = pt.energy + gain;
+
+  // Think (staggered: each particle every think_every ticks).
+  let think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
+  var wgate = act[i * ACT + 2u];
+  var wamt = act[i * ACT + 3u];
+  var aim = act[i * ACT + 4u + c];
+  if (think) {
+    s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
+    s_x[32u + 2u * c] = tanh(grd.x / (val + p.floor) * p.field_scale * 0.25);
+    s_x[33u + 2u * c] = tanh(grd.y / (val + p.floor) * p.field_scale * 0.25);
+    if (l == 0u) {
+      s_x[96] = tanh(e / p.div_min);
+      s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
+      s_x[98] = 1.0;
+      s_x[99] = tanh(f32(pt.age) / 1000.0);
+    }
+    s_x[NIN + c] = hidden[i * H + c];
+    workgroupBarrier();
+    var hv = 0.0;
+    if (c < h_act) {
+      var s = 0.0;
+      let row = c * L1W;
+      for (var k = 0u; k < L1W; k++) {
+        let wv = unpack2x16float(gw(i, row + k));
+        s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
+      }
+      hv = tanh(s);
+    }
+    hidden[i * H + c] = hv;
+    s_h[c] = hv;
+    workgroupBarrier();
+    s_o[c] = out_unit(i, c);
+    if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c); }
+    workgroupBarrier();
+    // Outputs 0-3 are gates; 4-35 are the aim logits (softmax: an L1 unit vector,
+    // so a write moves energy without creating it).
+    var m = s_o[4];
+    for (var k = 1u; k < F; k++) { m = max(m, s_o[4u + k]); }
+    var z = 0.0;
+    for (var k = 0u; k < F; k++) { z += exp(s_o[4u + k] - m); }
+    aim = exp(s_o[4u + c] - m) / z;
+    wgate = sigm(s_o[2]);
+    wamt = sigm(s_o[3]);
+    act[i * ACT + 4u + c] = aim;
+    if (l == 0u) {
+      act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
+      act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
+      act[i * ACT + 2u] = wgate;
+      act[i * ACT + 3u] = wamt;
+      // Colour = behaviour: lineage hue, tinted by what it writes.
+      var wc = vec3f(0.0);
+      for (var k = 0u; k < F; k++) {
+        let a = exp(s_o[4u + k] - m) / z;
+        let hc = f32(pcg(k * 0x632BE5ABu) & 1023u) / 1023.0 * 6.2831853;
+        wc += a * (vec3f(0.5) + 0.5 * vec3f(cos(hc), cos(hc - 2.094), cos(hc + 2.094)));
+      }
+      let lh = tr1.y * 6.2831853;
+      let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
+      pt.colour = pack(mix(lc, wc, 0.35 + 0.5 * wgate) * (0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0)));
+    }
+  }
+
+  // Write: spend energy, deposit it into the field along the aim.
+  if (wgate > 0.5) {
+    let amt = min(wamt * p.write_max, max(e, 0.0));
+    e -= amt;
+    let dep = aim * amt * p.write_eff;
+    if (dep > 1e-6) { put(g, c, dep); }
+    if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+  }
+  if (l != 0u) { return; }
+
+  // Move: only the field moves a particle.
+  let al = length(acc);
+  if (al > 1.0) { acc /= al; }
+  let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
+  var v = pt.vel * (1.0 - p.damping) + acc * p.move_gain + nz * p.noise;
+  let sp = length(v);
+  if (sp > p.max_speed) { v *= p.max_speed / sp; }
+  var pos = pt.pos + v * p.cell;
+  let lim = 1.0 - p.cell;
+  if (pos.x > lim) { pos.x = lim; v.x = -abs(v.x); }
+  if (pos.x < -lim) { pos.x = -lim; v.x = abs(v.x); }
+  if (pos.y > lim) { pos.y = lim; v.y = -abs(v.y); }
+  if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
+
+  // Living costs: a base rate, more for a bigger brain, more for moving fast.
+  e -= p.upkeep + p.brain_cost * f32(h_act) + p.move_cost * dot(v, v);
+  pt.age += 1u;
+  if (e <= 0.0 || (p.lifespan > 0u && pt.age > p.lifespan)) {
+    pt.alive = 0u;
+    pt.age = 0u;
+    pt.energy = 0.0;
+    particles[i] = pt;
+    atomicAdd(&stats[2], 1u);
+    return;
+  }
+  pt.energy = min(e, p.div_min * 8.0);
+  pt.pos = pos;
+  pt.vel = v;
+  particles[i] = pt;
+
+  atomicAdd(&stats[0], 1u);
+  atomicAdd(&stats[4], u32(clamp(pt.energy, 0.0, 40.0) * 100.0));
+  atomicAdd(&stats[5], h_act);
+  atomicAdd(&stats[7], u32(sp * 100.0));
+  atomicAdd(&stats[8], u32(clamp(gain, 0.0, 1.0) * 100000.0));
+  atomicAdd(&stats[9], u32(range * 100.0));
+  atomicAdd(&stats[10], u32(clamp(tr1.x, 0.0, 8.0) * 100.0));
+  atomicAdd(&stats[11], u32(act[i * ACT] * 100.0));
+}
+
+// --- divide ---------------------------------------------------------------------
+fn mutate(v: f32, key: u32, sigma: f32) -> f32 {
+  if (rnd(key) >= p.mut_rate) { return v; }
+  let m = rnd(pcg(key)) + rnd(pcg(key ^ 0x1234567u)) - 1.0;
+  return clamp(v + m * sigma, -8.0, 8.0);
+}
+
+@compute @workgroup_size(64)
+fn divide(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.n) { return; }
+  var pt = particles[i];
+  // age 0 = dead or born this tick (its genome may be mid-copy).
+  if (pt.alive == 0u || pt.age == 0u) { return; }
+  if (((p.tick + i) % max(p.think_every, 1u)) != 0u) { return; }
+  if (act[i * ACT] < 0.5 || pt.energy < p.div_min) { return; }
+  var k = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
+  if (k == 0u) { k = 1u; }
+  let child = (i + k) % p.n;
+  if (particles[child].alive != 0u) { return; }
+
+  // Copy fidelity: mutation scale 2^-q, and q costs energy at every division.
+  let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
+  let q = clamp(tr1.x, 0.0, 8.0);
+  let e = pt.energy - p.div_cost - p.fid_cost * q;
+  if (e <= 0.0) { return; }
+  let share = act[i * ACT + 1u];
+  pt.energy = e * (1.0 - share);
+  let sigma = p.mut_scale * exp2(-q);
+
+  let r0 = pcg(i * 0x85EBCA6Bu ^ p.tick * 0xC2B2AE35u ^ p.seed);
+  let ang = rnd(r0) * 6.2831853;
+  var c: Particle;
+  c.pos = pt.pos + vec2f(cos(ang), sin(ang)) * p.cell * 0.5;
+  c.vel = pt.vel;
+  c.energy = e * share;
+  c.age = 0u;
+  c.alive = 1u;
+  c.colour = pt.colour;
+
+  for (var w = 0u; w < GW; w++) {
+    let v = unpack2x16float(gw(i, w));
+    let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
+    var a = mutate(v.x, kw, sigma);
+    var b = mutate(v.y, kw ^ 0x68E31DA4u, sigma);
+    if (w == OFF_TRAIT) {
+      // Brain size: occasionally gain or lose a unit (an architecture mutation).
+      let kh = pcg(kw ^ 0xB5297A4Du);
+      b = v.y;
+      if (rnd(kh) < p.mut_rate * 4.0) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5), 1.0, f32(H)); }
+    }
+    if (w == OFF_TRAIT + 1u) {
+      // Fidelity mutates at the base scale (else high fidelity would freeze itself).
+      a = clamp(mutate(v.x, kw ^ 0x1B873593u, p.mut_scale), 0.0, 8.0);
+      b = fract(v.y + (rnd(kw) - 0.5) * 0.02);  // lineage hue drifts slowly
+    }
+    gw_set(child, w, pack2x16float(vec2f(a, b)));
+  }
+  for (var j = 0u; j < H; j++) { hidden[child * H + j] = 0.0; }
+  for (var j = 0u; j < ACT; j++) { act[child * ACT + j] = act[i * ACT + j]; }
+  act[child * ACT] = 0.0;
+  particles[i] = pt;
+  particles[child] = c;
+  atomicAdd(&stats[1], 1u);
+}

@@ -1,0 +1,1065 @@
+//! `alife neural`: an evolution sim built to Fraser Price's published design
+//! (see `research/fraser/spec.md`). Particles are random recurrent nets with
+//! energy that interact only through a G x G x 32 field: heritable chemistry
+//! decides what absorbing each channel does (energy, push/pull); the net
+//! decides when to split, what share the child gets, and how much energy to
+//! write into which channels. Random newcomers spawn all the time. Nothing
+//! else is designed in: whatever structure appears is selected for persisting.
+
+use crate::gpu::{Backend, Gpu, storage_entry, storage_init, uniform_entry};
+use anyhow::{Context, Result, bail};
+use bytemuck::{Pod, Zeroable};
+use std::io::{Read as _, Write as _};
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+const F: usize = 32;
+const H: usize = 32;
+const GW: usize = 2776;
+const ACT: usize = 36;
+const STATS: usize = 16;
+const NBUF: usize = 8;
+const N_SRC: usize = 16;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct Params {
+    n: u32,
+    res: u32,
+    tick: u32,
+    seed: u32,
+    cell: f32,
+    noise: f32,
+    max_speed: f32,
+    damping: f32,
+    move_gain: f32,
+    absorb_max: f32,
+    absorb_eff: f32,
+    upkeep: f32,
+    brain_cost: f32,
+    move_cost: f32,
+    write_max: f32,
+    write_eff: f32,
+    div_min: f32,
+    div_cost: f32,
+    fid_cost: f32,
+    mut_rate: f32,
+    mut_scale: f32,
+    init_w: f32,
+    sun_cap: f32,
+    lifespan: u32,
+    spawn_n: u32,
+    spawn_e: f32,
+    think_every: u32,
+    per_buf: u32,
+    n_src: u32,
+    field_scale: f32,
+    range_max: f32,
+    init_n: u32,
+    floor: f32,
+    push_scale: f32,
+    _p: [f32; 2],
+    src: [[f32; 4]; N_SRC],
+    src_ch: [[u32; 4]; 4],
+    diff: [[f32; 4]; 8],
+    decay: [[f32; 4]; 8],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default, Pod, Zeroable, Debug)]
+pub struct Particle {
+    pub pos: [f32; 2],
+    pub vel: [f32; 2],
+    pub energy: f32,
+    pub age: u32,
+    pub alive: u32,
+    pub colour: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Cfg {
+    pub n_max: u32,
+    pub n_init: u32,
+    pub res: u32,
+    pub seed: u32,
+    pub ticks: u32,
+    pub report_every: u32,
+    pub noise: f32,
+    pub max_speed: f32,
+    pub damping: f32,
+    pub move_gain: f32,
+    pub absorb_max: f32,
+    pub absorb_eff: f32,
+    pub upkeep: f32,
+    pub brain_cost: f32,
+    pub move_cost: f32,
+    pub write_max: f32,
+    pub write_eff: f32,
+    pub div_min: f32,
+    pub div_cost: f32,
+    pub fid_cost: f32,
+    pub mut_rate: f32,
+    pub mut_scale: f32,
+    pub init_w: f32,
+    pub sun_cap: f32,
+    pub sun_amp: f32,
+    pub sun_radius: f32,
+    pub sun_speed: f32,
+    pub sun_channels: u32,
+    pub n_src: u32,
+    pub lifespan: u32,
+    pub spawn_n: u32,
+    pub spawn_e: f32,
+    pub think_every: u32,
+    pub field_scale: f32,
+    pub range_max: f32,
+    pub diff_min: f32,
+    pub diff_max: f32,
+    pub decay_min: f32,
+    pub decay_max: f32,
+    pub load: Option<String>,
+    pub save: Option<String>,
+    pub snap: Option<String>,
+    pub snap_zoom: f32,
+    pub video: Option<String>,
+    pub frames: u32,
+    pub frame_every: u32,
+    pub size: u32,
+    pub zoom: f32,
+    pub cell_r: f32,
+    pub floor: f32,
+    pub push_scale: f32,
+}
+
+impl Default for Cfg {
+    fn default() -> Self {
+        Self {
+            n_max: 1_000_000,
+            n_init: 200_000,
+            res: 1024,
+            seed: 1,
+            ticks: 20_000,
+            report_every: 1000,
+            noise: 0.05,
+            max_speed: 0.6,
+            damping: 0.2,
+            move_gain: 0.1,
+            absorb_max: 0.1,
+            absorb_eff: 1.0,
+            upkeep: 0.003,
+            brain_cost: 0.00005,
+            move_cost: 0.01,
+            write_max: 0.005,
+            write_eff: 0.9,
+            div_min: 2.0,
+            div_cost: 0.2,
+            fid_cost: 0.05,
+            mut_rate: 0.01,
+            mut_scale: 0.15,
+            init_w: 1.0,
+            sun_cap: 1.0,
+            sun_amp: 0.025,
+            sun_radius: 0.2,
+            sun_speed: 0.002,
+            sun_channels: 4,
+            n_src: 8,
+            lifespan: 3000,
+            spawn_n: 200,
+            spawn_e: 1.0,
+            think_every: 2,
+            field_scale: 2.0,
+            range_max: 6.0,
+            diff_min: 0.0,
+            diff_max: 0.2,
+            decay_min: 0.001,
+            decay_max: 0.02,
+            load: None,
+            save: None,
+            snap: None,
+            snap_zoom: 6.0,
+            video: None,
+            frames: 600,
+            frame_every: 4,
+            size: 1080,
+            zoom: 1.0,
+            cell_r: 1.6,
+            floor: 0.005,
+            push_scale: 20.0,
+        }
+    }
+}
+
+impl Cfg {
+    pub fn parse(args: impl Iterator<Item = String>) -> Result<Self> {
+        let mut c = Self::default();
+        let v: Vec<String> = args.collect();
+        let mut i = 0;
+        while i < v.len() {
+            let k = v[i].trim_start_matches("--").replace('-', "_");
+            let val = v.get(i + 1).cloned().context(format!("--{k} needs a value"))?;
+            c.set(&k, &val)?;
+            i += 2;
+        }
+        Ok(c)
+    }
+
+    fn set(&mut self, k: &str, v: &str) -> Result<()> {
+        let f = || -> Result<f32> { Ok(v.parse::<f32>()?) };
+        let u = || -> Result<u32> { Ok(v.parse::<f32>()? as u32) };
+        match k {
+            "n_max" | "particles" => self.n_max = u()?,
+            "n_init" => self.n_init = u()?,
+            "res" => self.res = u()?,
+            "seed" => self.seed = u()?,
+            "ticks" => self.ticks = u()?,
+            "report_every" => self.report_every = u()?,
+            "noise" => self.noise = f()?,
+            "max_speed" => self.max_speed = f()?,
+            "damping" => self.damping = f()?,
+            "move_gain" => self.move_gain = f()?,
+            "absorb_max" => self.absorb_max = f()?,
+            "absorb_eff" => self.absorb_eff = f()?,
+            "upkeep" => self.upkeep = f()?,
+            "brain_cost" => self.brain_cost = f()?,
+            "move_cost" => self.move_cost = f()?,
+            "write_max" => self.write_max = f()?,
+            "write_eff" => self.write_eff = f()?,
+            "div_min" => self.div_min = f()?,
+            "div_cost" => self.div_cost = f()?,
+            "fid_cost" => self.fid_cost = f()?,
+            "mut_rate" => self.mut_rate = f()?,
+            "mut_scale" => self.mut_scale = f()?,
+            "init_w" => self.init_w = f()?,
+            "sun_cap" => self.sun_cap = f()?,
+            "sun_amp" => self.sun_amp = f()?,
+            "sun_radius" => self.sun_radius = f()?,
+            "sun_speed" => self.sun_speed = f()?,
+            "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
+            "n_src" => self.n_src = u()?.min(N_SRC as u32),
+            "lifespan" => self.lifespan = u()?,
+            "spawn_n" => self.spawn_n = u()?,
+            "spawn_e" => self.spawn_e = f()?,
+            "think_every" => self.think_every = u()?.max(1),
+            "field_scale" => self.field_scale = f()?,
+            "range_max" => self.range_max = f()?,
+            "diff_min" => self.diff_min = f()?,
+            "diff_max" => self.diff_max = f()?.min(0.24),
+            "decay_min" => self.decay_min = f()?,
+            "decay_max" => self.decay_max = f()?,
+            "load" => self.load = Some(v.to_string()),
+            "save" => self.save = Some(v.to_string()),
+            "snap" => self.snap = Some(v.to_string()),
+            "snap_zoom" => self.snap_zoom = f()?,
+            "video" => self.video = Some(v.to_string()),
+            "frames" => self.frames = u()?,
+            "frame_every" => self.frame_every = u()?.max(1),
+            "size" => self.size = u()?,
+            "zoom" => self.zoom = f()?,
+            "cell_r" => self.cell_r = f()?,
+            "floor" => self.floor = f()?,
+            "push_scale" => self.push_scale = f()?,
+            _ => bail!("unknown option --{k}"),
+        }
+        Ok(())
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u32 {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) ^ self.0) as u32
+    }
+    fn f(&mut self) -> f32 {
+        (self.next() >> 8) as f32 / (1u32 << 24) as f32
+    }
+}
+
+/// Same hash as the shader's `pcg`, so the renderer can colour channels alike.
+fn pcg(v: u32) -> u32 {
+    let s = v.wrapping_mul(747796405).wrapping_add(2891336453);
+    let w = ((s >> ((s >> 28) + 4)) ^ s).wrapping_mul(277803737);
+    (w >> 22) ^ w
+}
+
+fn channel_rgb(c: usize) -> [f32; 3] {
+    let h = (pcg((c as u32).wrapping_mul(0x632BE5AB)) & 1023) as f32 / 1023.0 * std::f32::consts::TAU;
+    [0.5 + 0.5 * h.cos(), 0.5 + 0.5 * (h - 2.094).cos(), 0.5 + 0.5 * (h + 2.094).cos()]
+}
+
+/// The world's fixed, seeded physics: channel rates and sunlight sources.
+struct World {
+    diff: [f32; F],
+    decay: [f32; F],
+    src: Vec<([f32; 2], [f32; 4], u32)>, // centre, (ax, ay, wx, wy) drift, channel
+    phase: Vec<f32>,
+}
+
+impl World {
+    fn new(c: &Cfg) -> Self {
+        let mut r = Rng(0xF1E1D ^ ((c.seed as u64) << 20));
+        let mut diff = [0f32; F];
+        let mut decay = [0f32; F];
+        for k in 0..F {
+            diff[k] = c.diff_min + r.f() * (c.diff_max - c.diff_min);
+            decay[k] = c.decay_min + r.f() * (c.decay_max - c.decay_min);
+        }
+        let mut src = Vec::new();
+        let mut phase = Vec::new();
+        for s in 0..c.n_src as usize {
+            let centre = [r.f() * 1.4 - 0.7, r.f() * 1.4 - 0.7];
+            let drift = [0.2 + r.f() * 0.4, 0.2 + r.f() * 0.4, (0.5 + r.f()) * c.sun_speed, (0.5 + r.f()) * c.sun_speed];
+            src.push((centre, drift, (s as u32) % c.sun_channels));
+            phase.push(r.f() * std::f32::consts::TAU);
+        }
+        Self { diff, decay, src, phase }
+    }
+}
+
+pub struct Engine {
+    gpu: Gpu,
+    pub cfg: Cfg,
+    world: World,
+    pub tick: u32,
+    per_buf: u32,
+    params: wgpu::Buffer,
+    particles: wgpu::Buffer,
+    hidden: wgpu::Buffer,
+    act: wgpu::Buffer,
+    field: wgpu::Buffer,
+    field_next: wgpu::Buffer,
+    delta: wgpu::Buffer,
+    stats: wgpu::Buffer,
+    genomes: Vec<wgpu::Buffer>,
+    bind: wgpu::BindGroup,
+    p_seed: wgpu::ComputePipeline,
+    p_field: wgpu::ComputePipeline,
+    p_spawn: wgpu::ComputePipeline,
+    p_agents: wgpu::ComputePipeline,
+    p_divide: wgpu::ComputePipeline,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Stats {
+    pub alive: u32,
+    pub births: u32,
+    pub deaths: u32,
+    pub spawns: u32,
+    pub energy: f32,
+    pub hidden: f32,
+    pub write: f32,
+    pub speed: f32,
+    pub gain: f32,
+    pub range: f32,
+    pub fidelity: f32,
+    pub split: f32,
+}
+
+impl Engine {
+    pub fn new(cfg: Cfg) -> Result<Self> {
+        let gpu = Gpu::new(Backend::Auto)?;
+        let device = &gpu.device;
+        let queue = &gpu.queue;
+        let n = cfg.n_max as u64;
+        let cells = (cfg.res as u64) * (cfg.res as u64);
+        let lim = device.limits();
+        let cap = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size);
+        let per_buf = (cap / (GW as u64 * 4)).min(n).max(1);
+        let nbuf = n.div_ceil(per_buf);
+        if nbuf > NBUF as u64 {
+            bail!("{} slots need {} genome buffers (max {NBUF}); lower --particles", n, nbuf);
+        }
+        println!(
+            "genomes: {} slots x {} B = {:.1} GB in {} buffers; field {}x{}x{}",
+            n,
+            GW * 4,
+            (n * GW as u64 * 4) as f64 / 1e9,
+            nbuf,
+            cfg.res,
+            cfg.res,
+            F
+        );
+        let mut genomes = Vec::new();
+        for b in 0..NBUF as u64 {
+            let slots = if b < nbuf { per_buf.min(n - b * per_buf) } else { 1 };
+            genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * GW as u64 * 4));
+        }
+        let fsize = cells * (F as u64 + 1) * 4;
+        let particles = storage_init(device, queue, "particles", &[], n * 32);
+        let hidden = storage_init(device, queue, "hidden", &[], n * H as u64 * 4);
+        let act = storage_init(device, queue, "act", &[], n * ACT as u64 * 4);
+        let field = storage_init(device, queue, "field", &[], fsize);
+        let field_next = storage_init(device, queue, "field_next", &[], fsize);
+        let delta = storage_init(device, queue, "delta", &[], fsize);
+        let stats = storage_init(device, queue, "stats", &[], STATS as u64 * 4);
+        let params = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("neural-params"),
+            size: std::mem::size_of::<Params>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let vis = wgpu::ShaderStages::COMPUTE;
+        let mut entries = vec![uniform_entry(0, vis)];
+        for b in 1..16u32 {
+            entries.push(storage_entry(b, b == 4, vis));
+        }
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("neural"), entries: &entries });
+        let mut be = vec![
+            wgpu::BindGroupEntry { binding: 0, resource: params.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: particles.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 2, resource: hidden.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 3, resource: act.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 4, resource: field.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 5, resource: field_next.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 6, resource: delta.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 7, resource: stats.as_entire_binding() },
+        ];
+        for (b, g) in genomes.iter().enumerate() {
+            be.push(wgpu::BindGroupEntry { binding: 8 + b as u32, resource: g.as_entire_binding() });
+        }
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("neural"), layout: &layout, entries: &be });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("neural"),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let module = gpu.shader("neural", include_str!("neural.wgsl"));
+        let mk = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let p_seed = mk("seed_pass");
+        let p_field = mk("field_step");
+        let p_spawn = mk("spawn");
+        let p_agents = mk("agents");
+        let p_divide = mk("divide");
+        let world = World::new(&cfg);
+        let mut eng = Self {
+            gpu,
+            cfg,
+            world,
+            tick: 0,
+            per_buf: per_buf as u32,
+            params,
+            particles,
+            hidden,
+            act,
+            field,
+            field_next,
+            delta,
+            stats,
+            genomes,
+            bind,
+            p_seed,
+            p_field,
+            p_spawn,
+            p_agents,
+            p_divide,
+        };
+        if let Some(path) = eng.cfg.load.clone() {
+            eng.load(&path)?;
+        } else {
+            eng.seed();
+        }
+        Ok(eng)
+    }
+
+    fn params(&self, tick: u32) -> Params {
+        let c = &self.cfg;
+        let w = &self.world;
+        let mut src = [[0f32; 4]; N_SRC];
+        let mut src_ch = [[0u32; 4]; 4];
+        let t = tick as f32;
+        for (s, (centre, d, ch)) in w.src.iter().enumerate() {
+            let ph = w.phase[s];
+            let x = (centre[0] + d[0] * (d[2] * t + ph).sin()).clamp(-0.95, 0.95);
+            let y = (centre[1] + d[1] * (d[3] * t + ph * 1.7).cos()).clamp(-0.95, 0.95);
+            // Seasons: each source waxes and wanes on its own slow cycle.
+            let amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin());
+            src[s] = [x, y, c.sun_radius, amp];
+            src_ch[s / 4][s % 4] = *ch;
+        }
+        let mut diff = [[0f32; 4]; 8];
+        let mut decay = [[0f32; 4]; 8];
+        for k in 0..F {
+            diff[k / 4][k % 4] = w.diff[k];
+            decay[k / 4][k % 4] = w.decay[k];
+        }
+        Params {
+            n: c.n_max,
+            res: c.res,
+            tick,
+            seed: c.seed,
+            cell: 2.0 / c.res as f32,
+            noise: c.noise,
+            max_speed: c.max_speed,
+            damping: c.damping,
+            move_gain: c.move_gain,
+            absorb_max: c.absorb_max,
+            absorb_eff: c.absorb_eff,
+            upkeep: c.upkeep,
+            brain_cost: c.brain_cost,
+            move_cost: c.move_cost,
+            write_max: c.write_max,
+            write_eff: c.write_eff,
+            div_min: c.div_min,
+            div_cost: c.div_cost,
+            fid_cost: c.fid_cost,
+            mut_rate: c.mut_rate,
+            mut_scale: c.mut_scale,
+            init_w: c.init_w,
+            sun_cap: c.sun_cap,
+            lifespan: c.lifespan,
+            spawn_n: c.spawn_n,
+            spawn_e: c.spawn_e,
+            think_every: c.think_every,
+            per_buf: self.per_buf,
+            n_src: c.n_src,
+            field_scale: c.field_scale,
+            range_max: c.range_max,
+            init_n: c.n_init,
+            floor: c.floor,
+            push_scale: c.push_scale,
+            _p: [0.0; 2],
+            src,
+            src_ch,
+            diff,
+            decay,
+        }
+    }
+
+    fn seed(&mut self) {
+        let queue = &self.gpu.queue;
+        queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(0)));
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_seed);
+            pass.dispatch_workgroups(self.cfg.n_init.min(self.cfg.n_max).div_ceil(64), 1, 1);
+        }
+        queue.submit([enc.finish()]);
+        // Let the sunlight build up before anyone eats: a few hundred field-only ticks.
+        for _ in 0..300 {
+            self.field_only();
+        }
+    }
+
+    fn field_only(&mut self) {
+        let cells = self.cfg.res * self.cfg.res;
+        self.gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
+        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        {
+            let mut pass = enc.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_field);
+            pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, cells as u64 * (F as u64 + 1) * 4);
+        self.gpu.queue.submit([enc.finish()]);
+    }
+
+    pub fn step(&mut self, n: u32) {
+        let device = &self.gpu.device;
+        let queue = &self.gpu.queue;
+        let cells = self.cfg.res * self.cfg.res;
+        let fbytes = cells as u64 * (F as u64 + 1) * 4;
+        let mut pending: Option<wgpu::SubmissionIndex> = None;
+        for t in 0..n {
+            self.tick += 1;
+            queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
+            let mut enc = device.create_command_encoder(&Default::default());
+            enc.clear_buffer(&self.stats, 0, None);
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_field);
+                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+            enc.clear_buffer(&self.delta, 0, None);
+            if self.cfg.spawn_n > 0 {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_spawn);
+                pass.dispatch_workgroups(self.cfg.spawn_n.div_ceil(64), 1, 1);
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_agents);
+                // One workgroup per slot (the shader's index is y * 65535 + x).
+                pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+            }
+            {
+                let mut pass = enc.begin_compute_pass(&Default::default());
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_divide);
+                pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
+            }
+            let idx = queue.submit([enc.finish()]);
+            if t % 16 == 15 {
+                if let Some(p) = pending.take() {
+                    let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(p), timeout: None });
+                }
+                pending = idx;
+            }
+        }
+    }
+
+    fn read_at(&self, buf: &wgpu::Buffer, off: u64, size: u64) -> Vec<u8> {
+        let device = &self.gpu.device;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_buffer_to_buffer(buf, off, &staging, 0, size);
+        self.gpu.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let out = slice.get_mapped_range().expect("mapped").to_vec();
+        staging.unmap();
+        out
+    }
+
+    fn read(&self, buf: &wgpu::Buffer) -> Vec<u8> {
+        // Large buffers come back in 256 MB pieces.
+        let size = buf.size();
+        let mut out = Vec::with_capacity(size as usize);
+        let mut off = 0;
+        while off < size {
+            let n = (size - off).min(256 << 20);
+            out.extend(self.read_at(buf, off, n));
+            off += n;
+        }
+        out
+    }
+
+    pub fn stats(&self) -> Stats {
+        let raw = self.read(&self.stats);
+        let s: &[u32] = bytemuck::cast_slice(&raw);
+        let a = s[0].max(1) as f32;
+        Stats {
+            alive: s[0],
+            births: s[1],
+            deaths: s[2],
+            spawns: s[3],
+            energy: s[4] as f32 / 100.0 / a,
+            hidden: s[5] as f32 / a,
+            write: s[6] as f32 / 100000.0 / a,
+            speed: s[7] as f32 / 100.0 / a,
+            gain: s[8] as f32 / 100000.0 / a,
+            range: s[9] as f32 / 100.0 / a,
+            fidelity: s[10] as f32 / 100.0 / a,
+            split: s[11] as f32 / 100.0 / a,
+        }
+    }
+
+    pub fn particles(&self) -> Vec<Particle> {
+        bytemuck::cast_slice(&self.read(&self.particles)).to_vec()
+    }
+
+    pub fn field(&self) -> Vec<f32> {
+        let cells = (self.cfg.res * self.cfg.res) as u64;
+        bytemuck::cast_slice(&self.read_at(&self.field, 0, cells * F as u64 * 4)).to_vec()
+    }
+
+    // --- checkpoints: header, particles, hidden, act, field, then each live genome ---
+    pub fn save(&self, path: &str) -> Result<()> {
+        let parts = self.particles();
+        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        f.write_all(b"NEUR0001")?;
+        for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
+            f.write_all(&v.to_le_bytes())?;
+        }
+        f.write_all(bytemuck::cast_slice(&parts))?;
+        f.write_all(&self.read(&self.hidden))?;
+        f.write_all(&self.read(&self.act))?;
+        f.write_all(&self.read(&self.field))?;
+        let per = self.per_buf as usize;
+        for (b, g) in self.genomes.iter().enumerate() {
+            let lo = b * per;
+            if lo >= parts.len() {
+                break;
+            }
+            let hi = (lo + per).min(parts.len());
+            if !parts[lo..hi].iter().any(|p| p.alive != 0) {
+                continue;
+            }
+            let raw = self.read_at(g, 0, ((hi - lo) * GW * 4) as u64);
+            for s in lo..hi {
+                if parts[s].alive != 0 {
+                    f.write_all(&raw[(s - lo) * GW * 4..(s - lo + 1) * GW * 4])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, path: &str) -> Result<()> {
+        let mut f = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("open {path}"))?);
+        let mut magic = [0u8; 8];
+        f.read_exact(&mut magic)?;
+        if &magic != b"NEUR0001" {
+            bail!("{path} is not a neural checkpoint");
+        }
+        let mut hdr = [0u32; 4];
+        for h in hdr.iter_mut() {
+            let mut b = [0u8; 4];
+            f.read_exact(&mut b)?;
+            *h = u32::from_le_bytes(b);
+        }
+        if hdr[0] != self.cfg.n_max || hdr[1] != self.cfg.res || hdr[3] != self.per_buf {
+            bail!("checkpoint is n {} res {} per_buf {}; run with the same --particles/--res", hdr[0], hdr[1], hdr[3]);
+        }
+        self.tick = hdr[2];
+        let q = &self.gpu.queue;
+        let take = |buf: &wgpu::Buffer, f: &mut dyn std::io::Read| -> Result<Vec<u8>> {
+            let mut v = vec![0u8; buf.size() as usize];
+            f.read_exact(&mut v)?;
+            q.write_buffer(buf, 0, &v);
+            Ok(v)
+        };
+        let praw = take(&self.particles, &mut f)?;
+        take(&self.hidden, &mut f)?;
+        take(&self.act, &mut f)?;
+        take(&self.field, &mut f)?;
+        let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
+        let per = self.per_buf as usize;
+        let mut row = vec![0u8; GW * 4];
+        for (s, p) in parts.iter().enumerate() {
+            if p.alive != 0 {
+                f.read_exact(&mut row)?;
+                q.write_buffer(&self.genomes[s / per], ((s % per) * GW * 4) as u64, &row);
+            }
+        }
+        Ok(())
+    }
+}
+
+// --- analysis: how clumped is the population? ------------------------------------
+
+#[derive(Debug, Default)]
+pub struct Groups {
+    pub n: usize,
+    pub mean: f32,
+    pub largest: usize,
+    pub in_groups: f32,
+    pub centres: Vec<(f32, f32, usize)>,
+}
+
+/// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
+pub fn groups(parts: &[Particle]) -> Groups {
+    const G: usize = 512;
+    let mut cnt = vec![0u32; G * G];
+    let mut alive = 0usize;
+    for p in parts.iter().filter(|p| p.alive != 0) {
+        let x = (((p.pos[0] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
+        let y = (((p.pos[1] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
+        cnt[y * G + x] += 1;
+        alive += 1;
+    }
+    let mut seen = vec![false; G * G];
+    let mut out = Groups::default();
+    let mut grouped = 0usize;
+    let mut stack = Vec::new();
+    for s in 0..G * G {
+        if seen[s] || cnt[s] < 2 {
+            continue;
+        }
+        let (mut size, mut sx, mut sy) = (0usize, 0f32, 0f32);
+        stack.push(s);
+        seen[s] = true;
+        while let Some(c) = stack.pop() {
+            let k = cnt[c] as usize;
+            size += k;
+            sx += (c % G) as f32 * k as f32;
+            sy += (c / G) as f32 * k as f32;
+            let (x, y) = ((c % G) as i32, (c / G) as i32);
+            for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0 || ny < 0 || nx >= G as i32 || ny >= G as i32 {
+                    continue;
+                }
+                let nc = ny as usize * G + nx as usize;
+                if !seen[nc] && cnt[nc] >= 2 {
+                    seen[nc] = true;
+                    stack.push(nc);
+                }
+            }
+        }
+        if size >= 30 {
+            out.n += 1;
+            grouped += size;
+            out.largest = out.largest.max(size);
+            let f = size as f32;
+            out.centres.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
+        }
+    }
+    out.mean = if out.n > 0 { grouped as f32 / out.n as f32 } else { 0.0 };
+    out.in_groups = grouped as f32 / alive.max(1) as f32;
+    out.centres.sort_by(|a, b| b.2.cmp(&a.2));
+    out
+}
+
+// --- rendering: Voronoi tiles around particles, over the field's own colours -----
+
+#[derive(Clone, Copy)]
+pub struct View {
+    pub cx: f32,
+    pub cy: f32,
+    pub zoom: f32,
+}
+
+pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usize, h: usize) -> Vec<u8> {
+    let half = 1.0 / view.zoom;
+    let scale = w as f32 / (2.0 * half);
+    let rmax = (cfg.cell_r * 2.0 / cfg.res as f32 * scale).max(1.2);
+    let bs = rmax.ceil().max(2.0) as usize;
+    let (bw, bh) = (w / bs + 1, h / bs + 1);
+    // Bucket the visible particles by pixel position.
+    let mut head = vec![u32::MAX; bw * bh];
+    let mut next = vec![u32::MAX; parts.len()];
+    let mut px = vec![[0f32; 2]; parts.len()];
+    for (i, p) in parts.iter().enumerate() {
+        if p.alive == 0 {
+            continue;
+        }
+        let x = (p.pos[0] - (view.cx - half)) * scale;
+        let y = (p.pos[1] - (view.cy - half)) * scale;
+        if x < -rmax || y < -rmax || x >= w as f32 + rmax || y >= h as f32 + rmax {
+            continue;
+        }
+        px[i] = [x, y];
+        let bx = (x.max(0.0) as usize / bs).min(bw - 1);
+        let by = (y.max(0.0) as usize / bs).min(bh - 1);
+        next[i] = head[by * bw + bx];
+        head[by * bw + bx] = i as u32;
+    }
+    let res = cfg.res as usize;
+    let crgb: Vec<[f32; 3]> = (0..F).map(channel_rgb).collect();
+    let mut img = vec![0u8; w * h * 4];
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8);
+    let rows_per = h.div_ceil(threads);
+    std::thread::scope(|sc| {
+        for (ti, chunk) in img.chunks_mut(rows_per * w * 4).enumerate() {
+            let (head, next, px, crgb) = (&head, &next, &px, &crgb);
+            sc.spawn(move || {
+                for (ry, row) in chunk.chunks_mut(w * 4).enumerate() {
+                    let y = ti * rows_per + ry;
+                    let fy = y as f32 + 0.5;
+                    let by = (y / bs).min(bh - 1) as i32;
+                    for x in 0..w {
+                        let fx = x as f32 + 0.5;
+                        let bx = (x / bs).min(bw - 1) as i32;
+                        let (mut d1, mut d2, mut best) = (f32::MAX, f32::MAX, u32::MAX);
+                        for oy in -1..=1 {
+                            for ox in -1..=1 {
+                                let (nx, ny) = (bx + ox, by + oy);
+                                if nx < 0 || ny < 0 || nx >= bw as i32 || ny >= bh as i32 {
+                                    continue;
+                                }
+                                let mut k = head[ny as usize * bw + nx as usize];
+                                while k != u32::MAX {
+                                    let q = px[k as usize];
+                                    let d = (q[0] - fx).powi(2) + (q[1] - fy).powi(2);
+                                    if d < d1 {
+                                        d2 = d1;
+                                        d1 = d;
+                                        best = k;
+                                    } else if d < d2 {
+                                        d2 = d;
+                                    }
+                                    k = next[k as usize];
+                                }
+                            }
+                        }
+                        let o = x * 4;
+                        let (r1, r2) = (d1.sqrt(), d2.sqrt());
+                        let rgb = if best != u32::MAX && r1 < rmax {
+                            let c = parts[best as usize].colour;
+                            let base = [(c & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, ((c >> 16) & 255) as f32 / 255.0];
+                            // Squishy cell: bright middle, dark Voronoi border and outer rim.
+                            let t = r1 / rmax;
+                            let mut s = 1.05 - 0.45 * t * t;
+                            if r2 - r1 < 0.9 {
+                                s *= 0.45 + 0.55 * (r2 - r1) / 0.9;
+                            }
+                            if t > 0.8 {
+                                s *= 1.0 - (t - 0.8) * 3.0;
+                            }
+                            [base[0] * s, base[1] * s, base[2] * s]
+                        } else {
+                            // Background: the field, each channel in its own hue.
+                            let wx = (view.cx - half) + fx / scale;
+                            let wy = (view.cy - half) + fy / scale;
+                            let gx = (((wx + 1.0) * 0.5 * res as f32) as usize).min(res - 1);
+                            let gy = (((wy + 1.0) * 0.5 * res as f32) as usize).min(res - 1);
+                            let cell = &field[(gy * res + gx) * F..(gy * res + gx + 1) * F];
+                            let mut a = [0.02f32, 0.025, 0.04];
+                            for (k, v) in cell.iter().enumerate() {
+                                let v = (v * 0.25).min(0.5);
+                                a[0] += crgb[k][0] * v;
+                                a[1] += crgb[k][1] * v;
+                                a[2] += crgb[k][2] * v;
+                            }
+                            [a[0].min(0.55), a[1].min(0.55), a[2].min(0.55)]
+                        };
+                        row[o] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
+                        row[o + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
+                        row[o + 2] = (rgb[2].clamp(0.0, 1.0) * 255.0) as u8;
+                        row[o + 3] = 255;
+                    }
+                }
+            });
+        }
+    });
+    img
+}
+
+fn write_png(path: &str, buf: &[u8], w: usize, h: usize) -> Result<()> {
+    let file = std::fs::File::create(path)?;
+    let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w as u32, h as u32);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    enc.write_header()?.write_image_data(buf)?;
+    Ok(())
+}
+
+fn hud(buf: &mut [u8], w: usize, h: usize, line: &str) {
+    crate::video::panel(buf, w, h, 0, 0, line.len() * 12 + 16, 26, [0, 0, 0], 0.6);
+    crate::video::text(buf, w, h, 8, 6, 2, line, [230, 230, 230], 1.0);
+}
+
+fn focus(g: &Groups, zoom: f32) -> View {
+    let lim = 1.0 - 1.0 / zoom.max(1.0);
+    match g.centres.first() {
+        Some(&(x, y, _)) if zoom > 1.0 => View { cx: x.clamp(-lim, lim), cy: y.clamp(-lim, lim), zoom },
+        _ => View { cx: 0.0, cy: 0.0, zoom: zoom.max(1.0) },
+    }
+}
+
+// --- driver ------------------------------------------------------------------------
+
+pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
+    let cfg = Cfg::parse(args)?;
+    println!("neural: {:?}", cfg);
+    let mut eng = Engine::new(cfg.clone())?;
+    let t0 = Instant::now();
+    let end = eng.tick + cfg.ticks;
+    let mut last = Instant::now();
+    let mut last_tick = eng.tick;
+    while eng.tick < end {
+        let n = cfg.report_every.min(end - eng.tick);
+        eng.step(n);
+        let s = eng.stats();
+        let dt = last.elapsed().as_secs_f32();
+        println!(
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
+            eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.speed, s.hidden, s.range, s.fidelity, s.split,
+            (eng.tick - last_tick) as f32 / dt
+        );
+        last = Instant::now();
+        last_tick = eng.tick;
+        if s.alive == 0 && cfg.spawn_n == 0 {
+            println!("extinct");
+            break;
+        }
+        if eng.tick % (cfg.report_every * 5) == 0 || eng.tick >= end {
+            let parts = eng.particles();
+            let g = groups(&parts);
+            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%", g.n, g.mean, g.largest, g.in_groups * 100.0);
+            let fld = eng.field();
+            {
+                let cells = fld.len() / F;
+                let mut mean = [0f32; F];
+                let mut max = [0f32; F];
+                for c in 0..cells {
+                    for k in 0..F {
+                        let v = fld[c * F + k];
+                        mean[k] += v / cells as f32;
+                        max[k] = max[k].max(v);
+                    }
+                }
+                let sun: Vec<String> = (0..cfg.sun_channels as usize).map(|k| format!("{:.3}/{:.2}", mean[k], max[k])).collect();
+                let other: f32 = mean[cfg.sun_channels as usize..].iter().sum();
+                println!("  field sun mean/max [{}]  other channels total mean {:.4}", sun.join(" "), other);
+            }
+            if let Some(snap) = &cfg.snap {
+                let mut img = render(&eng.cfg, &parts, &fld, &View { cx: 0.0, cy: 0.0, zoom: 1.0 }, 900, 900);
+                hud(&mut img, 900, 900, &format!("tick {}  pop {}", eng.tick, s.alive));
+                write_png(&snap.replace("{t}", &eng.tick.to_string()), &img, 900, 900)?;
+                if cfg.snap_zoom > 1.0 {
+                    let v = focus(&g, cfg.snap_zoom);
+                    let mut z = render(&eng.cfg, &parts, &fld, &v, 900, 900);
+                    hud(&mut z, 900, 900, &format!("tick {}  zoom {:.0}x", eng.tick, v.zoom));
+                    write_png(&snap.replace("{t}", &format!("{}-zoom", eng.tick)), &z, 900, 900)?;
+                }
+            }
+        }
+    }
+    println!("ran {} ticks in {:.1}s", cfg.ticks, t0.elapsed().as_secs_f32());
+    if let Some(path) = &cfg.save {
+        eng.save(path)?;
+        println!("saved {path}");
+    }
+    if let Some(out) = cfg.video.clone() {
+        record(&mut eng, &out)?;
+    }
+    Ok(())
+}
+
+fn record(eng: &mut Engine, out: &str) -> Result<()> {
+    let cfg = eng.cfg.clone();
+    let (w, h) = (cfg.size as usize, cfg.size as usize);
+    let mut child = Command::new(crate::video::ffmpeg_cmd())
+        .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+        .arg(format!("{w}x{h}"))
+        .args(["-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium"])
+        .arg(out)
+        .stdin(Stdio::piped())
+        .spawn()
+        .context("starting ffmpeg")?;
+    let stdin = child.stdin.as_mut().context("ffmpeg stdin")?;
+    let parts = eng.particles();
+    let mut view = focus(&groups(&parts), cfg.zoom);
+    for f in 0..cfg.frames {
+        if f > 0 {
+            eng.step(cfg.frame_every);
+        }
+        let parts = eng.particles();
+        if cfg.zoom > 1.0 && f % 30 == 29 {
+            // Follow the nearest big group.
+            let g = groups(&parts);
+            if let Some(&(x, y, _)) = g.centres.iter().filter(|c| c.2 >= 100).min_by(|a, b| {
+                ((a.0 - view.cx).powi(2) + (a.1 - view.cy).powi(2)).total_cmp(&((b.0 - view.cx).powi(2) + (b.1 - view.cy).powi(2)))
+            }) {
+                let lim = 1.0 - 1.0 / cfg.zoom;
+                view.cx += (x.clamp(-lim, lim) - view.cx) * 0.3;
+                view.cy += (y.clamp(-lim, lim) - view.cy) * 0.3;
+            }
+        }
+        let fld = eng.field();
+        let alive = parts.iter().filter(|p| p.alive != 0).count();
+        let mut img = render(&cfg, &parts, &fld, &view, w, h);
+        hud(&mut img, w, h, &format!("tick {}  pop {}  zoom {:.1}x", eng.tick, alive, view.zoom));
+        stdin.write_all(&img)?;
+    }
+    drop(child.stdin.take());
+    if !child.wait()?.success() {
+        bail!("ffmpeg failed");
+    }
+    println!("wrote {out}");
+    Ok(())
+}

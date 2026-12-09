@@ -8,3 +8,4 @@ saves_big/
 *.bin
 /target-dev
 /runs/
+/research/
