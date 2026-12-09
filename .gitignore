@@ -7,3 +7,4 @@ saves/
 saves_big/
 *.bin
 /target-dev
+/runs/
