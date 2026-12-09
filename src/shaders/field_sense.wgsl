@@ -222,8 +222,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   perception[idx * PERCEPTION_STRIDE + 3u] = vec4f(
     clamp(signal_here * 0.5, 0.0, 2.0),
     (fert_here - 1.0) * 2.0,
-    0.0,
-    0.0,
+    pgx,
+    pgy,
   );
   // The full tensor, so the brain sees every channel.
   perception[idx * PERCEPTION_STRIDE + 4u] = vec4f(

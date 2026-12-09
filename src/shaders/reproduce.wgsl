@@ -216,7 +216,14 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
   var dir = vec2f(cos(ang), sin(ang));
   let cg = perception[i * PERCEPTION_STRIDE + 5u].xy;
   let cgl = length(cg);
-  if (cgl > 1e-6) {
+  let pg = perception[i * PERCEPTION_STRIDE + 3u].zw;
+  let pgl = length(pg);
+  if (pgl > 1e-6) {
+    // On a membrane, bud along the interface *tangent* rather than away from the
+    // density peak. A strand then extends along the contour instead of shooting
+    // off it, which is what lets it wrap around and close into a loop.
+    dir = vec2f(-pg.y, pg.x) / pgl;
+  } else if (cgl > 1e-6) {
     dir = -cg / cgl;
   }
   child.pos = pt.pos + dir * (p.radius * 1.05);
