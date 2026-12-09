@@ -373,7 +373,6 @@ impl Sim {
         let delta = crate::gpu::storage_init(device, &queue, "delta", &[], field_bytes);
         // Global phase-field sum (fixed point), for the zero-mean projection.
         let phase_acc = crate::gpu::storage_init(device, &queue, "phase_acc", &[], 16);
-
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
             size: max * std::mem::size_of::<Instance>() as u64,

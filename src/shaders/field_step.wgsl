@@ -114,7 +114,7 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     // channel, so each lineage can have a domain with its own boundary. Not
     // diffusion + decay: this minimises a free energy with two wells, so the
     // field separates into domains whose boundary is a sharp interface.
-    if (ch >= 4u && ch <= 6u) {
+    if (ch >= 4u && ch <= 7u) {
       let mu_here = mu_at(x, y, ch);
       let lap_mu = mu_at(x - 1, y, ch) + mu_at(x + 1, y, ch)
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;

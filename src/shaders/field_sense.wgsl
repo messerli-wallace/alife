@@ -103,14 +103,13 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   var own_phi = 0.0;
   var settle_gene = 1.0;
   var settled = chem3[idx].w;
+  // Clade-indexed phase field: channels 4..7, one per 2-bit clade of the tag, so
+  // "inside my territory" is owned by construction rather than approximated.
+  let clade = pt.tag & 3u;
+  let mine = 4u + clade;
   if (p.channel_mode > 0.5) {
-    // φ of the cell's own aim mixture: > 0 means it is inside its own domain.
-    let aw = aim[idx];
-    let tot = max(aw.x + aw.y + aw.z, 1e-3);
-    own_phi = (sample_f(pos, 4u) * aw.x
-             + sample_f(pos, 5u) * aw.y
-             + sample_f(pos, 6u) * aw.z) / tot;
-    settle_gene = clamp(aw.w, 0.0, 1.0);
+    own_phi = sample_f(pos, mine);
+    settle_gene = clamp(aim[idx].w, 0.0, 1.0);
   }
   // Commitment accumulates while inside your own territory and decays outside:
   // a lineage that stays put compounds its advantage.
@@ -165,11 +164,12 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   pt.energy += bite * p.food_energy * bonus;
   if (p.channel_mode > 0.5) {
     pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
-    // Identity-aware cost: pay only when you are inside *someone else's* domain
-    // (the summed +φ of all lineages is high but your own is not). Leaving home
-    // to disperse is free; invading a neighbour is not.
-    let any_domain = sample_f(pos, 4u) + sample_f(pos, 5u) + sample_f(pos, 6u);
-    if (own_phi <= 0.05 && any_domain > 0.1) {
+    // Identity-aware cost: pay only when you are inside another clade's domain
+    // (their field is high where yours is not). Leaving home to disperse is free;
+    // invading a neighbour is not.
+    let others = sample_f(pos, 4u) + sample_f(pos, 5u) + sample_f(pos, 6u)
+               + sample_f(pos, 7u) - own_phi;
+    if (own_phi <= 0.05 && others > 0.1) {
       pt.energy -= p.outside_cost * (1.0 - kin_frac) * min(settled / 5.0, 1.0) * p.dt;
     }
   }
@@ -207,14 +207,9 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     emit_ch = CH_FOOD;
   }
   if (p.channel_mode > 0.5) {
-    // Aim vector: write into a mixture of the three aim channels, each of which
-    // is its own order parameter. A lineage seeds its own domain instead of
-    // sharing one boundary with everyone else.
-    let a = aim[idx];
-    let tot = max(a.x + a.y + a.z, 1e-3);
-    splat(pos, 4u, emit * (a.x / tot));
-    splat(pos, 5u, emit * (a.y / tot));
-    splat(pos, 6u, emit * (a.z / tot));
+    // Write into the lineage's own clade channel: a clade seeds and holds its own
+    // domain, not a shared mixture.
+    splat(pos, mine, emit);
     // No absorbance here: these channels are territory, not food. Eating your
     // own boundary is what made every earlier membrane dissolve.
   } else {
@@ -273,23 +268,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // stops "eat it all" being optimal.
   var aim_force = vec2f(0.0);
   if (p.channel_mode > 0.5) {
-    // Interface force per aim channel: each lineage is drawn to the boundary of
-    // its *own* domain, and its chemistry decides the sign. A body's edge is then
-    // set by the interface, not by how hard the cells pull on each other.
-    let aw = aim[idx];
-    let tot = max(aw.x + aw.y + aw.z, 1e-3);
-    let v = chem3[idx];
-    let w = array<f32, 3>(aw.x / tot, aw.y / tot, aw.z / tot);
-    let vv = array<f32, 3>(v.x, v.y, v.z);
-    for (var k = 0u; k < 3u; k++) {
-      let ph = sample_f(pos, 4u + k);
-      let gx = (sample_f(pos + dx, 4u + k) - sample_f(pos - dx, 4u + k)) * inv;
-      let gy = (sample_f(pos + dy, 4u + k) - sample_f(pos - dy, 4u + k)) * inv;
-      // Gradient ascent, not toward the interface: a cell should occupy its own
-      // territory's interior, with the interface acting as the boundary to
-      // others. Pulling cells *onto* φ = 0 is what made every body a thin line.
-      aim_force += vec2f(gx, gy) * (p.membrane_gain * w[k] * vv[k] * ph);
-    }
+    // Gradient ascent on the clade's own field: cells occupy the interior of
+    // their own territory, and the interface is the boundary to other clades.
+    let gx = (sample_f(pos + dx, mine) - sample_f(pos - dx, mine)) * inv;
+    let gy = (sample_f(pos + dy, mine) - sample_f(pos - dy, mine)) * inv;
+    aim_force = vec2f(gx, gy) * (p.membrane_gain * own_phi);
   }
   // Crowding pressure: above a density threshold, push *down* the density
   // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it

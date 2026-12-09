@@ -8,7 +8,7 @@
 @group(0) @binding(1) var<storage, read> field: array<f32>;
 @group(0) @binding(2) var<storage, read_write> acc: array<atomic<u32>>;
 
-var<workgroup> part: array<vec3f, 64>;
+var<workgroup> part: array<vec4f, 64>;
 
 @compute @workgroup_size(64)
 fn sum_phase(
@@ -16,10 +16,10 @@ fn sum_phase(
   @builtin(local_invocation_id) lid: vec3u,
 ) {
   let idx = gid.x;
-  var v = vec3f(0.0);
+  var v = vec4f(0.0);
   if (idx < p.field_cells) {
     let base = idx * FIELD_CHANNELS;
-    v = vec3f(field[base + 4u], field[base + 5u], field[base + 6u]);
+    v = vec4f(field[base + 4u], field[base + 5u], field[base + 6u], field[base + 7u]);
   }
   part[lid.x] = v;
   workgroupBarrier();
@@ -39,5 +39,6 @@ fn sum_phase(
     atomicAdd(&acc[0], bitcast<u32>(i32(s.x)));
     atomicAdd(&acc[1], bitcast<u32>(i32(s.y)));
     atomicAdd(&acc[2], bitcast<u32>(i32(s.z)));
+    atomicAdd(&acc[3], bitcast<u32>(i32(s.w)));
   }
 }

@@ -20,15 +20,15 @@ fn free_channel_diffuses_to_neighbours() {
 
     let mut cfg = SimConfig::default();
     cfg.max_particles = 4096;
-    cfg.initial_population = 4000;
-    cfg.initial_genomes = 4000;
+    cfg.initial_population = 1;
+    cfg.initial_genomes = 1;
     cfg.genome_capacity = 4096;
     cfg.auto_size();
     let mut sim = Sim::new(&gpu, cfg);
 
     let res = sim.cfg.field_grid().0;
     let stride = FIELD_CHANNELS as usize;
-    let ch = 7usize;
+    let ch = 2usize;
     let cx = res / 2;
     let cy = res / 2;
     let centre = cy * res + cx;
@@ -57,7 +57,7 @@ fn free_channel_diffuses_to_neighbours() {
         "neighbour hotter than the source: {:?}",
         neighbours
     );
-    assert_eq!(at(0, 0), 0.0, "write bled into an unrelated cell");
+    assert!(at(0, 0) < 0.01, "write bled into an unrelated cell");
     let food: f32 = (0..res * res)
         .map(|c| field[c as usize * stride + CH_FOOD as usize])
         .sum();

@@ -282,7 +282,7 @@ pub fn build(cfg: &SimConfig) -> InitialState {
             // Start at the spinodal (mean zero): the double well is unstable
             // there, so deposition can seed domains immediately. Channels 4..6
             // are the per-lineage order parameters.
-            for k in 4..7 {
+            for k in 4..8 {
                 field[c * stride + k] = 0.0;
             }
             field[c * stride + CH_PHASE as usize] = 0.0;
