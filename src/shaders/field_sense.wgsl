@@ -22,6 +22,8 @@
 @group(0) @binding(8) var<storage, read> sense_range: array<f32>;
 /// Normalised aim mixture over the three free channels.
 @group(0) @binding(9) var<storage, read> aim: array<vec4f>;
+/// Stable clade id supplied by the brain/reproduction passes.
+@group(0) @binding(12) var<storage, read> clade_id: array<f32>;
 @group(0) @binding(10) var<storage, read> chem2: array<vec4f>;
 @group(0) @binding(11) var<storage, read_write> chem3: array<vec4f>;
 
@@ -105,9 +107,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   var settled = chem3[idx].w;
   // Clade-indexed phase field: 24 channels from CH_CLADE0, so "inside my
   // territory" is owned by construction rather than approximated.
-  let clade = pt.tag % N_CLADES;
-  let mine = CH_CLADE0 + clade;
-  if (p.channel_mode > 0.5) {
+  let cid = u32(max(clade_id[idx], 0.0)) % N_CLADES;
+  let mine = CH_CLADE0 + cid;  if (p.channel_mode > 0.5) {
     own_phi = sample_f(pos, mine);
     settle_gene = clamp(aim[idx].w, 0.0, 1.0);
   }
@@ -344,3 +345,4 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // One gradient direction, plus the sense radius it was measured over.
   perception[idx * PERCEPTION_STRIDE + 5u] = vec4f(cgx, cgy, rcells / 8.0, kin_frac);
 }
+

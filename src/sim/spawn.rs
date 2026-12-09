@@ -151,6 +151,7 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     g[OFF_CHEM2] = 1.0;
     g[OFF_CHEM3] = 1.0;
     g[OFF_SETTLE] = rng.range(0.0, 1.0);
+    g[OFF_CLADE] = (rng.next_u32() % 24) as f32;
     // Velocity response per channel: start mildly attractive, so a lineage has
     // its own adhesion to build on instead of beginning with none.
     for k in 3..6 {

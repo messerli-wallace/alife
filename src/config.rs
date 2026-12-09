@@ -107,9 +107,12 @@ pub const OFF_CHEM2: usize = OFF_CHEM1 + 1;
 pub const OFF_CHEM3: usize = OFF_CHEM1 + 2;
 /// How strongly this lineage settles inside its own territory (0..1).
 pub const OFF_SETTLE: usize = OFF_CHEM1 + 6;
+/// Stable clade identity, inherited verbatim. Unlike the tag it never mutates,
+/// so a lineage's territory channel cannot be relabelled by drift.
+pub const OFF_CLADE: usize = OFF_SETTLE + 1;
 
 /// Number of genome floats that carry meaning (the rest of the stride is pad).
-pub const GENOME_USED: usize = OFF_SETTLE + 1;
+pub const GENOME_USED: usize = OFF_CLADE + 1;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 

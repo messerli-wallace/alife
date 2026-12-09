@@ -33,6 +33,8 @@
 @group(0) @binding(8) var<storage, read_write> sense_range: array<f32>;
 /// Aim mixture written by the brain: three weights, normalised by the sense pass.
 @group(0) @binding(9) var<storage, read_write> aim: array<vec4f>;
+/// Stable clade id, inherited without mutation.
+@group(0) @binding(12) var<storage, read_write> clade_id: array<f32>;
 /// Per-channel chemistry: (e1, e2, e3, spare). Signed.
 @group(0) @binding(10) var<storage, read_write> chem2: array<vec4f>;
 /// Per-channel velocity response: (v1, v2, v3, spare).
@@ -145,6 +147,7 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     clamp(G(base + OFF_SPLIT), 0.05, 0.95),
   );
   sense_range[i] = 1.0 + 7.0 * clamp(G(base + OFF_RANGE), 0.0, 1.0);
+  clade_id[i] = G(base + OFF_CLADE);
   aim[i] = vec4f(
     G(base + OFF_AIM1),
     G(base + OFF_AIM2),
@@ -167,3 +170,4 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
   );
   hidden[i] = vec4f(h[0], h[1], h[2], h[3]);
 }
+

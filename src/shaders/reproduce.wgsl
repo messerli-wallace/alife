@@ -30,6 +30,7 @@
 @group(0) @binding(13) var<storage, read_write> aim: array<vec4f>;
 @group(0) @binding(14) var<storage, read_write> chem2: array<vec4f>;
 @group(0) @binding(15) var<storage, read_write> chem3: array<vec4f>;
+@group(0) @binding(16) var<storage, read_write> clade_id: array<f32>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -105,7 +106,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
           && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS
           && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT && g != OFF_RANGE
           && g != OFF_AIM1 && g != OFF_AIM2 && g != OFF_AIM3
-          && g != OFF_CHEM1 && g != OFF_CHEM2 && g != OFF_CHEM3 && g != OFF_SETTLE) {
+          && g != OFF_CHEM1 && g != OFF_CHEM2 && g != OFF_CHEM3 && g != OFF_SETTLE && g != OFF_CLADE) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -224,6 +225,9 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       0.0,
       1.0,
     ));
+    // Clade identity is copied verbatim: no mutation, so territories cannot be
+    // relabelled by drift.
+    setG(dst + OFF_CLADE, G(src + OFF_CLADE));
     // Fidelity drifts rarely: a trait that sets the error rate cannot itself
     // mutate as fast as the errors it controls, or it could never hold a value.
     if (rand01(hash_u32(rng ^ 0x71F1u)) < 0.01) {
@@ -332,6 +336,7 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     clamp(G(gbase + OFF_CHEM1 + 5), -1.0, 1.0),
     0.0,
   );
+  clade_id[child_slot] = G(gbase + OFF_CLADE);
 }
 
 
