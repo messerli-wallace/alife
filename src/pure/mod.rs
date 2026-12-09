@@ -609,7 +609,11 @@ impl Engine {
         let queue = &self.gpu.queue;
         let cells = self.cfg.res * self.cfg.res;
         let field_bytes = cells as u64 * C as u64 * 4;
-        for _ in 0..n {
+        // Bound how far the CPU runs ahead of the GPU. Without this, thousands
+        // of submissions (each holding its params upload) pile up between
+        // readbacks until the driver reports Out of Memory and drops the device.
+        let mut pending: Option<wgpu::SubmissionIndex> = None;
+        for t in 0..n {
             self.tick += 1;
             queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.cfg.params(self.tick)));
             let mut enc = device.create_command_encoder(&Default::default());
@@ -634,7 +638,13 @@ impl Engine {
                 pass.set_pipeline(&self.p_divide);
                 pass.dispatch_workgroups(self.cfg.n_max.div_ceil(128), 1, 1);
             }
-            queue.submit([enc.finish()]);
+            let idx = queue.submit([enc.finish()]);
+            if t % 32 == 31 {
+                if let Some(p) = pending.take() {
+                    let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(p), timeout: None });
+                }
+                pending = idx;
+            }
         }
     }
 
