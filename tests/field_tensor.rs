@@ -1,10 +1,11 @@
 //! End-to-end check of the field tensor: a value poked into a free channel must
 //! diffuse into the neighbouring cells and fade from its origin.
 //!
-//! This is the acceptance test for TODO step 1 ("a particle can write 0.1 into
-//! channel 5 and a neighbour reads it a tick later"). Nothing in the sim writes
-//! channel 5 yet, so a host poke is the only writer — which makes the test
-//! unambiguous: any value the neighbours see came through the diffusion pass.
+//! This is the acceptance test for TODO step 1 ("a particle can write 0.1 into a
+//! channel and a neighbour reads it a tick later"). Channel 7 is the spare
+//! diffusing channel — 4..6 are phase fields now — so a host poke is the only
+//! writer, which makes the test unambiguous: anything the neighbours see came
+//! through the diffusion pass.
 
 use alife::config::{SimConfig, CH_FOOD, FIELD_CHANNELS};
 use alife::gpu::{Backend, Gpu};
@@ -27,7 +28,7 @@ fn free_channel_diffuses_to_neighbours() {
 
     let res = sim.cfg.field_grid().0;
     let stride = FIELD_CHANNELS as usize;
-    let ch = 5usize;
+    let ch = 7usize;
     let cx = res / 2;
     let cy = res / 2;
     let centre = cy * res + cx;
