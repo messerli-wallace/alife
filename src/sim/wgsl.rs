@@ -63,6 +63,7 @@ pub fn prelude(f16: bool, cell_cap: u32) -> String {
     c!("CH_TOXIN", CH_TOXIN);
     c!("CH_FERT", CH_FERT);
     c!("CH_PHASE", CH_PHASE);
+    let _ = writeln!(s, "const PHASE_SUM_SCALE: f32 = {:?};", PHASE_SUM_SCALE);
     c!("N_COLOURS", N_COLOURS);
     c!("FIELD_CHANNELS", FIELD_CHANNELS);
 

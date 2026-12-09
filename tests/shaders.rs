@@ -31,6 +31,7 @@ fn compute_shaders_parse_and_validate() {
         "gc",
         "field_step",
         "field_sense",
+        "phase_sum",
         "prep",
     ] {
         parse(name, &shader_source(name, false, 64));

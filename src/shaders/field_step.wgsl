@@ -23,6 +23,9 @@
 @group(0) @binding(2) var<storage, read_write> field_out: array<f32>;
 @group(0) @binding(3) var<storage, read> delta: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read> population: array<atomic<u32>>;
+/// Fixed-point sum of the whole phase field, from the phase_sum pass. Used to
+/// project the field back to zero mean.
+@group(0) @binding(5) var<storage, read> phase_acc: array<atomic<u32>>;
 
 fn fixed(u: u32) -> f32 {
   return f32(bitcast<i32>(u)) * FIX_INV;
@@ -116,6 +119,13 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
                  + mu_at(x, y - 1, ch) + mu_at(x, y + 1, ch) - 4.0 * mu_here;
       var out = c + p.ch_mobility * p.dt * (lap_mu - p.ch_lambda * c);
       out += fixed(atomicLoad(&delta[d]));
+      // Projection to zero mean. Cahn-Hilliard conserves mass and the double
+      // well is unstable at φ = 0, so holding the mean at the spinodal is what
+      // lets ±domains form. Without it the whole arena drifts into one well and
+      // there is no interface anywhere.
+      let mean = f32(bitcast<i32>(atomicLoad(&phase_acc[0])))
+               * (1.0 / PHASE_SUM_SCALE) / max(f32(p.field_cells), 1.0);
+      out -= mean;
       field_out[d] = clamp(out, -0.6, 0.6);
       continue;
     }

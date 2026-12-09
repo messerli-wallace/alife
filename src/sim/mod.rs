@@ -96,6 +96,7 @@ pub struct Sim {
     sense_range: wgpu::Buffer,
     /// Fixed-point atomic accumulator for grazing and emissions.
     delta: wgpu::Buffer,
+    phase_acc: wgpu::Buffer,
     genomes: wgpu::Buffer,
     genome_refs: wgpu::Buffer,
     genome_free: wgpu::Buffer,
@@ -128,6 +129,8 @@ pub struct Sim {
     b_gc: wgpu::BindGroup,
     p_field_step: wgpu::ComputePipeline,
     b_field_step: wgpu::BindGroup,
+    p_phase_sum: wgpu::ComputePipeline,
+    b_phase_sum: wgpu::BindGroup,
     p_field_sense: wgpu::ComputePipeline,
     b_field_sense: wgpu::BindGroup,
     p_prep: wgpu::ComputePipeline,
@@ -160,6 +163,7 @@ pub fn shader_source(name: &str, f16: bool, cell_cap: u32) -> String {
         "reproduce" => include_str!("../shaders/reproduce.wgsl"),
         "gc" => include_str!("../shaders/gc.wgsl"),
         "field_step" => include_str!("../shaders/field_step.wgsl"),
+        "phase_sum" => include_str!("../shaders/phase_sum.wgsl"),
         "field_sense" => include_str!("../shaders/field_sense.wgsl"),
         "prep" => include_str!("../shaders/prep.wgsl"),
         other => unreachable!("unknown shader {other}"),
@@ -359,6 +363,8 @@ impl Sim {
         let field_next = crate::gpu::storage_init(device, &queue, "field_next", &[], field_bytes);
         // One fixed-point accumulator per (cell, channel).
         let delta = crate::gpu::storage_init(device, &queue, "delta", &[], field_bytes);
+        // Global phase-field sum (fixed point), for the zero-mean projection.
+        let phase_acc = crate::gpu::storage_init(device, &queue, "phase_acc", &[], 8);
 
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("instances"),
@@ -477,15 +483,29 @@ impl Sim {
             device,
             "field_step",
             &shader_source("field_step", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), w(2), r(3), r(4)],
+            &[u(0), r(1), w(2), r(3), r(4), r(5)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &field),
                 buf_entry(2, &field_next),
                 buf_entry(3, &delta),
                 buf_entry(4, &population),
+                buf_entry(5, &phase_acc),
             ],
             "step",
+        );
+
+        let (p_phase_sum, b_phase_sum) = make_pass(
+            device,
+            "phase_sum",
+            &shader_source("phase_sum", gpu.use_f16, cfg.cell_capacity),
+            &[u(0), r(1), w(2)],
+            &[
+                buf_entry(0, &params_buf),
+                buf_entry(1, &field),
+                buf_entry(2, &phase_acc),
+            ],
+            "sum_phase",
         );
 
         let (p_field_sense, b_field_sense) = make_pass(
@@ -602,6 +622,7 @@ impl Sim {
             chem,
             sense_range,
             delta,
+            phase_acc,
             genomes,
             genome_refs,
             genome_free,
@@ -632,6 +653,8 @@ impl Sim {
             b_gc,
             p_field_step,
             b_field_step,
+            p_phase_sum,
+            b_phase_sum,
             p_field_sense,
             b_field_sense,
             p_prep,
@@ -695,6 +718,17 @@ impl Sim {
         let field_bytes = self.cfg.field_cells() as u64 * FIELD_CHANNELS as u64 * 4;
         enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, field_bytes);
         enc.clear_buffer(&self.delta, 0, None);
+        // 3. sum the new phase field so next tick can project it to zero mean
+        enc.clear_buffer(&self.phase_acc, 0, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("phase_sum"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.p_phase_sum);
+            pass.set_bind_group(0, &self.b_phase_sum, &[]);
+            pass.dispatch_workgroups(self.cfg.field_cells().div_ceil(64), 1, 1);
+        }
 
         {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {

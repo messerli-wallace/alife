@@ -443,10 +443,13 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
                 pmin = pmin.min(v);
             }
             println!(
-                "phase: mean {:.3}  min {:.3}  max {:.3}",
+                "phase: mean {:.5}  min {:.5}  max {:.5}  (params dep {:.4} seed {:.4} gain {:.1})",
                 psum / (res * res) as f64,
                 pmin,
-                pmax
+                pmax,
+                sim.params.phase_deposit,
+                sim.params.phase_seed,
+                sim.params.membrane_gain
             );
         }
 
@@ -564,6 +567,7 @@ pub fn run(cfg: SimConfig, args: &Args) -> Result<()> {
 
     Ok(())
 }
+
 
 
 

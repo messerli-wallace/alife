@@ -124,6 +124,8 @@ pub const CH_FERT: u32 = 3;
 /// It has a double-well free energy, so it separates into ±1 domains with a
 /// sharp interface at φ = 0. That interface is the membrane.
 pub const CH_PHASE: u32 = 7;
+/// Fixed-point scale for the phase-field mean reduction.
+pub const PHASE_SUM_SCALE: f32 = 1024.0;
 /// Number of colour channels lineages can aim at (4..7 reserved, 7 is phase,
 /// so 4..6 are the three colours).
 pub const N_COLOURS: u32 = 3;

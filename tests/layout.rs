@@ -59,5 +59,10 @@ fn param_list_order_matches_struct() {
         diffusion_extra,
         source_amp,
         source_speed,
+        ch_mobility,
+        ch_lambda,
+        phase_deposit,
+        phase_seed,
+        membrane_gain,
     );
 }
