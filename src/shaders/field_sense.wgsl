@@ -163,7 +163,11 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   );
   pt.energy += bite * p.food_energy * bonus;
   if (p.channel_mode > 0.5) {
-    pt.energy -= p.membrane_cost * max(own_phi, 0.0) * p.dt;
+    // Interior upkeep: cost rises with distance from the interface, so the deep
+    // core is expensive and the rim is cheap. (Charging proximity to the
+    // interface would do the opposite and push cells inward, deepening the disc.)
+    let depth = clamp(abs(own_phi) / 0.6, 0.0, 1.0);
+    pt.energy -= p.membrane_cost * depth * depth * p.dt;
     // Identity-aware cost: pay only when you are away from your own field and not
     // among kin. Dispersal is free; living inside another clade's territory is
     // not. (Summing 24 channels per cell is too expensive; the kin fraction is
