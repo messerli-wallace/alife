@@ -93,6 +93,7 @@ pub struct Sim {
     hidden: wgpu::Buffer,
     gate: wgpu::Buffer,
     chem: wgpu::Buffer,
+    sense_range: wgpu::Buffer,
     /// Fixed-point atomic accumulator for grazing and emissions.
     delta: wgpu::Buffer,
     genomes: wgpu::Buffer,
@@ -327,6 +328,8 @@ impl Sim {
         // Cached per-slot chemistry (aim, energy response, velocity response,
         // split). Written by the brain so the sense pass never reads a genome.
         let chem = crate::gpu::storage_init(device, &queue, "chem", &[], max * 16);
+        // Sense radius per slot (field cells), cached with the chemistry.
+        let sense_range = crate::gpu::storage_init(device, &queue, "sense_range", &[], max * 4);
         let stats = crate::gpu::storage_init(
             device,
             &queue, "stats", &[], STATS_LEN as u64 * 4);
@@ -423,7 +426,7 @@ impl Sim {
             device,
             "brain",
             &shader_source("brain", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), r(1), r(2), r(3), w(4), w(5), w(6), w(7)],
+            &[u(0), r(1), r(2), r(3), w(4), w(5), w(6), w(7), w(8)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -433,6 +436,7 @@ impl Sim {
                 buf_entry(5, &hidden),
                 buf_entry(6, &gate),
                 buf_entry(7, &chem),
+                buf_entry(8, &sense_range),
             ],
             "think",
         );
@@ -488,7 +492,7 @@ impl Sim {
             device,
             "field_sense",
             &shader_source("field_sense", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), r(2), w(3), w(4), w(5), r(6), r(7)],
+            &[u(0), w(1), r(2), w(3), w(4), w(5), r(6), r(7), r(8)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -498,6 +502,7 @@ impl Sim {
                 buf_entry(5, &perception),
                 buf_entry(6, &intent),
                 buf_entry(7, &chem),
+                buf_entry(8, &sense_range),
             ],
             "sense",
         );
@@ -506,7 +511,7 @@ impl Sim {
             device,
             "reproduce",
             &shader_source("reproduce", gpu.use_f16, cfg.cell_capacity),
-            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8), r(9), w(10), w(11)],
+            &[u(0), w(1), w(2), w(3), w(4), w(5), w(6), r(7), r(8), r(9), w(10), w(11), w(12)],
             &[
                 buf_entry(0, &params_buf),
                 buf_entry(1, &particles),
@@ -520,6 +525,7 @@ impl Sim {
                 buf_entry(9, &gate),
                 buf_entry(10, &hidden),
                 buf_entry(11, &chem),
+                buf_entry(12, &sense_range),
             ],
             "reproduce",
         );
@@ -594,6 +600,7 @@ impl Sim {
             hidden,
             gate,
             chem,
+            sense_range,
             delta,
             genomes,
             genome_refs,

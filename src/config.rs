@@ -85,6 +85,9 @@ pub const OFF_CHEM_E: usize = 11;
 pub const OFF_CHEM_V: usize = 12;
 /// Fraction of division energy the child gets (vs the parent).
 pub const OFF_SPLIT: usize = 13;
+/// Sense range, 0..1 mapped to 1..8 field cells. A body 10 cells across cannot
+/// be sensed by a one-cell stencil, so the radius a lineage samples is a trait.
+pub const OFF_RANGE: usize = 14;
 pub const OFF_W1: usize = 16;
 pub const OFF_B1: usize = OFF_W1 + BRAIN_IN * BRAIN_HIDDEN;
 pub const OFF_W2: usize = OFF_B1 + BRAIN_HIDDEN;
@@ -203,6 +206,12 @@ pub struct SimConfig {
     /// Diffusion and decay for the free field channels (4..8).
     pub diffusion_extra: f32,
     pub decay_extra: f32,
+    /// Moving Gaussian energy sources: peak injection per second, radius in
+    /// world units, and angular speed. A shifting, limited supply is what makes
+    /// structure track the environment instead of filling the arena.
+    pub source_amp: f32,
+    pub source_radius: f32,
+    pub source_speed: f32,
     /// Maximum food a single cell can hold.
     pub food_max: f32,
     /// Food a creature can strip from its cell per second (capped by supply).
@@ -364,6 +373,9 @@ impl Default for SimConfig {
             // spreads several cells before fading (length ~ sqrt(D/decay)).
             diffusion_extra: 0.20,
             decay_extra: 0.25,
+            source_amp: 0.0,
+            source_radius: 0.18,
+            source_speed: 0.05,
             food_max: 4.0,
             graze_rate: 0.5,
             half_sat: 0.5,
@@ -649,6 +661,10 @@ pub struct SimParams {
     /// signals without changing food/toxin behaviour.
     pub diffusion_extra: f32,
     pub decay_extra: f32,
+    pub source_amp: f32,
+    pub source_radius: f32,
+    pub source_speed: f32,
+    pub _pads0: f32,
 
     /// Global affinity matrix: row i is how species i feels about species j.
     /// Shared by everyone — this is the "chemistry" that makes coherent
@@ -714,6 +730,7 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("food_energy", "f32"),
     ("toxin_rate", "f32"),
     ("toxin_damage", "f32"),
+    ("toxin_threshold", "f32"),
     ("signal_rate", "f32"),
     ("signal_cost", "f32"),
     ("half_sat", "f32"),
@@ -721,7 +738,6 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("predate_efficiency", "f32"),
     ("attack_cost", "f32"),
     ("lifespan", "u32"),
-    ("toxin_threshold", "f32"),
     ("signal_attract", "f32"),
     ("signal_saturation", "f32"),
     ("toxin_repel", "f32"),
@@ -738,6 +754,10 @@ pub const PARAM_FIELDS: &[(&str, &str)] = &[
     ("crawl_ramp", "f32"),
     ("diffusion_extra", "f32"),
     ("decay_extra", "f32"),
+    ("source_amp", "f32"),
+    ("source_radius", "f32"),
+    ("source_speed", "f32"),
+    ("_pads0", "f32"),
 ];
 
 const _: () = assert!(PARAM_FIELDS.len() * 4 + 64 == std::mem::size_of::<SimParams>());
@@ -841,6 +861,10 @@ impl SimParams {
             crawl_ramp: cfg.crawl_ramp.max(1.0),
             diffusion_extra: cfg.diffusion_extra,
             decay_extra: cfg.decay_extra.max(0.0),
+            source_amp: cfg.source_amp.max(0.0),
+            source_radius: cfg.source_radius.max(0.01),
+            source_speed: cfg.source_speed,
+            _pads0: 0.0,
 
             attract: cfg.attract,
         }

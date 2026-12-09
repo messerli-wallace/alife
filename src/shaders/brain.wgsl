@@ -29,6 +29,8 @@
 @group(0) @binding(6) var<storage, read_write> gate: array<f32>;
 /// Cached chemistry, also written for newborns by the reproduction pass.
 @group(0) @binding(7) var<storage, read_write> chem: array<vec4f>;
+/// Sense radius in field cells, cached so the sense pass need not read a genome.
+@group(0) @binding(8) var<storage, read_write> sense_range: array<f32>;
 
 fn bit(mask: u32, i: u32) -> f32 {
   return f32((mask >> i) & 1u);
@@ -136,5 +138,6 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     clamp(G(base + OFF_CHEM_V), -1.0, 1.0),
     clamp(G(base + OFF_SPLIT), 0.05, 0.95),
   );
+  sense_range[i] = 1.0 + 7.0 * clamp(G(base + OFF_RANGE), 0.0, 1.0);
   hidden[i] = vec4f(h[0], h[1], h[2], h[3]);
 }

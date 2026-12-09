@@ -36,6 +36,9 @@ OPTIONS:
   --colour-decay F     Decay of the colour channels
   --colour-share F     Fraction of a bite deposited into the colour channel
   --uptake-gain F      Energy recovered per unit absorbed from the colour channel
+  --source-amp F       Moving Gaussian energy sources: peak injection/s
+  --source-radius F    Source radius in world units
+  --source-speed F     Angular speed of the drifting sources
   --div-gate F         Division gate threshold (default 0.5)
   --fidelity-cost F    Energy per division per unit of copy fidelity
   --fidelity-mutation F Fraction of mutation removed at fidelity 1
@@ -89,6 +92,9 @@ pub struct Args {
     pub colour_decay: Option<f32>,
     pub colour_share: Option<f32>,
     pub uptake_gain: Option<f32>,
+    pub source_amp: Option<f32>,
+    pub source_radius: Option<f32>,
+    pub source_speed: Option<f32>,
     pub div_gate: Option<f32>,
     pub fidelity_cost: Option<f32>,
     pub fidelity_mutation: Option<f32>,
@@ -163,6 +169,9 @@ impl Args {
                 "--colour-decay" => a.colour_decay = Some(need("--colour-decay")?.parse()?),
                 "--colour-share" => a.colour_share = Some(need("--colour-share")?.parse()?),
                 "--uptake-gain" => a.uptake_gain = Some(need("--uptake-gain")?.parse()?),
+                "--source-amp" => a.source_amp = Some(need("--source-amp")?.parse()?),
+                "--source-radius" => a.source_radius = Some(need("--source-radius")?.parse()?),
+                "--source-speed" => a.source_speed = Some(need("--source-speed")?.parse()?),
                 "--div-gate" => a.div_gate = Some(need("--div-gate")?.parse()?),
                 "--fidelity-cost" => a.fidelity_cost = Some(need("--fidelity-cost")?.parse()?),
                 "--fidelity-mutation" => {
@@ -323,6 +332,15 @@ impl Args {
         }
         if let Some(v) = self.uptake_gain {
             cfg.uptake_gain = v;
+        }
+        if let Some(v) = self.source_amp {
+            cfg.source_amp = v;
+        }
+        if let Some(v) = self.source_radius {
+            cfg.source_radius = v;
+        }
+        if let Some(v) = self.source_speed {
+            cfg.source_speed = v;
         }
         if let Some(v) = self.div_gate {
             cfg.div_gate = v;

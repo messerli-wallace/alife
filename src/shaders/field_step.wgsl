@@ -95,9 +95,24 @@ fn step(@builtin(global_invocation_id) gid: vec3u) {
     var out = c + diffusion_of(ch) * lap;
     out *= 1.0 - decay_of(ch);
 
-    // Sunlight: food regrows everywhere, at a rate set by the cell's fertility.
+    // Sunlight: food regrows everywhere, at a rate set by the cell's fertility,
+    // plus a handful of moving Gaussian sources. A limited, shifting supply is
+    // what makes the environment patchy and forces structure to track it —
+    // uniformly regrowing food just fills the arena.
     if (ch == CH_FOOD) {
-      let supply = p.sun_rate * field_in[base + CH_FERT] * (1.0 + p.biomass * fill);
+      let cellw = 1.0 / p.field_inv_cell;
+      let wp = (vec2f(f32(cx), f32(cy)) + 0.5) * cellw - vec2f(p.world);
+      var supply = p.sun_rate * field_in[base + CH_FERT] * (1.0 + p.biomass * fill);
+      let rad = max(p.source_radius, 0.05);
+      let inv2 = 1.0 / (rad * rad);
+      for (var k = 0u; k < 3u; k++) {
+        let ph = p.time * p.source_speed + f32(k) * 2.0944
+               + f32(p.seed & 1u) * 1.7;
+        let centre = vec2f(sin(ph), cos(ph * 1.3)) * p.world * 0.55;
+        let dd = dot(wp - centre, wp - centre);
+        let bump = max(0.0, 1.0 - dd * inv2);
+        supply += p.source_amp * bump * bump;
+      }
       out = min(out + supply * p.dt, p.food_max);
     }
 

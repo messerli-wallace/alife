@@ -147,6 +147,7 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     g[OFF_CHEM_E] = 1.0;
     g[OFF_CHEM_V] = 1.0;
     g[OFF_SPLIT] = 0.5;
+    g[OFF_RANGE] = 0.2;
 
     // Small initial weights: an untrained brain should be a mild perturbation,
     // not a random walk. Scale with fan-in so tanh stays in its linear range.
