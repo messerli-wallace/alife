@@ -100,9 +100,14 @@ pub const OFF_B3: usize = OFF_W3 + BRAIN_HIDDEN * BRAIN_HIDDEN;
 pub const OFF_AIM1: usize = OFF_B3 + BRAIN_HIDDEN;
 pub const OFF_AIM2: usize = OFF_AIM1 + 1;
 pub const OFF_AIM3: usize = OFF_AIM1 + 2;
+/// Per-channel chemistry: what absorbing each free channel does to this cell.
+/// Signed, so one channel can be food and another poison for the same lineage.
+pub const OFF_CHEM1: usize = OFF_AIM3 + 1;
+pub const OFF_CHEM2: usize = OFF_CHEM1 + 1;
+pub const OFF_CHEM3: usize = OFF_CHEM1 + 2;
 
 /// Number of genome floats that carry meaning (the rest of the stride is pad).
-pub const GENOME_USED: usize = OFF_AIM3 + 1;
+pub const GENOME_USED: usize = OFF_CHEM1 + 6;
 
 const _: () = assert!(GENOME_USED <= GENOME_STRIDE);
 

@@ -147,6 +147,14 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     g[OFF_AIM1] = rng.range(0.0, 1.0);
     g[OFF_AIM2] = rng.range(0.0, 1.0);
     g[OFF_AIM3] = rng.range(0.0, 1.0);
+    g[OFF_CHEM1] = 1.0;
+    g[OFF_CHEM2] = 1.0;
+    g[OFF_CHEM3] = 1.0;
+    // Velocity response per channel: zero, so nothing is pushed until selection
+    // finds a reason to.
+    for k in 3..6 {
+        g[OFF_CHEM1 + k] = 0.0;
+    }
     g[OFF_CHEM_E] = 1.0;
     g[OFF_CHEM_V] = 1.0;
     g[OFF_SPLIT] = 0.5;

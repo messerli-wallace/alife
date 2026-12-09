@@ -33,6 +33,10 @@
 @group(0) @binding(8) var<storage, read_write> sense_range: array<f32>;
 /// Aim mixture written by the brain: three weights, normalised by the sense pass.
 @group(0) @binding(9) var<storage, read_write> aim: array<vec4f>;
+/// Per-channel chemistry: (e1, e2, e3, spare). Signed.
+@group(0) @binding(10) var<storage, read_write> chem2: array<vec4f>;
+/// Per-channel velocity response: (v1, v2, v3, spare).
+@group(0) @binding(11) var<storage, read_write> chem3: array<vec4f>;
 
 fn bit(mask: u32, i: u32) -> f32 {
   return f32((mask >> i) & 1u);
@@ -145,6 +149,18 @@ fn think(@builtin(global_invocation_id) gid: vec3u) {
     G(base + OFF_AIM1),
     G(base + OFF_AIM2),
     G(base + OFF_AIM3),
+    0.0,
+  );
+  chem2[i] = vec4f(
+    clamp(G(base + OFF_CHEM1), -1.0, 1.0),
+    clamp(G(base + OFF_CHEM2), -1.0, 1.0),
+    clamp(G(base + OFF_CHEM3), -1.0, 1.0),
+    0.0,
+  );
+  chem3[i] = vec4f(
+    clamp(G(base + OFF_CHEM1 + 3), -1.0, 1.0),
+    clamp(G(base + OFF_CHEM1 + 4), -1.0, 1.0),
+    clamp(G(base + OFF_CHEM1 + 5), -1.0, 1.0),
     0.0,
   );
   hidden[i] = vec4f(h[0], h[1], h[2], h[3]);

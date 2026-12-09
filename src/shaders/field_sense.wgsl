@@ -22,6 +22,8 @@
 @group(0) @binding(8) var<storage, read> sense_range: array<f32>;
 /// Normalised aim mixture over the three free channels.
 @group(0) @binding(9) var<storage, read> aim: array<vec4f>;
+@group(0) @binding(10) var<storage, read> chem2: array<vec4f>;
+@group(0) @binding(11) var<storage, read> chem3: array<vec4f>;
 
 fn at(cell: u32, ch: u32) -> f32 {
   return field[cell * FIELD_CHANNELS + ch];
@@ -174,7 +176,8 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     splat(pos, 4u, -u1);
     splat(pos, 5u, -u2);
     splat(pos, 6u, -u3);
-    pt.energy += (u1 + u2 + u3) * p.uptake_gain * chem_e;
+    pt.energy += (u1 * chem2[idx].x + u2 * chem2[idx].y + u3 * chem2[idx].z)
+               * p.uptake_gain;
   } else {
     splat(pos, emit_ch, emit);
   }
@@ -220,8 +223,28 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
     p.taxis_star > 0.0,
   );
   let social = vec2f(sgx, sgy) * (p.signal_attract * sat)
-             + vec2f(cgx, cgy) * (p.colour_gain * chem_v * ctaxis)
+             + vec2f(cgx, cgy) * (select(
+                 p.colour_gain * chem_v * ctaxis,
+                 0.0,
+                 p.channel_mode > 0.5,
+               ))
              - vec2f(tgx, tgy) * p.toxin_repel;
+  // Per-channel chemistry force: absorbing a channel also pushes. A cell that
+  // eats everything gets buffeted by every gradient, which is the tradeoff that
+  // stops "eat it all" being optimal.
+  var aim_force = vec2f(0.0);
+  if (p.channel_mode > 0.5) {
+    let v = chem3[idx];
+    let d1x = (sample_f(pos + dx, 4u) - sample_f(pos - dx, 4u)) * inv;
+    let d1y = (sample_f(pos + dy, 4u) - sample_f(pos - dy, 4u)) * inv;
+    let d2x = (sample_f(pos + dx, 5u) - sample_f(pos - dx, 5u)) * inv;
+    let d2y = (sample_f(pos + dy, 5u) - sample_f(pos - dy, 5u)) * inv;
+    let d3x = (sample_f(pos + dx, 6u) - sample_f(pos - dx, 6u)) * inv;
+    let d3y = (sample_f(pos + dy, 6u) - sample_f(pos - dy, 6u)) * inv;
+    aim_force = (vec2f(d1x, d1y) * v.x
+               + vec2f(d2x, d2y) * v.y
+               + vec2f(d3x, d3y) * v.z) * p.colour_gain;
+  }
   // Crowding pressure: above a density threshold, push *down* the density
   // gradient. Inside a clump the gradient is ~0 and nothing moves; at the rim it
   // points inward, so the pressure pushes outward. That is what turns a diffuse
@@ -232,7 +255,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   // How hard this lineage chases food is evolvable; moving costs energy.
   let youth = clamp(f32(pt.age) / max(p.crawl_ramp, 1.0), 0.0, 1.0);
   let crawl = p.chemotaxis * (2.0 * pt.crawl) * youth;
-  accel[idx] += vec2f(gx, gy) * crawl + social + pressure + membrane;
+  accel[idx] += vec2f(gx, gy) * crawl + social + pressure + membrane + aim_force;
 
   perception[idx * PERCEPTION_STRIDE] = vec4f(
     // Field-derived density: how much of this lineage's own channel is here.

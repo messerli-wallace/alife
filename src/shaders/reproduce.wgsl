@@ -28,6 +28,8 @@
 /// Sense radius, seeded for the child so its first ticks are not blind.
 @group(0) @binding(12) var<storage, read_write> sense_range: array<f32>;
 @group(0) @binding(13) var<storage, read_write> aim: array<vec4f>;
+@group(0) @binding(14) var<storage, read_write> chem2: array<vec4f>;
+@group(0) @binding(15) var<storage, read_write> chem3: array<vec4f>;
 
 @compute @workgroup_size(256)
 fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
@@ -102,7 +104,8 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       if (g != OFF_SPECIES && g != OFF_GAIN && g != OFF_EMIT && g != OFF_DIET && g != OFF_CRAWL && g != OFF_FIDELITY
           && g != OFF_RECUR && g != OFF_SENSE && g != OFF_WIDTH && g != OFF_LAYERS
           && g != OFF_AIM && g != OFF_CHEM_E && g != OFF_CHEM_V && g != OFF_SPLIT && g != OFF_RANGE
-          && g != OFF_AIM1 && g != OFF_AIM2 && g != OFF_AIM3) {
+          && g != OFF_AIM1 && g != OFF_AIM2 && g != OFF_AIM3
+          && g != OFF_CHEM1 && g != OFF_CHEM2 && g != OFF_CHEM3) {
         let h = hash_u32(rng ^ (g * 0x85EBCA6Bu));
         if (rand01(h) < mrate) {
           let mag = rand01(hash_u32(h)) * 2.0 - 1.0;
@@ -200,6 +203,22 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
       0.0,
       1.0,
     ));
+    // Per-channel chemistry, signed: food or poison depending on the channel.
+    setG(dst + OFF_CHEM1, clamp(
+      G(src + OFF_CHEM1) + (rand01(hash_u32(rng ^ 0x4F37u)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      -1.0,
+      1.0,
+    ));
+    setG(dst + OFF_CHEM2, clamp(
+      G(src + OFF_CHEM2) + (rand01(hash_u32(rng ^ 0x6B1Du)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      -1.0,
+      1.0,
+    ));
+    setG(dst + OFF_CHEM3, clamp(
+      G(src + OFF_CHEM3) + (rand01(hash_u32(rng ^ 0x7C2Fu)) * 2.0 - 1.0) * p.mutation_scale * mfac,
+      -1.0,
+      1.0,
+    ));
     // Fidelity drifts rarely: a trait that sets the error rate cannot itself
     // mutate as fast as the errors it controls, or it could never hold a value.
     if (rand01(hash_u32(rng ^ 0x71F1u)) < 0.01) {
@@ -288,6 +307,18 @@ fn reproduce(@builtin(global_invocation_id) gid: vec3u) {
     G(gbase + OFF_AIM1),
     G(gbase + OFF_AIM2),
     G(gbase + OFF_AIM3),
+    0.0,
+  );
+  chem2[child_slot] = vec4f(
+    clamp(G(gbase + OFF_CHEM1), -1.0, 1.0),
+    clamp(G(gbase + OFF_CHEM2), -1.0, 1.0),
+    clamp(G(gbase + OFF_CHEM3), -1.0, 1.0),
+    0.0,
+  );
+  chem3[child_slot] = vec4f(
+    clamp(G(gbase + OFF_CHEM1 + 3), -1.0, 1.0),
+    clamp(G(gbase + OFF_CHEM1 + 4), -1.0, 1.0),
+    clamp(G(gbase + OFF_CHEM1 + 5), -1.0, 1.0),
     0.0,
   );
 }
