@@ -33,7 +33,7 @@ struct Params {
   mut_scale: f32, init_w: f32, sun_cap: f32, lifespan: u32,
   spawn_n: u32, spawn_e: f32, think_every: u32, per_buf: u32,
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
-  floor: f32, push_scale: f32, _p2: f32, _p3: f32,
+  floor: f32, push_scale: f32, excrete: f32, _p3: f32,
   src: array<vec4f, 16>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 4>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -380,9 +380,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (dep > 1e-6) { put(g, c, dep); }
     if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
   }
-  if (l != 0u) { return; }
-
-  // Move: only the field moves a particle.
+  // Move: only the field moves a particle. (Every lane computes the same
+  // motion and energy; lane 0 alone stores them.)
   let al = length(acc);
   if (al > 1.0) { acc /= al; }
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
@@ -397,9 +396,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
-  e -= p.upkeep + p.brain_cost * f32(h_act) + p.move_cost * dot(v, v);
+  let cost = p.upkeep + p.brain_cost * f32(h_act) + p.move_cost * dot(v, v);
+  e -= cost;
+  // Everything spent goes back into the field (a share of it), along the aim:
+  // every living cell is a source that others can eat, follow or avoid.
+  let waste = aim * cost * p.excrete;
+  if (waste > 1e-7) { put(g, c, waste); }
   pt.age += 1u;
   if (e <= 0.0 || (p.lifespan > 0u && pt.age > p.lifespan)) {
+    // What a dying cell still holds spills into the field along its aim.
+    let spill = aim * max(e, 0.0) * p.write_eff;
+    if (spill > 1e-6) { put(g, c, spill); }
+    if (l != 0u) { return; }
     pt.alive = 0u;
     pt.age = 0u;
     pt.energy = 0.0;
@@ -407,6 +415,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     atomicAdd(&stats[2], 1u);
     return;
   }
+  if (l != 0u) { return; }
   pt.energy = min(e, p.div_min * 8.0);
   pt.pos = pos;
   pt.vel = v;

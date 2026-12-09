@@ -58,7 +58,8 @@ struct Params {
     init_n: u32,
     floor: f32,
     push_scale: f32,
-    _p: [f32; 2],
+    excrete: f32,
+    _p: [f32; 1],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; 4],
     diff: [[f32; 4]; 8],
@@ -129,6 +130,7 @@ pub struct Cfg {
     pub cell_r: f32,
     pub floor: f32,
     pub push_scale: f32,
+    pub excrete: f32,
 }
 
 impl Default for Cfg {
@@ -185,6 +187,7 @@ impl Default for Cfg {
             cell_r: 1.6,
             floor: 0.005,
             push_scale: 20.0,
+            excrete: 0.5,
         }
     }
 }
@@ -258,6 +261,7 @@ impl Cfg {
             "cell_r" => self.cell_r = f()?,
             "floor" => self.floor = f()?,
             "push_scale" => self.push_scale = f()?,
+            "excrete" => self.excrete = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -527,7 +531,8 @@ impl Engine {
             init_n: c.n_init,
             floor: c.floor,
             push_scale: c.push_scale,
-            _p: [0.0; 2],
+            excrete: c.excrete,
+            _p: [0.0; 1],
             src,
             src_ch,
             diff,
@@ -745,6 +750,59 @@ impl Engine {
             }
         }
         Ok(())
+    }
+}
+
+impl Engine {
+    /// What the chemistry has evolved to, over the live cells among the first
+    /// `sample` slots: pull toward the cell's own writes, pull toward sunlit
+    /// channels, energy from written (non-sun) channels, and how many write.
+    pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
+        let per = self.per_buf as usize;
+        let k = sample.min(per).min(parts.len());
+        let raw = self.read_at(&self.genomes[0], 0, (k * GW * 4) as u64);
+        let words: &[u32] = bytemuck::cast_slice(&raw);
+        let actraw = self.read_at(&self.act, 0, (k * ACT * 4) as u64);
+        let act: &[f32] = bytemuck::cast_slice(&actraw);
+        let half = |s: usize, h: usize| -> f32 {
+            let w = words[s * GW + h / 2];
+            half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
+        };
+        let off = 2724usize * 2; // OFF_CHEM in halves
+        let sunc = self.cfg.sun_channels as usize;
+        let (mut n, mut selfp, mut sunp, mut eatw, mut writers, mut sun_e) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+        for s in 0..k {
+            if parts[s].alive == 0 || parts[s].age < 2 {
+                continue;
+            }
+            n += 1.0;
+            let a = &act[s * ACT..(s + 1) * ACT];
+            if a[2] > 0.5 {
+                writers += 1.0;
+            }
+            for c in 0..F {
+                let ev = half(s, off + c);
+                let pv = half(s, off + 32 + c);
+                let rate = 1.0 / (1.0 + (-half(s, off + 64 + c)).exp());
+                selfp += a[4 + c] * pv * rate;
+                if c < sunc {
+                    sunp += pv * rate;
+                    sun_e += ev * rate;
+                } else {
+                    eatw += (ev * rate).max(0.0);
+                }
+            }
+        }
+        let n1 = n.max(1.0);
+        format!(
+            "chem (n {}): writers {:.0}%  self-pull {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}",
+            n as u32,
+            100.0 * writers / n1,
+            selfp / n1,
+            sunp / n1,
+            sun_e / n1,
+            eatw / n1
+        )
     }
 }
 
@@ -980,6 +1038,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             let parts = eng.particles();
             let g = groups(&parts);
             println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%", g.n, g.mean, g.largest, g.in_groups * 100.0);
+            println!("  {}", eng.chem_line(&parts, 20000));
             let fld = eng.field();
             {
                 let cells = fld.len() / F;
