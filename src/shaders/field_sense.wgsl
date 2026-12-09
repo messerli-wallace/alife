@@ -93,6 +93,19 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let chem_v = clamp(ch.z, -1.0, 1.0);
   let colour_here = sample_f(pos, aim_ch);
 
+  // Lineage-specific density: how rich *this cell's own* aim mixture is, rather
+  // than the shared glue channel. Two cells in the same place can therefore
+  // experience different densities, which is what makes a body of one lineage
+  // outperform a mixed crowd.
+  var own_density = signal_here;
+  if (p.channel_mode > 0.5) {
+    let aw = aim[idx];
+    let tot = max(aw.x + aw.y + aw.z, 1e-3);
+    own_density = (sample_f(pos, 4u) * aw.x
+                 + sample_f(pos, 5u) * aw.y
+                 + sample_f(pos, 6u) * aw.z) / tot;
+  }
+
   // Phase field and its interface. φ = +1 inside a domain, −1 outside, so φ = 0
   // is the boundary; −φ∇φ = −½∇(φ²) pulls cells toward it from both sides.
   let phi_here = sample_f(pos, CH_PHASE);
@@ -124,7 +137,7 @@ fn sense(@builtin(global_invocation_id) gid: vec3u) {
   let bite = min(available, graze * p.dt * (available / (available + p.half_sat)));
   // Grouping pays, but only on ambient food: a quorum bonus on the channel cycle
   // would let emit/absorb print energy, which is exactly what happened at first.
-  let bonus = min(1.0 + p.quorum_gain * signal_here, 4.0);
+  let bonus = min(1.0 + p.quorum_gain * own_density, 4.0);
   pt.energy += bite * p.food_energy * bonus;
 
   splat(pos, CH_FOOD, -bite);

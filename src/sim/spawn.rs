@@ -150,10 +150,10 @@ pub fn random_genome(rng: &mut Rng, fidelity: f32) -> Vec<f32> {
     g[OFF_CHEM1] = 1.0;
     g[OFF_CHEM2] = 1.0;
     g[OFF_CHEM3] = 1.0;
-    // Velocity response per channel: zero, so nothing is pushed until selection
-    // finds a reason to.
+    // Velocity response per channel: start mildly attractive, so a lineage has
+    // its own adhesion to build on instead of beginning with none.
     for k in 3..6 {
-        g[OFF_CHEM1 + k] = 0.0;
+        g[OFF_CHEM1 + k] = 0.5;
     }
     g[OFF_CHEM_E] = 1.0;
     g[OFF_CHEM_V] = 1.0;
