@@ -12,6 +12,10 @@
   .panel { position: fixed; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid var(--line); border-radius: 10px; }
   button, select { background: #141a26; color: var(--text); border: 1px solid #2a3344; border-radius: 6px; padding: 4px 9px; font: inherit; cursor: pointer; }
   button:hover, select:hover { background: #1c2433; }
+  button.primary { background: #2a5bd7; border-color: #3b6cf0; color: #fff; font-weight: 600; }
+  button.primary:hover { background: #3468e6; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.primary:disabled { background: #141a26; border-color: #2a3344; color: var(--text); font-weight: 400; }
   input[type=range] { accent-color: var(--accent); }
 
   #top { top: 10px; left: 10px; right: 10px; display: flex; gap: 10px; align-items: center; padding: 6px 10px; flex-wrap: wrap; }
@@ -40,7 +44,11 @@
   #meta { max-width: min(440px, calc(100% - 90px)); }
   #meta td:first-child { color: var(--dim); }
 
-  #load { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 16px 20px; display: none; min-width: 260px; text-align: center; }
+  #load.panel { z-index: 20; }
+  #load { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 16px 20px; display: none; min-width: 260px; max-width: calc(100% - 40px); text-align: center; z-index: 20; box-shadow: 0 8px 30px rgba(0,0,0,.6); }
+  #load button { margin-top: 10px; }
+  #drop { z-index: 5; }
+  .panel { z-index: 10; }
   #load .track { height: 6px; background: #1a2130; border-radius: 3px; margin-top: 10px; overflow: hidden; }
   #load .fill { height: 100%; width: 0; background: var(--accent); }
 
@@ -50,6 +58,10 @@
   #drop.over .box { border-color: var(--accent); }
   #drop p { margin: 6px 0; color: var(--dim); }
   kbd { background: #141a26; border: 1px solid #2a3344; border-radius: 4px; padding: 0 4px; font: 11px ui-monospace, monospace; }
+  body:not(.has-rec) #zoom, body:not(.has-rec) #bar, body:not(.has-rec) #mini { display: none; }
+  #drop .box { margin: 0 16px; }
+  .touch { display: none; }
+  @media (max-width: 640px), (pointer: coarse) { .keys { display: none; } .touch { display: inline; } }
   @media (max-width: 640px) { #mini { display: none; } #zslider { height: 150px; } #hud { margin-left: 0; } }
 </style>
 </head>
@@ -59,6 +71,7 @@
 <div id="top" class="panel">
   <span class="title">alife replay</span>
   <select id="recs" title="recordings on this server"><option value="">recordings…</option></select>
+  <button id="loadBtn" class="primary" disabled title="load the chosen recording">Load</button>
   <button id="open" title="open a local .alr file">Open file…</button>
   <button id="metaBtn" title="world settings (I)">ⓘ world</button>
   <span id="hud"></span>
@@ -75,14 +88,16 @@
 <div id="mini" class="panel" title="click or drag to move the view"><canvas id="minimap" width="150" height="150"></canvas></div>
 <div id="info" class="panel"></div>
 <div id="meta" class="panel"></div>
-<div id="load" class="panel"><div id="loadTxt">loading…</div><div class="track"><div class="fill" id="loadFill"></div></div></div>
+<div id="load" class="panel"><div id="loadTxt">loading…</div><div class="track"><div class="fill" id="loadFill"></div></div><button id="cancelLoad">Cancel</button></div>
 
 <div id="drop">
   <div class="box">
     <h3 style="margin:0 0 6px">Pick a recording</h3>
-    <p>Choose one from the <b>recordings</b> menu, or drop a <code>.alr</code> file here.</p>
-    <p>Drag to pan · wheel or the zoom slider to zoom · click a cell to inspect<br>
+    <p>Choose one from the <b>recordings</b> menu and press <b>Load</b>, or drop a <code>.alr</code> file here.</p>
+    <p id="pickInfo" style="color:#d8dde6"></p>
+    <p class="keys">Drag to pan · wheel or the zoom slider to zoom · click a cell to inspect<br>
       <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · <kbd>+</kbd><kbd>−</kbd> zoom · <kbd>0</kbd> fit · <kbd>F</kbd> field · <kbd>E</kbd> energy · <kbd>I</kbd> world info</p>
+    <p class="touch">Drag to pan · pinch or the zoom slider to zoom · tap a cell to inspect</p>
   </div>
 </div>
 
@@ -133,17 +148,23 @@ function load(buf, name, meta) {
   try { rec = parse(buf); } catch (e) { alert(e.message); return; }
   rec.name = name; rec.meta = meta || null;
   $("drop").classList.add("hide");
+  document.body.classList.add("has-rec");
   $("scrub").max = rec.frames.length - 1;
   document.title = `${name} · alife replay`;
   renderMeta();
   resetView(true); setFrame(0); playing = true; updatePlay();
 }
 
+let loading = null;   // AbortController of the download in progress
 async function fetchRec(name, meta) {
+  if (loading) loading.abort();
+  loading = new AbortController();
   const L = $("load");
+  $("drop").classList.add("hide");   // the instructions must not sit over the progress box
   L.style.display = "block"; $("loadTxt").textContent = `loading ${name}…`; $("loadFill").style.width = "0";
+  $("loadBtn").disabled = true;
   try {
-    const r = await fetch(`rec/${encodeURIComponent(name)}`);
+    const r = await fetch(`rec/${encodeURIComponent(name)}`, { signal: loading.signal });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const total = +r.headers.get("Content-Length") || 0;
     const reader = r.body.getReader();
@@ -160,9 +181,27 @@ async function fetchRec(name, meta) {
     if (!total) { const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; } ab = all.buffer; }
     load(ab, name, meta);
     history.replaceState(null, "", `?rec=${encodeURIComponent(name)}`);
-  } catch (e) { alert(`could not load ${name}: ${e.message}`); }
+  } catch (e) {
+    if (e.name !== "AbortError") alert(`could not load ${name}: ${e.message}`);
+    if (!rec) $("drop").classList.remove("hide");
+  }
+  loading = null;
   L.style.display = "none";
+  updateLoadBtn();
 }
+$("cancelLoad").onclick = () => { if (loading) loading.abort(); };
+
+function picked() { return list.find(x => x.name === $("recs").value); }
+function updateLoadBtn() {
+  const it = picked();
+  const btn = $("loadBtn");
+  btn.disabled = !it || !!loading || (rec && rec.name === it.name);
+  btn.textContent = it ? `Load (${it.mb} MB)` : "Load";
+  const m = it && it.meta;
+  $("pickInfo").textContent = it ? `${it.name.replace(/\.alr$/, "")}${m && m.label ? " — " + m.label : ""} · ${it.mb} MB` : "";
+}
+$("recs").onchange = updateLoadBtn;
+$("loadBtn").onclick = () => { const it = picked(); if (it) fetchRec(it.name, it.meta); };
 
 let list = [];
 async function refreshList(pick) {
@@ -176,9 +215,10 @@ async function refreshList(pick) {
     const m = x.meta, label = m && m.label ? ` · ${m.label}` : "";
     return `<option value="${x.name}">${x.name.replace(/\.alr$/, "")}${label} · ${x.mb} MB</option>`;
   }).join("");
-  if (pick) { sel.value = pick; const it = list.find(x => x.name === pick); if (it) fetchRec(pick, it.meta); }
+  // a ?rec= link only pre-selects; nothing downloads until Load is pressed
+  if (pick && list.some(x => x.name === pick)) sel.value = pick;
+  updateLoadBtn();
 }
-$("recs").onchange = e => { const it = list.find(x => x.name === e.target.value); if (it) fetchRec(it.name, it.meta); };
 
 function renderMeta() {
   const el = $("meta");
