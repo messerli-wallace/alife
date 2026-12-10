@@ -71,7 +71,7 @@ struct Params {
     crowd_max: f32,
     cohere: f32,
     cohere_bias: f32,
-    _s: u32,
+    cohere_r: f32,
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -156,6 +156,7 @@ pub struct Cfg {
     pub crowd_max: f32,
     pub cohere: f32,
     pub cohere_bias: f32,
+    pub cohere_r: f32,
 }
 
 impl Default for Cfg {
@@ -226,6 +227,7 @@ impl Default for Cfg {
             crowd_max: 0.0,
             cohere: 0.0,
             cohere_bias: 0.0,
+            cohere_r: 2.0,
         }
     }
 }
@@ -313,6 +315,7 @@ impl Cfg {
             "crowd_max" => self.crowd_max = f()?,
             "cohere" => self.cohere = f()?,
             "cohere_bias" => self.cohere_bias = f()?,
+            "cohere_r" => self.cohere_r = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -595,7 +598,7 @@ impl Engine {
             crowd_max: c.crowd_max,
             cohere: c.cohere,
             cohere_bias: c.cohere_bias,
-            _s: 0,
+            cohere_r: c.cohere_r,
             src,
             src_ch,
             diff,

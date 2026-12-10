@@ -36,7 +36,7 @@ struct Params {
   floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
-  crowd_max: f32, cohere: f32, cohere_bias: f32, _s3: u32,
+  crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -450,8 +450,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Cohesion: a heritable pull up (or push down) the gradient of last tick's head count.
   if (p.cohere != 0.0) {
     let hc0 = p.res * p.res * F;
-    let hx = field[hc0 + cidx(gi.x + 2, gi.y)] - field[hc0 + cidx(gi.x - 2, gi.y)];
-    let hy = field[hc0 + cidx(gi.x, gi.y + 2)] - field[hc0 + cidx(gi.x, gi.y - 2)];
+    let cr = i32(max(p.cohere_r, 1.0));
+    let hx = field[hc0 + cidx(gi.x + cr, gi.y)] - field[hc0 + cidx(gi.x - cr, gi.y)];
+    let hy = field[hc0 + cidx(gi.x, gi.y + cr)] - field[hc0 + cidx(gi.x, gi.y - cr)];
     let tr3 = unpack2x16float(gw(i, OFF_TRAIT + 3u));
     let k = p.cohere * (p.cohere_bias + clamp(tr3.x, -2.0, 2.0));
     acc += k * clamp(vec2f(hx, hy) / (crowd + 2.0), vec2f(-1.0), vec2f(1.0));
