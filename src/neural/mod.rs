@@ -69,7 +69,9 @@ struct Params {
     phys: f32,
     poison_gain: f32,
     crowd_max: f32,
-    _s: [u32; 3],
+    cohere: f32,
+    cohere_bias: f32,
+    _s: u32,
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -152,6 +154,8 @@ pub struct Cfg {
     pub phys: f32,
     pub poison_gain: f32,
     pub crowd_max: f32,
+    pub cohere: f32,
+    pub cohere_bias: f32,
 }
 
 impl Default for Cfg {
@@ -220,6 +224,8 @@ impl Default for Cfg {
             phys: 0.0,
             poison_gain: 1.0,
             crowd_max: 0.0,
+            cohere: 0.0,
+            cohere_bias: 0.0,
         }
     }
 }
@@ -305,6 +311,8 @@ impl Cfg {
             "phys" => self.phys = f()?,
             "poison_gain" => self.poison_gain = f()?,
             "crowd_max" => self.crowd_max = f()?,
+            "cohere" => self.cohere = f()?,
+            "cohere_bias" => self.cohere_bias = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -585,7 +593,9 @@ impl Engine {
             phys: c.phys,
             poison_gain: c.poison_gain,
             crowd_max: c.crowd_max,
-            _s: [0; 3],
+            cohere: c.cohere,
+            cohere_bias: c.cohere_bias,
+            _s: 0,
             src,
             src_ch,
             diff,
@@ -937,7 +947,9 @@ impl Engine {
         let m1 = m.max(1.0);
         // Evolved physics: log2 multipliers of damping and movement gain (x phys).
         let (mut dsum, mut dsq, mut gsum, mut gsq, mut pn) = (0f32, 0f32, 0f32, 0f32, 0f32);
+        let mut csum = 0f32;
         for &s in &alive {
+            csum += self.cfg.cohere_bias + half(s, (2772 + 3) * 2).clamp(-2.0, 2.0);
             let d = half(s, (2772 + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
             let g = half(s, (2772 + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
             dsum += d;
@@ -949,11 +961,12 @@ impl Engine {
         let pn = pn.max(1.0);
         let (dm, gm) = (dsum / pn, gsum / pn);
         let phys = format!(
-            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})",
+            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}",
             dm.exp2(),
             (dsq / pn - dm * dm).max(0.0).sqrt(),
             gm.exp2(),
-            (gsq / pn - gm * gm).max(0.0).sqrt()
+            (gsq / pn - gm * gm).max(0.0).sqrt(),
+            csum / pn
         );
         format!(
             "chem (n {}): writers {:.0}%  aim-peak {:.2}  self-pull {:+.3}  self-food {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}  nbr-pull {:+.3} (rnd {:+.3})  nbr-food {:+.3} (rnd {:+.3})",
