@@ -11,6 +11,14 @@
   /rec/<name>     an .alr file (Content-Length set, so the page can show load progress)
 
 Binds to localhost only; tailscale serve is what exposes it, to the tailnet only.
+
+Public mode (a separate process, for Tailscale Funnel; see tools/public_site.py):
+
+  python tools/replay_server.py 8766 --public
+  tailscale funnel --bg --https 10000 http://127.0.0.1:8766
+
+serves only the gallery, /api/videos and /video/<name>, behind a shared passphrase
+(runs/public-site/passphrase.txt, created on first start, git-ignored).
 """
 import json, re, sys, time
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
@@ -43,8 +51,17 @@ def listing(folder, pattern):
 
 
 class H(BaseHTTPRequestHandler):
+    head = False    # a HEAD request: headers only
+
     def log_message(self, fmt, *args):
         pass
+
+    def do_HEAD(self):
+        self.head = True
+        try:
+            self.do_GET()
+        finally:
+            self.head = False
 
     def send(self, code, body, ctype):
         self.send_response(code)
@@ -52,7 +69,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
-        self.wfile.write(body)
+        if not self.head:
+            self.wfile.write(body)
 
     def stream(self, f, ctype):
         size = f.stat().st_size
@@ -77,6 +95,8 @@ class H(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(end - start + 1))
         self.end_headers()
+        if self.head:
+            return
         left = end - start + 1
         with f.open("rb") as fh:
             fh.seek(start)
@@ -116,7 +136,15 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    port = int(sys.argv[1]) if len(sys.argv) > 1 else 8765
-    RECS.mkdir(parents=True, exist_ok=True)
-    print(f"replay server on http://127.0.0.1:{port}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", port), H).serve_forever()
+    args = sys.argv[1:]
+    public = "--public" in args
+    args = [a for a in args if a != "--public"]
+    port = int(args[0]) if args else (8766 if public else 8765)
+    if public:
+        import public_site
+        handler = public_site.setup()
+    else:
+        RECS.mkdir(parents=True, exist_ok=True)
+        handler = H
+    print(f"{'public' if public else 'replay'} server on http://127.0.0.1:{port}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", port), handler).serve_forever()
