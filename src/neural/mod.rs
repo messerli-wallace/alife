@@ -78,6 +78,8 @@ struct Params {
     max_layers: u32,
     signals: u32,
     signal_cost: f32,
+    signal_pull: f32,
+    _r: [f32; 3],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -180,6 +182,8 @@ pub struct Cfg {
     /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
     pub signals: u32,
     pub signal_cost: f32,
+    /// newborns' push response to the signal channels (+ = attracted); heritable after that
+    pub signal_pull: f32,
 }
 
 impl Default for Cfg {
@@ -259,6 +263,7 @@ impl Default for Cfg {
             brain_layers: 1,
             signals: 0,
             signal_cost: 0.05,
+            signal_pull: 0.0,
         }
     }
 }
@@ -355,6 +360,7 @@ impl Cfg {
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
             "signals" => self.signals = u()?.min(16),
             "signal_cost" => self.signal_cost = f()?,
+            "signal_pull" => self.signal_pull = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -642,6 +648,8 @@ impl Engine {
             max_layers: c.brain_layers,
             signals: c.signals,
             signal_cost: c.signal_cost,
+            signal_pull: c.signal_pull,
+            _r: [0.0; 3],
             src,
             src_ch,
             diff,

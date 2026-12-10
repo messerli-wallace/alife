@@ -47,6 +47,7 @@ struct Params {
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
+  signal_pull: f32, _r1: f32, _r2: f32, _r3: f32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -213,6 +214,13 @@ fn make_random(slot: u32, key: u32) {
       a *= p.init_w * 0.35; b *= p.init_w * 0.35;
     } else if (w < OFF_CHEM + 32u) {
       // energy value and push/pull per channel: uniform in [-1, 1]
+      // Newborns can start attracted to the signal channels (push word, signal lanes),
+      // so the first signals have someone to move; it is heritable from there.
+      if (w >= OFF_CHEM + 16u && p.signals != 0u && p.signal_pull != 0.0) {
+        let c0 = (w - OFF_CHEM - 16u) * 2u;
+        if (c0 >= F - p.signals) { a = p.signal_pull + a * 0.25; }
+        if (c0 + 1u >= F - p.signals) { b = p.signal_pull + b * 0.25; }
+      }
     } else if (w < OFF_TRAIT) {
       // absorption rate logits, mostly low: a particle starts by tasting a few channels
       a = a * 2.5 - 1.5; b = b * 2.5 - 1.5;
