@@ -15,7 +15,9 @@ use std::time::Instant;
 
 const F: usize = 32;
 const H: usize = 32;
-const GW: usize = 2776;
+const GW: usize = 4891; // brain v2; v1 checkpoints (2776 words) are padded with zeros on load
+const GW_V1: usize = 2776;
+const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 36;
 const STATS: usize = 16;
 const NBUF: usize = 8;
@@ -73,7 +75,8 @@ struct Params {
     cohere_bias: f32,
     cohere_r: f32,
     push_mode: u32,
-    _q: [u32; 3],
+    max_layers: u32,
+    _q: [u32; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -163,6 +166,8 @@ pub struct Cfg {
     pub cohere_r: f32,
     pub follow: u32,
     pub push_mode: u32,
+    /// hidden layers the brain may grow (1 = the v1 brain; 2-3 = deeper, mutable layers)
+    pub brain_layers: u32,
 }
 
 impl Default for Cfg {
@@ -237,6 +242,7 @@ impl Default for Cfg {
             cohere_r: 2.0,
             follow: 0,
             push_mode: 0,
+            brain_layers: 1,
         }
     }
 }
@@ -328,6 +334,7 @@ impl Cfg {
             "cohere_r" => self.cohere_r = f()?,
             "follow" => self.follow = f()? as u32,
             "push_mode" => self.push_mode = f()? as u32,
+            "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -456,7 +463,7 @@ impl Engine {
         }
         let fsize = cells * (F as u64 + 1) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
-        let hidden = storage_init(device, queue, "hidden", &[], n * H as u64 * 4);
+        let hidden = storage_init(device, queue, "hidden", &[], n * (NL * H) as u64 * 4);
         let act = storage_init(device, queue, "act", &[], n * ACT as u64 * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
@@ -612,7 +619,8 @@ impl Engine {
             cohere_bias: c.cohere_bias,
             cohere_r: c.cohere_r,
             push_mode: c.push_mode,
-            _q: [0; 3],
+            max_layers: c.brain_layers,
+            _q: [0; 2],
             src,
             src_ch,
             diff,
@@ -764,7 +772,7 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        f.write_all(b"NEUR0001")?;
+        f.write_all(b"NEUR0002")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -796,17 +804,23 @@ impl Engine {
         let mut f = std::io::BufReader::new(std::fs::File::open(path).with_context(|| format!("open {path}"))?);
         let mut magic = [0u8; 8];
         f.read_exact(&mut magic)?;
-        if &magic != b"NEUR0001" {
-            bail!("{path} is not a neural checkpoint");
-        }
+        // v1 (NEUR0001): one hidden layer of state and 2776-word genomes; both are padded
+        // with zeros, which the v2 shader treats as "no deeper layers" (the same brain).
+        let v1 = match &magic {
+            b"NEUR0001" => true,
+            b"NEUR0002" => false,
+            _ => bail!("{path} is not a neural checkpoint"),
+        };
         let mut hdr = [0u32; 4];
         for h in hdr.iter_mut() {
             let mut b = [0u8; 4];
             f.read_exact(&mut b)?;
             *h = u32::from_le_bytes(b);
         }
-        if hdr[0] != self.cfg.n_max || hdr[1] != self.cfg.res || hdr[3] != self.per_buf {
-            bail!("checkpoint is n {} res {} per_buf {}; run with the same --particles/--res", hdr[0], hdr[1], hdr[3]);
+        // per_buf (hdr[3]) only described the writer's buffer split; genomes are stored in
+        // slot order, so it need not match (it differs between v1 and v2 genome sizes).
+        if hdr[0] != self.cfg.n_max || hdr[1] != self.cfg.res {
+            bail!("checkpoint is n {} res {}; run with the same --particles/--res", hdr[0], hdr[1]);
         }
         self.tick = hdr[2];
         let q = &self.gpu.queue;
@@ -817,15 +831,27 @@ impl Engine {
             Ok(v)
         };
         let praw = take(&self.particles, &mut f)?;
-        take(&self.hidden, &mut f)?;
+        if v1 {
+            let n = self.cfg.n_max as usize;
+            let mut old = vec![0u8; n * H * 4];
+            f.read_exact(&mut old)?;
+            let mut new = vec![0u8; n * NL * H * 4];
+            for s in 0..n {
+                new[s * NL * H * 4..(s * NL * H + H) * 4].copy_from_slice(&old[s * H * 4..(s + 1) * H * 4]);
+            }
+            q.write_buffer(&self.hidden, 0, &new);
+        } else {
+            take(&self.hidden, &mut f)?;
+        }
         take(&self.act, &mut f)?;
         take(&self.field, &mut f)?;
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let per = self.per_buf as usize;
         let mut row = vec![0u8; GW * 4];
+        let stored = if v1 { GW_V1 } else { GW };
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
-                f.read_exact(&mut row)?;
+                f.read_exact(&mut row[..stored * 4])?;
                 q.write_buffer(&self.genomes[s / per], ((s % per) * GW * 4) as u64, &row);
             }
         }

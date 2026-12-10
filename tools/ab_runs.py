@@ -1,0 +1,64 @@
+"""A/B runs: one base world from a search state, several flag variants, several seeds.
+Prints the time series of brain size (hid) and body stats, and saves a summary JSON.
+
+  python tools/ab_runs.py --world m011 --state runs/search-motile2/state.json \
+      --variant cost5e-5="--brain-cost 0.00005" --variant cost5e-6="--brain-cost 0.000005" \
+      --variant free="--brain-cost 0" --seeds 2 --ticks 60000 --out runs/ab/brain-cost
+"""
+import argparse, json, re, subprocess, sys, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+from universe_search import FIXED  # noqa: E402
+
+TICK = re.compile(r"tick +(\d+)\s+pop +(\d+).*?E ([\d.]+).*?hid +([\d.]+)\s+range +([\d.]+)")
+GRP = re.compile(r"groups (\d+)  mean (\d+)  largest (\d+)  in-groups (\d+)%  pol ([\d.]+)  swimmers (\d+)  comets (\d+)")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--world", required=True)
+    ap.add_argument("--state", required=True)
+    ap.add_argument("--variant", action="append", required=True, help='name="extra flags"')
+    ap.add_argument("--seeds", type=int, default=2)
+    ap.add_argument("--ticks", type=int, default=60000)
+    ap.add_argument("--exe", default=str(ROOT / "target-exp4" / "release" / "alife.exe"))
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--replay", action="store_true", help="also record a replay of each run's end (seed 1 only)")
+    a = ap.parse_args()
+    out = Path(a.out)
+    out.mkdir(parents=True, exist_ok=True)
+    w = next(x for x in json.loads(Path(a.state).read_text())["worlds"] if x["id"] == a.world)
+    base = []
+    for k, v in w["params"].items():
+        base += [f"--{k}", str(v)]
+    summary = []
+    for spec in a.variant:
+        name, extra = spec.split("=", 1)
+        for s in range(1, a.seeds + 1):
+            args = FIXED.split() + base + extra.split() + ["--seed", str(s), "--ticks", str(a.ticks)]
+            tag = f"{a.world}-{name}-s{s}"
+            if a.replay and s == 1:
+                (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
+                args += ["--replay", str(ROOT / "runs" / "replay" / f"{tag}.alr"), "--frames", "200", "--frame-every", "20"]
+                (ROOT / "runs" / "replay" / f"{tag}.json").write_text(json.dumps(
+                    {"label": f"{name} ({extra})", "base world": a.world, "seed": s, "params": w["params"]}, indent=1))
+            t0 = time.time()
+            r = subprocess.run([a.exe] + args, capture_output=True, text=True, cwd=ROOT)
+            (out / f"{tag}.log").write_text(r.stdout + r.stderr, encoding="utf-8")
+            ticks = [(int(t), int(p), float(e), float(h), float(rg)) for t, p, e, h, rg in TICK.findall(r.stdout)]
+            g = GRP.findall(r.stdout)
+            last = dict(zip(["n", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], map(float, g[-1]))) if g else {}
+            hid = [h for *_, h, _ in ticks]
+            row = {"variant": name, "seed": s, "secs": round(time.time() - t0),
+                   "hid_series": [round(x, 1) for x in hid[9::10]], "hid_end": hid[-1] if hid else None,
+                   "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
+            summary.append(row)
+            print(f"{tag:<24} {row['secs']:>4}s  hid every 10k: {row['hid_series']}  pop {row['pop_end']}  "
+                  f"bodies {int(last.get('n', 0))} mean {int(last.get('mean', 0))} comets {int(last.get('comets', 0))}", flush=True)
+    (out / "summary.json").write_text(json.dumps(summary, indent=1))
+
+
+if __name__ == "__main__":
+    main()

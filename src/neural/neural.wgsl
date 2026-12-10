@@ -19,7 +19,16 @@ const L2W: u32 = 17u;        // words per W2 row: 32 weights + bias + pad
 const OFF_W2: u32 = 2112u;   // = H * L1W
 const OFF_CHEM: u32 = 2724u; // = OFF_W2 + NOUT * L2W
 const OFF_TRAIT: u32 = 2772u;// = OFF_CHEM + 48
-const GW: u32 = 2776u;       // words per genome (two f16 per word)
+// Deeper layers (brain v2): each row = 32 weights from the layer below, 32 recurrent
+// weights, bias -> 33 words. All-zero = absent, so v1 genomes behave exactly as before.
+const L2RW: u32 = 33u;
+const OFF_L2: u32 = 2776u;   // layer 2: 32 rows
+const OFF_L3: u32 = 3832u;   // layer 3: 32 rows
+const OFF_T2: u32 = 4888u;   // x: layer-2 units, y: layer-1 recurrence gate
+                             // +1 x: layer-3 units, y: layer-2 recurrence gate
+                             // +2 x: layer-3 recurrence gate
+const GW: u32 = 4891u;       // words per genome (two f16 per word)
+const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
 const ACT: u32 = 36u;        // cached net outputs per particle
@@ -37,7 +46,7 @@ struct Params {
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
-  push_mode: u32, _q1: u32, _q2: u32, _q3: u32,
+  push_mode: u32, max_layers: u32, _q2: u32, _q3: u32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -217,12 +226,23 @@ fn make_random(slot: u32, key: u32) {
       // evolved physics: damping and movement gain, as log2 multipliers (x phys)
     } else if (w == OFF_TRAIT + 3u) {
       b = 0.0;                           // x: cohesion (pull up the head-count gradient)
+    } else if (w >= OFF_L2 && w < OFF_T2) {
+      a *= p.init_w / sqrt(32.0); b *= p.init_w / sqrt(32.0);   // deeper layers
+    } else if (w == OFF_T2) {
+      a = rnd(k ^ 31u) * 32.0;           // layer-2 units, 0..32
+      b = rnd(k ^ 32u) * 1.5 - 1.0;      // layer-1 recurrence gate: clamp(1 + b, 0, 1)
+    } else if (w == OFF_T2 + 1u) {
+      a = rnd(k ^ 33u) * 32.0;           // layer-3 units, 0..32
+      b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
+    } else if (w == OFF_T2 + 2u) {
+      a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
+      b = 0.0;
     } else {
       a = 0.0; b = 0.0;
     }
     gw_set(slot, w, pack2x16float(vec2f(a, b)));
   }
-  for (var j = 0u; j < H; j++) { hidden[slot * H + j] = 0.0; }
+  for (var j = 0u; j < NL * H; j++) { hidden[slot * NL * H + j] = 0.0; }
   for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
   particles[slot] = pt;
 }
@@ -253,6 +273,31 @@ var<workgroup> s_flag: u32;
 var<workgroup> s_red: array<vec4f, 32>;
 var<workgroup> s_x: array<f32, 132>;
 var<workgroup> s_h: array<f32, 32>;
+var<workgroup> s_r: array<f32, 32>;
+var<workgroup> s_n2: u32;
+var<workgroup> s_n3: u32;
+
+// One deeper layer: lane c computes unit c from the layer below (s_h) and the layer's
+// own previous state (gated). Leaves the layer's output in s_h.
+fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
+  s_r[c] = hidden[hbase + c] * gate;
+  workgroupBarrier();
+  var hv = 0.0;
+  if (c < n) {
+    let row = off + c * L2RW;
+    var s = unpack2x16float(gw(i, row + 32u)).x;
+    for (var k = 0u; k < 16u; k++) {
+      let a = unpack2x16float(gw(i, row + k));
+      let b = unpack2x16float(gw(i, row + 16u + k));
+      s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u] + b.x * s_r[2u * k] + b.y * s_r[2u * k + 1u];
+    }
+    hv = tanh(s);
+  }
+  hidden[hbase + c] = hv;
+  workgroupBarrier();
+  s_h[c] = hv;
+  workgroupBarrier();
+}
 var<workgroup> s_o: array<f32, 36>;
 
 fn out_unit(i: u32, q: u32) -> f32 {
@@ -282,6 +327,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
   let range = 0.5 + sigm(tr0.x) * p.range_max;
   let h_act = u32(clamp(tr0.y, 1.0, f32(H)));
+  // Brain v2: deeper layers, only with --brain-layers > 1. Their unit counts and every
+  // layer's recurrence gate are inherited and mutate.
+  let t2a = unpack2x16float(gw(i, OFF_T2));
+  let t2b = unpack2x16float(gw(i, OFF_T2 + 1u));
+  let t2c = unpack2x16float(gw(i, OFF_T2 + 2u));
+  var m2 = 0u;
+  var m3 = 0u;
+  if (p.max_layers >= 2u) { m2 = u32(clamp(t2a.x, 0.0, f32(H))); }
+  if (p.max_layers >= 3u && m2 > 0u) { m3 = u32(clamp(t2b.x, 0.0, f32(H))); }
+  // the layers contain barriers: make the counts provably uniform across the workgroup
+  if (l == 0u) { s_n2 = m2; s_n3 = m3; }
+  let n2 = workgroupUniformLoad(&s_n2);
+  let n3 = workgroupUniformLoad(&s_n3);
+  // recurrence gates; a zero genome gives 1, i.e. the v1 brain
+  var g1 = 1.0;
+  if (p.max_layers >= 2u) { g1 = clamp(1.0 + t2a.y, 0.0, 1.0); }
+  let g2 = clamp(1.0 + t2b.y, 0.0, 1.0);
+  let g3 = clamp(1.0 + t2c.x, 0.0, 1.0);
+  let units = h_act + n2 + n3;
 
   // Sense channel c: value here, gradient at the evolved range.
   let val = sample(g, c);
@@ -379,7 +443,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       s_x[98] = 1.0;
       s_x[99] = tanh(f32(pt.age) / 1000.0);
     }
-    s_x[NIN + c] = hidden[i * H + c];
+    s_x[NIN + c] = hidden[i * NL * H + c] * g1;
     workgroupBarrier();
     var hv = 0.0;
     if (c < h_act) {
@@ -391,9 +455,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       }
       hv = tanh(s);
     }
-    hidden[i * H + c] = hv;
+    hidden[i * NL * H + c] = hv;
     s_h[c] = hv;
     workgroupBarrier();
+    if (n2 > 0u) { deep_layer(i, c, OFF_L2, n2, g2, i * NL * H + H); }
+    if (n3 > 0u) { deep_layer(i, c, OFF_L3, n3, g3, i * NL * H + 2u * H); }
     // Aim logits (outputs 4-35) are sharpened by aim_gain so a write goes somewhere.
     s_o[c] = out_unit(i, c) * select(1.0, p.aim_gain, c >= 4u);
     if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c) * p.aim_gain; }
@@ -479,7 +545,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
-  let cost = p.upkeep + p.brain_cost * f32(h_act) + p.move_cost * dot(v, v);
+  let cost = p.upkeep + p.brain_cost * f32(units) + p.move_cost * dot(v, v);
   e -= cost;
   // Everything spent goes back into the field (a share of it), along the aim:
   // every living cell is a source that others can eat, follow or avoid.
@@ -520,7 +586,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
 
   atomicAdd(&stats[0], 1u);
   atomicAdd(&stats[4], u32(clamp(pt.energy, 0.0, 40.0) * 100.0));
-  atomicAdd(&stats[5], h_act);
+  atomicAdd(&stats[5], units);
   atomicAdd(&stats[7], u32(sp * 100.0));
   atomicAdd(&stats[8], u32(clamp(gain, 0.0, 1.0) * 100000.0));
   atomicAdd(&stats[9], u32(range * 100.0));
@@ -584,6 +650,12 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
       b = v.y;
       if (rnd(kh) < p.mut_rate * 4.0) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5), 1.0, f32(H)); }
     }
+    if (w == OFF_T2 || w == OFF_T2 + 1u) {
+      // Deeper layers gain or lose a unit at a time, like layer 1.
+      let kh = pcg(kw ^ 0x2C1B3C6Du);
+      a = v.x;
+      if (rnd(kh) < p.mut_rate * 4.0) { a = clamp(v.x + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5), 0.0, f32(H)); }
+    }
     if (w == OFF_TRAIT + 1u) {
       // Fidelity mutates at the base scale (else high fidelity would freeze itself).
       a = clamp(mutate(v.x, kw ^ 0x1B873593u, p.mut_scale), 0.0, 8.0);
@@ -591,7 +663,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     }
     gw_set(child, w, pack2x16float(vec2f(a, b)));
   }
-  for (var j = 0u; j < H; j++) { hidden[child * H + j] = 0.0; }
+  for (var j = 0u; j < NL * H; j++) { hidden[child * NL * H + j] = 0.0; }
   for (var j = 0u; j < ACT; j++) { act[child * ACT + j] = act[i * ACT + j]; }
   act[child * ACT] = 0.0;
   particles[i] = pt;
