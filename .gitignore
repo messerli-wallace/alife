@@ -10,3 +10,5 @@ saves_big/
 /runs/
 /research/
 /target-exp2/
+/target-exp3/
+__pycache__/

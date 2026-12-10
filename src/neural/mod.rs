@@ -1332,6 +1332,12 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
             view.cy = y.clamp(-lim, lim);
         }
     }
+    // Smooth camera: the target is re-picked every few frames, but the view glides toward it
+    // with eased, speed-limited steps, and small target wobble (group centroids jitter as
+    // members come and go) is ignored, so the picture never jerks.
+    let (mut tx, mut ty) = (view.cx, view.cy);
+    let (mut vx, mut vy) = (0f32, 0f32);
+    let screen = 2.0 / cfg.zoom.max(1.0); // view width in world units
     for f in 0..cfg.frames {
         if f > 0 {
             eng.step(cfg.frame_every);
@@ -1344,12 +1350,29 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
             let pool = if cfg.follow != 0 { &g.swim } else { &g.centres };
             let min = if cfg.follow != 0 { 30 } else { 100 };
             if let Some(&(x, y, _)) = pool.iter().filter(|c| c.2 >= min).min_by(|a, b| {
-                ((a.0 - view.cx).powi(2) + (a.1 - view.cy).powi(2)).total_cmp(&((b.0 - view.cx).powi(2) + (b.1 - view.cy).powi(2)))
+                ((a.0 - tx).powi(2) + (a.1 - ty).powi(2)).total_cmp(&((b.0 - tx).powi(2) + (b.1 - ty).powi(2)))
             }) {
                 let lim = 1.0 - 1.0 / cfg.zoom;
-                view.cx += (x.clamp(-lim, lim) - view.cx) * 0.3;
-                view.cy += (y.clamp(-lim, lim) - view.cy) * 0.3;
+                let (nx, ny) = (x.clamp(-lim, lim), y.clamp(-lim, lim));
+                if ((nx - tx).powi(2) + (ny - ty).powi(2)).sqrt() > 0.08 * screen {
+                    tx = nx;
+                    ty = ny;
+                }
             }
+        }
+        if cfg.zoom > 1.0 {
+            // critically damped spring toward the target, top speed 0.6% of the view per frame
+            let (k, d) = (0.004, 0.13);
+            vx = vx * (1.0 - d) + (tx - view.cx) * k;
+            vy = vy * (1.0 - d) + (ty - view.cy) * k;
+            let sp = (vx * vx + vy * vy).sqrt();
+            let max = 0.006 * screen;
+            if sp > max {
+                vx *= max / sp;
+                vy *= max / sp;
+            }
+            view.cx += vx;
+            view.cy += vy;
         }
         let fld = eng.field();
         let alive = parts.iter().filter(|p| p.alive != 0).count();
