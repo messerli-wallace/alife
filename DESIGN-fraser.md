@@ -91,3 +91,16 @@ Four things here are structurally different from what is built:
 4. Division gate replaces the energy threshold; copy-fidelity costs energy.
 5. Then mutation of architecture (recurrence/layers/senses) — the thing that makes
    it open-ended rather than just parametric.
+
+## How he picks universes (Dec 10 2026 thread)
+
+> "Clips are taken from an automated search over 'universes' (i.e. environment physics)…"
+
+These are the universes that score highest on diverse, open-ended evolution, or that best
+match a multimodal-embedding query: a prompt such as "a petri dish", or a target image or
+video. He calls it "heavily inspired by" Sakana AI's **ASAL** (Kumar et al. 2024,
+arXiv 2412.17799), with newer embedding and search methods. Agent-guided search is next.
+
+So the world parameters (sources, diffusion, decay, absorption ranges, and so on) are found by
+search, not by hand. The heritable cell rules above stay fixed. See `HANDOFF.md` §0 for the
+ASAL objectives and our state.
