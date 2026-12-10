@@ -19,7 +19,7 @@ const GW: usize = 2776;
 const ACT: usize = 36;
 const STATS: usize = 16;
 const NBUF: usize = 8;
-const N_SRC: usize = 16;
+const N_SRC: usize = 64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -64,8 +64,10 @@ struct Params {
     ev_norm: u32,
     rate_min: f32,
     aim_gain: f32,
+    colour_mode: u32,
+    _r: [u32; 3],
     src: [[f32; 4]; N_SRC],
-    src_ch: [[u32; 4]; 4],
+    src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
     decay: [[f32; 4]; 8],
 }
@@ -141,6 +143,7 @@ pub struct Cfg {
     pub ev_norm: u32,
     pub rate_min: f32,
     pub aim_gain: f32,
+    pub colour_mode: u32,
 }
 
 impl Default for Cfg {
@@ -204,6 +207,7 @@ impl Default for Cfg {
             ev_norm: 0,
             rate_min: 0.0,
             aim_gain: 1.0,
+            colour_mode: 0,
         }
     }
 }
@@ -284,6 +288,7 @@ impl Cfg {
             "ev_norm" => self.ev_norm = f()? as u32,
             "rate_min" => self.rate_min = f()?,
             "aim_gain" => self.aim_gain = f()?,
+            "colour_mode" => self.colour_mode = f()? as u32,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -501,7 +506,7 @@ impl Engine {
         let c = &self.cfg;
         let w = &self.world;
         let mut src = [[0f32; 4]; N_SRC];
-        let mut src_ch = [[0u32; 4]; 4];
+        let mut src_ch = [[0u32; 4]; N_SRC / 4];
         let t = tick as f32;
         for (s, (centre, d, ch)) in w.src.iter().enumerate() {
             let ph = w.phase[s];
@@ -559,6 +564,8 @@ impl Engine {
             ev_norm: c.ev_norm,
             rate_min: c.rate_min,
             aim_gain: c.aim_gain,
+            colour_mode: c.colour_mode,
+            _r: [0; 3],
             src,
             src_ch,
             diff,

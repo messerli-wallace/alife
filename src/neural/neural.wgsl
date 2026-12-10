@@ -35,8 +35,9 @@ struct Params {
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
   floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
-  src: array<vec4f, 16>,     // x, y (world), radius, amplitude
-  src_ch: array<vec4u, 4>,   // channel each source feeds
+  colour_mode: u32, _r1: u32, _r2: u32, _r3: u32,
+  src: array<vec4f, 64>,     // x, y (world), radius, amplitude
+  src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
   decay: array<vec4f, 8>,
 };
@@ -331,6 +332,22 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let gain = tot.z;
   var e = pt.energy + gain;
 
+  // Colour mode 2: colour = chemistry (diet and push response), via fixed random
+  // projections, so particles that behave alike look alike.
+  var chemc = vec3f(0.5);
+  if (p.colour_mode == 2u) {
+    workgroupBarrier();
+    let sg = vec3f(f32(pcg(c * 0x9E3779B1u + 1u) & 1u), f32(pcg(c * 0x85EBCA77u + 2u) & 1u), f32(pcg(c * 0xC2B2AE3Du + 3u) & 1u)) * 2.0 - 1.0;
+    let pvc = select(pv.x, pv.y, odd);
+    s_red[l] = vec4f(sg.x * evc * rate, sg.y * pvc * rate, sg.z * (evc + pvc) * rate, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    chemc = vec3f(0.5) + 0.5 * tanh(s_red[0].xyz * 0.8);
+    workgroupBarrier();
+  }
   // Think (staggered: each particle every think_every ticks).
   let think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
   var wgate = act[i * ACT + 2u];
@@ -382,14 +399,26 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       act[i * ACT + 3u] = wamt;
       // Colour = behaviour: lineage hue, tinted by what it writes.
       var wc = vec3f(0.0);
+      var ws = 0.0;
       for (var k = 0u; k < F; k++) {
         let a = exp(s_o[4u + k] - m) / z;
         let hc = f32(pcg(k * 0x632BE5ABu) & 1023u) / 1023.0 * 6.2831853;
-        wc += a * (vec3f(0.5) + 0.5 * vec3f(cos(hc), cos(hc - 2.094), cos(hc + 2.094)));
+        // Behaviour colour weights the aim cubed, so the dominant channel decides.
+        let wk = select(a, a * a * a, p.colour_mode != 0u);
+        wc += wk * (vec3f(0.5) + 0.5 * vec3f(cos(hc), cos(hc - 2.094), cos(hc + 2.094)));
+        ws += wk;
       }
+      wc /= max(ws, 1e-9);
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
-      pt.colour = pack(mix(lc, wc, 0.35 + 0.5 * wgate) * (0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0)));
+      let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
+      if (p.colour_mode == 2u) {
+        pt.colour = pack(chemc * bright);
+      } else if (p.colour_mode != 0u) {
+        pt.colour = pack(wc * bright);
+      } else {
+        pt.colour = pack(mix(lc, wc, 0.35 + 0.5 * wgate) * bright);
+      }
     }
   }
 
