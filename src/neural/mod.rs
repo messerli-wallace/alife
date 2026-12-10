@@ -67,7 +67,9 @@ struct Params {
     colour_mode: u32,
     waste_mode: u32,
     phys: f32,
-    _r: [u32; 1],
+    poison_gain: f32,
+    crowd_max: f32,
+    _s: [u32; 3],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -148,6 +150,8 @@ pub struct Cfg {
     pub colour_mode: u32,
     pub waste_mode: u32,
     pub phys: f32,
+    pub poison_gain: f32,
+    pub crowd_max: f32,
 }
 
 impl Default for Cfg {
@@ -214,6 +218,8 @@ impl Default for Cfg {
             colour_mode: 0,
             waste_mode: 0,
             phys: 0.0,
+            poison_gain: 1.0,
+            crowd_max: 0.0,
         }
     }
 }
@@ -297,6 +303,8 @@ impl Cfg {
             "colour_mode" => self.colour_mode = f()? as u32,
             "waste_mode" => self.waste_mode = f()? as u32,
             "phys" => self.phys = f()?,
+            "poison_gain" => self.poison_gain = f()?,
+            "crowd_max" => self.crowd_max = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -575,7 +583,9 @@ impl Engine {
             colour_mode: c.colour_mode,
             waste_mode: c.waste_mode,
             phys: c.phys,
-            _r: [0; 1],
+            poison_gain: c.poison_gain,
+            crowd_max: c.crowd_max,
+            _s: [0; 3],
             src,
             src_ch,
             diff,
@@ -814,6 +824,7 @@ impl Engine {
         let off = 2724usize * 2; // OFF_CHEM in halves
         let rmin = self.cfg.rate_min;
         let evn = self.cfg.ev_norm != 0;
+        let pg = self.cfg.poison_gain;
         // Per slot: (energy value, absorption rate) per channel, as the shader sees them.
         let chem: Vec<[(f32, f32); F]> = (0..k)
             .map(|s| {
@@ -826,6 +837,11 @@ impl Engine {
                     let nrm = e.iter().map(|x| (x.0 - mean).powi(2)).sum::<f32>().max(1e-6).sqrt();
                     for x in e.iter_mut() {
                         x.0 = (x.0 - mean) / nrm;
+                    }
+                }
+                for x in e.iter_mut() {
+                    if x.0 < 0.0 {
+                        x.0 *= pg;
                     }
                 }
                 e

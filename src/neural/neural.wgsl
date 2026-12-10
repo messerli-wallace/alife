@@ -35,7 +35,8 @@ struct Params {
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
   floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
-  colour_mode: u32, waste_mode: u32, phys: f32, _r3: u32,
+  colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
+  crowd_max: f32, _s1: u32, _s2: u32, _s3: u32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -316,6 +317,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     evc = (evc - mean) / nrm;
     workgroupBarrier();
   }
+  // Poisons can be potent (harm > the energy it took to write them); food cannot.
+  if (evc < 0.0) { evc *= p.poison_gain; }
   let take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
   var de = 0.0;
   if (take > 1e-6) {
@@ -337,7 +340,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Colour mode 2: colour = chemistry (diet and push response), via fixed random
   // projections, so particles that behave alike look alike.
   var chemc = vec3f(0.5);
-  if (p.colour_mode == 2u) {
+  if (p.colour_mode >= 2u) {
     workgroupBarrier();
     let sg = vec3f(f32(pcg(c * 0x9E3779B1u + 1u) & 1u), f32(pcg(c * 0x85EBCA77u + 2u) & 1u), f32(pcg(c * 0xC2B2AE3Du + 3u) & 1u)) * 2.0 - 1.0;
     let pvc = select(pv.x, pv.y, odd);
@@ -414,7 +417,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
-      if (p.colour_mode == 2u) {
+      if (p.colour_mode == 3u) {
+        // Chemistry colour, brightness strongly by energy: starving carpet dim, fed groups bright.
+        let ef = clamp(e / p.div_min, 0.0, 1.0);
+        pt.colour = pack(chemc * (0.06 + 0.94 * ef * ef));
+      } else if (p.colour_mode == 2u) {
         pt.colour = pack(chemc * bright);
       } else if (p.colour_mode != 0u) {
         pt.colour = pack(wc * bright);
@@ -516,6 +523,11 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   if (pt.alive == 0u || pt.age == 0u) { return; }
   if (((p.tick + i) % max(p.think_every, 1u)) != 0u) { return; }
   if (act[i * ACT] < 0.5 || pt.energy < p.div_min) { return; }
+  // Space is local: no room to divide where the grid cell is already full.
+  if (p.crowd_max > 0.0) {
+    let gi = vec2i(round(grid_of(pt.pos)));
+    if (field[p.res * p.res * F + cidx(gi.x, gi.y)] >= p.crowd_max) { return; }
+  }
   var k = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
   if (k == 0u) { k = 1u; }
   let child = (i + k) % p.n;
