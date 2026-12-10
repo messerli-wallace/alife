@@ -35,7 +35,7 @@ struct Params {
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
   floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
-  colour_mode: u32, waste_mode: u32, _r2: u32, _r3: u32,
+  colour_mode: u32, waste_mode: u32, phys: f32, _r3: u32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -211,6 +211,8 @@ fn make_random(slot: u32, key: u32) {
     } else if (w == OFF_TRAIT + 1u) {
       a = rnd(k) * 2.0;                  // copy fidelity q (mutation scale 2^-q)
       b = rnd(k ^ 99u);                  // lineage hue
+    } else if (w == OFF_TRAIT + 2u) {
+      // evolved physics: damping and movement gain, as log2 multipliers (x phys)
     } else {
       a = 0.0; b = 0.0;
     }
@@ -435,7 +437,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let al = length(acc);
   if (al > 1.0) { acc /= al; }
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
-  var v = pt.vel * (1.0 - p.damping) + acc * p.move_gain + nz * p.noise;
+  let tr2 = unpack2x16float(gw(i, OFF_TRAIT + 2u));
+  let damp = clamp(p.damping * exp2(clamp(tr2.x, -3.0, 3.0) * p.phys), 0.01, 0.95);
+  let mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys);
+  var v = pt.vel * (1.0 - damp) + acc * mg + nz * p.noise;
   let sp = length(v);
   if (sp > p.max_speed) { v *= p.max_speed / sp; }
   var pos = pt.pos + v * p.cell;

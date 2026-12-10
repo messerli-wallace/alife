@@ -66,7 +66,8 @@ struct Params {
     aim_gain: f32,
     colour_mode: u32,
     waste_mode: u32,
-    _r: [u32; 2],
+    phys: f32,
+    _r: [u32; 1],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -146,6 +147,7 @@ pub struct Cfg {
     pub aim_gain: f32,
     pub colour_mode: u32,
     pub waste_mode: u32,
+    pub phys: f32,
 }
 
 impl Default for Cfg {
@@ -211,6 +213,7 @@ impl Default for Cfg {
             aim_gain: 1.0,
             colour_mode: 0,
             waste_mode: 0,
+            phys: 0.0,
         }
     }
 }
@@ -293,6 +296,7 @@ impl Cfg {
             "aim_gain" => self.aim_gain = f()?,
             "colour_mode" => self.colour_mode = f()? as u32,
             "waste_mode" => self.waste_mode = f()? as u32,
+            "phys" => self.phys = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -570,7 +574,8 @@ impl Engine {
             aim_gain: c.aim_gain,
             colour_mode: c.colour_mode,
             waste_mode: c.waste_mode,
-            _r: [0; 2],
+            phys: c.phys,
+            _r: [0; 1],
             src,
             src_ch,
             diff,
@@ -914,6 +919,26 @@ impl Engine {
             }
         }
         let m1 = m.max(1.0);
+        // Evolved physics: log2 multipliers of damping and movement gain (x phys).
+        let (mut dsum, mut dsq, mut gsum, mut gsq, mut pn) = (0f32, 0f32, 0f32, 0f32, 0f32);
+        for &s in &alive {
+            let d = half(s, (2772 + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
+            let g = half(s, (2772 + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
+            dsum += d;
+            dsq += d * d;
+            gsum += g;
+            gsq += g * g;
+            pn += 1.0;
+        }
+        let pn = pn.max(1.0);
+        let (dm, gm) = (dsum / pn, gsum / pn);
+        let phys = format!(
+            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})",
+            dm.exp2(),
+            (dsq / pn - dm * dm).max(0.0).sqrt(),
+            gm.exp2(),
+            (gsq / pn - gm * gm).max(0.0).sqrt()
+        );
         format!(
             "chem (n {}): writers {:.0}%  aim-peak {:.2}  self-pull {:+.3}  self-food {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}  nbr-pull {:+.3} (rnd {:+.3})  nbr-food {:+.3} (rnd {:+.3})",
             n as u32,
@@ -928,7 +953,7 @@ impl Engine {
             rp / m1,
             nf / m1,
             rf / m1
-        )
+        ) + &phys
     }
 }
 
