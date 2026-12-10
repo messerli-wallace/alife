@@ -33,7 +33,8 @@ struct Params {
   mut_scale: f32, init_w: f32, sun_cap: f32, lifespan: u32,
   spawn_n: u32, spawn_e: f32, think_every: u32, per_buf: u32,
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
-  floor: f32, push_scale: f32, excrete: f32, _p3: f32,
+  floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
+  crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
   src: array<vec4f, 16>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 4>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -279,12 +280,16 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let val = sample(g, c);
   let gx = sample(g + vec2f(range, 0.0), c) - sample(g - vec2f(range, 0.0), c);
   let gy = sample(g + vec2f(0.0, range), c) - sample(g - vec2f(0.0, range), c);
-  let grd = vec2f(gx, gy) / (2.0 * range);
+  // Relative gradient, with per-tick sensing noise (so one cell alone reads it badly).
+  let nk = i * 7919u + c * 104729u + p.tick * 2654435u + p.seed;
+  let nzs = vec2f(rnd(nk) + rnd(nk + 1u) - 1.0, rnd(nk + 2u) + rnd(nk + 3u) - 1.0);
+  let rgd = vec2f(gx, gy) / (2.0 * range) / (val + p.floor) + nzs * p.sense_noise * 2.45;
 
   // Particles in the same grid cell split what is there.
   let gi = vec2i(round(g));
   let ci = cidx(gi.x, gi.y);
-  let crowd = max(field[p.res * p.res * F + ci], 1.0);
+  var crowd = 1.0;
+  if (p.crowd_share != 0u) { crowd = max(field[p.res * p.res * F + ci], 1.0); }
   if (l == 0u) { atomicAdd(&delta[p.res * p.res * F + ci], 1); }
 
   // Chemistry for channel c: heritable rate, energy value and push/pull.
@@ -292,14 +297,29 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let pv = unpack2x16float(gw(i, OFF_CHEM + 16u + c / 2u));
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let odd = (c & 1u) == 1u;
-  let rate = sigm(select(av.x, av.y, odd));
+  let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, odd));
+  // Trade-off: energy values are made zero-mean and unit-length across channels, so
+  // eating one channel well means being poisoned a little by the others.
+  var evc = clamp(select(ev.x, ev.y, odd), -1.0, 1.0);
+  if (p.ev_norm != 0u) {
+    s_red[l] = vec4f(evc, evc * evc, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let mean = s_red[0].x / f32(F);
+    let nrm = sqrt(max(s_red[0].y - f32(F) * mean * mean, 1e-6));
+    evc = (evc - mean) / nrm;
+    workgroupBarrier();
+  }
   let take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
   var de = 0.0;
   if (take > 1e-6) {
     put(g, c, -take);
-    de = select(ev.x, ev.y, odd) * take * p.absorb_eff;
+    de = evc * take * p.absorb_eff;
   }
-  let push = select(pv.x, pv.y, odd) * rate * clamp(grd / (val + p.floor) * p.push_scale, vec2f(-1.0), vec2f(1.0));
+  let push = select(pv.x, pv.y, odd) * rate * clamp(rgd * p.push_scale, vec2f(-1.0), vec2f(1.0));
   s_red[l] = vec4f(push, de, 0.0);
   workgroupBarrier();
   for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -318,8 +338,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var aim = act[i * ACT + 4u + c];
   if (think) {
     s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
-    s_x[32u + 2u * c] = tanh(grd.x / (val + p.floor) * p.field_scale * 0.25);
-    s_x[33u + 2u * c] = tanh(grd.y / (val + p.floor) * p.field_scale * 0.25);
+    s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * 0.25);
+    s_x[33u + 2u * c] = tanh(rgd.y * p.field_scale * 0.25);
     if (l == 0u) {
       s_x[96] = tanh(e / p.div_min);
       s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
@@ -341,8 +361,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     hidden[i * H + c] = hv;
     s_h[c] = hv;
     workgroupBarrier();
-    s_o[c] = out_unit(i, c);
-    if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c); }
+    // Aim logits (outputs 4-35) are sharpened by aim_gain so a write goes somewhere.
+    s_o[c] = out_unit(i, c) * select(1.0, p.aim_gain, c >= 4u);
+    if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c) * p.aim_gain; }
     workgroupBarrier();
     // Outputs 0-3 are gates; 4-35 are the aim logits (softmax: an L1 unit vector,
     // so a write moves energy without creating it).

@@ -59,7 +59,11 @@ struct Params {
     floor: f32,
     push_scale: f32,
     excrete: f32,
-    _p: [f32; 1],
+    sense_noise: f32,
+    crowd_share: u32,
+    ev_norm: u32,
+    rate_min: f32,
+    aim_gain: f32,
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; 4],
     diff: [[f32; 4]; 8],
@@ -131,6 +135,12 @@ pub struct Cfg {
     pub floor: f32,
     pub push_scale: f32,
     pub excrete: f32,
+    pub sense_noise: f32,
+    pub crowd_share: u32,
+    pub crf: u32,
+    pub ev_norm: u32,
+    pub rate_min: f32,
+    pub aim_gain: f32,
 }
 
 impl Default for Cfg {
@@ -188,6 +198,12 @@ impl Default for Cfg {
             floor: 0.005,
             push_scale: 20.0,
             excrete: 0.5,
+            sense_noise: 0.0,
+            crowd_share: 1,
+            crf: 20,
+            ev_norm: 0,
+            rate_min: 0.0,
+            aim_gain: 1.0,
         }
     }
 }
@@ -262,6 +278,12 @@ impl Cfg {
             "floor" => self.floor = f()?,
             "push_scale" => self.push_scale = f()?,
             "excrete" => self.excrete = f()?,
+            "sense_noise" => self.sense_noise = f()?,
+            "crowd_share" => self.crowd_share = f()? as u32,
+            "crf" => self.crf = f()? as u32,
+            "ev_norm" => self.ev_norm = f()? as u32,
+            "rate_min" => self.rate_min = f()?,
+            "aim_gain" => self.aim_gain = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -532,7 +554,11 @@ impl Engine {
             floor: c.floor,
             push_scale: c.push_scale,
             excrete: c.excrete,
-            _p: [0.0; 1],
+            sense_noise: c.sense_noise,
+            crowd_share: c.crowd_share,
+            ev_norm: c.ev_norm,
+            rate_min: c.rate_min,
+            aim_gain: c.aim_gain,
             src,
             src_ch,
             diff,
@@ -769,8 +795,27 @@ impl Engine {
             half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
         };
         let off = 2724usize * 2; // OFF_CHEM in halves
+        let rmin = self.cfg.rate_min;
+        let evn = self.cfg.ev_norm != 0;
+        // Per slot: (energy value, absorption rate) per channel, as the shader sees them.
+        let chem: Vec<[(f32, f32); F]> = (0..k)
+            .map(|s| {
+                let mut e = [(0f32, 0f32); F];
+                for c in 0..F {
+                    e[c] = (half(s, off + c).clamp(-1.0, 1.0), rmin + (1.0 - rmin) / (1.0 + (-half(s, off + 64 + c)).exp()));
+                }
+                if evn {
+                    let mean = e.iter().map(|x| x.0).sum::<f32>() / F as f32;
+                    let nrm = e.iter().map(|x| (x.0 - mean).powi(2)).sum::<f32>().max(1e-6).sqrt();
+                    for x in e.iter_mut() {
+                        x.0 = (x.0 - mean) / nrm;
+                    }
+                }
+                e
+            })
+            .collect();
         let sunc = self.cfg.sun_channels as usize;
-        let (mut n, mut selfp, mut sunp, mut eatw, mut writers, mut sun_e) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+        let (mut n, mut selfp, mut sunp, mut eatw, mut writers, mut sun_e, mut selff, mut peak) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
         for s in 0..k {
             if parts[s].alive == 0 || parts[s].age < 2 {
                 continue;
@@ -780,11 +825,12 @@ impl Engine {
             if a[2] > 0.5 {
                 writers += 1.0;
             }
+            peak += a[4..4 + F].iter().cloned().fold(0f32, f32::max);
             for c in 0..F {
-                let ev = half(s, off + c);
+                let (ev, rate) = chem[s][c];
                 let pv = half(s, off + 32 + c);
-                let rate = 1.0 / (1.0 + (-half(s, off + 64 + c)).exp());
                 selfp += a[4 + c] * pv * rate;
+                selff += a[4 + c] * ev * rate;
                 if c < sunc {
                     sunp += pv * rate;
                     sun_e += ev * rate;
@@ -794,14 +840,65 @@ impl Engine {
             }
         }
         let n1 = n.max(1.0);
+        // How each particle reacts to what a spatial neighbour writes, against a random
+        // particle's writes: positive "nbr - rnd" pull/food means the ecology is coupled.
+        const CG: usize = 128;
+        let cell = |p: &Particle| {
+            let x = (((p.pos[0] + 1.0) * 0.5 * CG as f32) as usize).min(CG - 1);
+            let y = (((p.pos[1] + 1.0) * 0.5 * CG as f32) as usize).min(CG - 1);
+            y * CG + x
+        };
+        let mut bucket: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+        for s in 0..k {
+            if parts[s].alive != 0 && parts[s].age >= 2 {
+                bucket.entry(cell(&parts[s])).or_default().push(s);
+            }
+        }
+        let react = |s: usize, o: usize| -> (f32, f32) {
+            let a = &act[o * ACT..(o + 1) * ACT];
+            let (mut pull, mut food) = (0f32, 0f32);
+            for c in 0..F {
+                let (ev, rate) = chem[s][c];
+                pull += a[4 + c] * half(s, off + 32 + c) * rate;
+                food += a[4 + c] * ev * rate;
+            }
+            (pull, food)
+        };
+        let alive: Vec<usize> = bucket.values().flatten().copied().collect();
+        let (mut np, mut nf, mut rp, mut rf, mut m) = (0f32, 0f32, 0f32, 0f32, 0f32);
+        let mut h = 0x9E3779B9u32;
+        for list in bucket.values() {
+            for (j, &s) in list.iter().enumerate() {
+                if list.len() < 2 {
+                    continue;
+                }
+                let o = list[(j + 1) % list.len()];
+                h = h.wrapping_mul(1664525).wrapping_add(1013904223);
+                let r = alive[(h as usize >> 4) % alive.len()];
+                let (a, b) = react(s, o);
+                let (c, d) = react(s, r);
+                np += a;
+                nf += b;
+                rp += c;
+                rf += d;
+                m += 1.0;
+            }
+        }
+        let m1 = m.max(1.0);
         format!(
-            "chem (n {}): writers {:.0}%  self-pull {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}",
+            "chem (n {}): writers {:.0}%  aim-peak {:.2}  self-pull {:+.3}  self-food {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}  nbr-pull {:+.3} (rnd {:+.3})  nbr-food {:+.3} (rnd {:+.3})",
             n as u32,
             100.0 * writers / n1,
+            peak / n1,
             selfp / n1,
+            selff / n1,
             sunp / n1,
             sun_e / n1,
-            eatw / n1
+            eatw / n1,
+            np / m1,
+            rp / m1,
+            nf / m1,
+            rf / m1
         )
     }
 }
@@ -1085,7 +1182,7 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     let mut child = Command::new(crate::video::ffmpeg_cmd())
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
         .arg(format!("{w}x{h}"))
-        .args(["-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "20", "-preset", "medium"])
+        .args(["-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "medium"]).args(["-crf", &cfg.crf.to_string()])
         .arg(out)
         .stdin(Stdio::piped())
         .spawn()
