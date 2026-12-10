@@ -65,7 +65,8 @@ struct Params {
     rate_min: f32,
     aim_gain: f32,
     colour_mode: u32,
-    _r: [u32; 3],
+    waste_mode: u32,
+    _r: [u32; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -144,6 +145,7 @@ pub struct Cfg {
     pub rate_min: f32,
     pub aim_gain: f32,
     pub colour_mode: u32,
+    pub waste_mode: u32,
 }
 
 impl Default for Cfg {
@@ -208,6 +210,7 @@ impl Default for Cfg {
             rate_min: 0.0,
             aim_gain: 1.0,
             colour_mode: 0,
+            waste_mode: 0,
         }
     }
 }
@@ -289,6 +292,7 @@ impl Cfg {
             "rate_min" => self.rate_min = f()?,
             "aim_gain" => self.aim_gain = f()?,
             "colour_mode" => self.colour_mode = f()? as u32,
+            "waste_mode" => self.waste_mode = f()? as u32,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -565,7 +569,8 @@ impl Engine {
             rate_min: c.rate_min,
             aim_gain: c.aim_gain,
             colour_mode: c.colour_mode,
-            _r: [0; 3],
+            waste_mode: c.waste_mode,
+            _r: [0; 2],
             src,
             src_ch,
             diff,
@@ -861,13 +866,30 @@ impl Engine {
                 bucket.entry(cell(&parts[s])).or_default().push(s);
             }
         }
+        let wm = self.cfg.waste_mode != 0;
+        let ag = self.cfg.aim_gain;
+        // What particle o puts into the field: its aim, or in waste_mode its waste.
+        let out_dir = |o: usize| -> [f32; F] {
+            let mut d = [0f32; F];
+            if wm {
+                let mut z = 0f32;
+                for c in 0..F {
+                    d[c] = (-ag * chem[o][c].0).exp();
+                    z += d[c];
+                }
+                d.iter_mut().for_each(|x| *x /= z);
+            } else {
+                d.copy_from_slice(&act[o * ACT + 4..o * ACT + 4 + F]);
+            }
+            d
+        };
         let react = |s: usize, o: usize| -> (f32, f32) {
-            let a = &act[o * ACT..(o + 1) * ACT];
+            let a = out_dir(o);
             let (mut pull, mut food) = (0f32, 0f32);
             for c in 0..F {
                 let (ev, rate) = chem[s][c];
-                pull += a[4 + c] * half(s, off + 32 + c) * rate;
-                food += a[4 + c] * ev * rate;
+                pull += a[c] * half(s, off + 32 + c) * rate;
+                food += a[c] * ev * rate;
             }
             (pull, food)
         };

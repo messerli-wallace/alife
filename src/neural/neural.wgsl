@@ -35,7 +35,7 @@ struct Params {
   n_src: u32, field_scale: f32, range_max: f32, init_n: u32,
   floor: f32, push_scale: f32, excrete: f32, sense_noise: f32,
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
-  colour_mode: u32, _r1: u32, _r2: u32, _r3: u32,
+  colour_mode: u32, waste_mode: u32, _r2: u32, _r3: u32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -450,12 +450,26 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   e -= cost;
   // Everything spent goes back into the field (a share of it), along the aim:
   // every living cell is a source that others can eat, follow or avoid.
-  let waste = aim * cost * p.excrete;
+  // waste_mode 1: waste is what the cell cannot use: it goes to the channels that
+  // are worst for it (softmax of -energy value), so only other chemistries can eat it.
+  var wdir = aim;
+  if (p.waste_mode != 0u) {
+    workgroupBarrier();
+    let wx = exp(-p.aim_gain * evc);
+    s_red[l] = vec4f(wx, 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    wdir = wx / s_red[0].x;
+  }
+  let waste = wdir * cost * p.excrete;
   if (waste > 1e-7) { put(g, c, waste); }
   pt.age += 1u;
   if (e <= 0.0 || (p.lifespan > 0u && pt.age > p.lifespan)) {
     // What a dying cell still holds spills into the field along its aim.
-    let spill = aim * max(e, 0.0) * p.write_eff;
+    let spill = wdir * max(e, 0.0) * p.write_eff;
     if (spill > 1e-6) { put(g, c, spill); }
     if (l != 0u) { return; }
     pt.alive = 0u;
