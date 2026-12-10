@@ -3,42 +3,90 @@
 <head>
 <meta charset="utf-8">
 <title>alife replay</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
 <style>
-  html, body { margin: 0; height: 100%; background: #05070b; color: #d8dde6; font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; }
-  canvas.drag { cursor: grabbing; }
-  #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 8px 12px;
-         background: rgba(8, 10, 16, .82); backdrop-filter: blur(6px); border-top: 1px solid #1c2230; }
-  #bar button, #bar select { background: #151b27; color: #d8dde6; border: 1px solid #2a3344; border-radius: 6px; padding: 4px 9px; font: inherit; cursor: pointer; }
-  #bar button:hover { background: #1d2534; }
-  #scrub { flex: 1; accent-color: #6aa9ff; }
-  #hud { position: fixed; top: 10px; left: 12px; font: 12px/1.5 ui-monospace, monospace; background: rgba(8,10,16,.7); padding: 6px 9px; border-radius: 6px; pointer-events: none; white-space: pre; }
-  #info { position: fixed; top: 44px; right: 12px; font: 12px/1.5 ui-monospace, monospace; background: rgba(8,10,16,.7); padding: 6px 9px; border-radius: 6px; display: none; white-space: pre; }
-  #drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 12px; text-align: center; }
+  :root { --panel: rgba(9, 12, 19, .86); --line: #1f2736; --text: #d8dde6; --dim: #8b95a8; --accent: #6aa9ff; }
+  html, body { margin: 0; height: 100%; background: #05070b; color: var(--text); font: 13px/1.4 system-ui, sans-serif; overflow: hidden; }
+  canvas#gl { position: fixed; inset: 0; width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  canvas#gl.drag { cursor: grabbing; }
+  .panel { position: fixed; background: var(--panel); backdrop-filter: blur(6px); border: 1px solid var(--line); border-radius: 10px; }
+  button, select { background: #141a26; color: var(--text); border: 1px solid #2a3344; border-radius: 6px; padding: 4px 9px; font: inherit; cursor: pointer; }
+  button:hover, select:hover { background: #1c2433; }
+  input[type=range] { accent-color: var(--accent); }
+
+  #top { top: 10px; left: 10px; right: 10px; display: flex; gap: 10px; align-items: center; padding: 6px 10px; flex-wrap: wrap; }
+  #top .title { font-weight: 600; letter-spacing: .02em; }
+  #recs { max-width: 340px; }
+  #hud { font: 12px ui-monospace, monospace; color: var(--dim); margin-left: auto; white-space: nowrap; }
+
+  #bar { left: 10px; right: 10px; bottom: 10px; display: flex; gap: 10px; align-items: center; padding: 8px 10px; flex-wrap: wrap; }
+  #scrub { flex: 1; min-width: 160px; }
+  label.small { color: var(--dim); display: flex; gap: 6px; align-items: center; white-space: nowrap; }
+
+  /* zoom: a vertical slider on the right edge, drag it with the mouse */
+  #zoom { right: 10px; top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 6px; }
+  #zoom button { width: 30px; height: 30px; padding: 0; font-size: 17px; line-height: 1; }
+  #zslider { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 220px; margin: 2px 0; cursor: ns-resize; }
+  #zval { font: 11px ui-monospace, monospace; color: var(--dim); }
+
+  #mini { left: 10px; bottom: 64px; padding: 4px; line-height: 0; }
+  #mini canvas { width: 150px; height: 150px; cursor: crosshair; border-radius: 6px; image-rendering: pixelated; }
+
+  #info { right: 56px; top: 58px; padding: 8px 10px; font: 12px/1.5 ui-monospace, monospace; display: none; white-space: pre; }
+  #meta { left: 10px; top: 58px; padding: 10px 12px; font: 12px/1.5 ui-monospace, monospace; display: none; max-height: calc(100% - 260px); overflow: auto; }
+  #meta h3 { margin: 0 0 6px; font: 600 13px system-ui, sans-serif; }
+  #meta table { border-collapse: collapse; }
+  #meta td { padding: 0 10px 0 0; white-space: nowrap; vertical-align: top; }
+  #meta { max-width: min(440px, calc(100% - 90px)); }
+  #meta td:first-child { color: var(--dim); }
+
+  #load { left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 16px 20px; display: none; min-width: 260px; text-align: center; }
+  #load .track { height: 6px; background: #1a2130; border-radius: 3px; margin-top: 10px; overflow: hidden; }
+  #load .fill { height: 100%; width: 0; background: var(--accent); }
+
+  #drop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  #drop .box { border: 2px dashed #2f3a50; border-radius: 14px; padding: 30px 40px; max-width: 520px; text-align: center; background: var(--panel); pointer-events: auto; }
   #drop.hide { display: none; }
-  #drop .box { border: 2px dashed #2f3a50; border-radius: 14px; padding: 36px 48px; max-width: 520px; }
-  #drop h1 { font-size: 18px; margin: 0 0 6px; font-weight: 600; }
-  #drop p { margin: 4px 0; color: #8f99ab; }
-  #drop.over .box { border-color: #6aa9ff; background: rgba(106,169,255,.06); }
-  label.small { color: #8f99ab; display: flex; gap: 6px; align-items: center; }
-  kbd { background: #151b27; border: 1px solid #2a3344; border-radius: 4px; padding: 0 4px; font: 11px ui-monospace, monospace; }
+  #drop.over .box { border-color: var(--accent); }
+  #drop p { margin: 6px 0; color: var(--dim); }
+  kbd { background: #141a26; border: 1px solid #2a3344; border-radius: 4px; padding: 0 4px; font: 11px ui-monospace, monospace; }
+  @media (max-width: 640px) { #mini { display: none; } #zslider { height: 150px; } #hud { margin-left: 0; } }
 </style>
 </head>
 <body>
 <canvas id="gl"></canvas>
-<div id="hud"></div>
-<div id="info"></div>
+
+<div id="top" class="panel">
+  <span class="title">alife replay</span>
+  <select id="recs" title="recordings on this server"><option value="">recordings…</option></select>
+  <button id="open" title="open a local .alr file">Open file…</button>
+  <button id="metaBtn" title="world settings (I)">ⓘ world</button>
+  <span id="hud"></span>
+</div>
+
+<div id="zoom" class="panel" title="zoom: drag the slider, or use the mouse wheel">
+  <button id="zin" title="zoom in (+)">+</button>
+  <input id="zslider" type="range" min="0" max="1000" value="0">
+  <button id="zout" title="zoom out (−)">−</button>
+  <button id="zfit" title="whole world (0)" style="font-size:12px">fit</button>
+  <span id="zval">1×</span>
+</div>
+
+<div id="mini" class="panel" title="click or drag to move the view"><canvas id="minimap" width="150" height="150"></canvas></div>
+<div id="info" class="panel"></div>
+<div id="meta" class="panel"></div>
+<div id="load" class="panel"><div id="loadTxt">loading…</div><div class="track"><div class="fill" id="loadFill"></div></div></div>
+
 <div id="drop">
   <div class="box">
-    <h1>alife replay</h1>
-    <p>Drop a <code>.alr</code> recording here, or <label style="color:#6aa9ff;cursor:pointer;text-decoration:underline">choose a file<input id="file" type="file" accept=".alr" hidden></label>.</p>
-    <p>Make one with <code>alife neural … --replay out.alr --frames 300 --frame-every 20</code></p>
-    <p style="margin-top:14px">Drag to pan · wheel to zoom · click a cell to inspect<br>
-      <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · <kbd>0</kbd> reset view · <kbd>F</kbd> field · <kbd>E</kbd> energy colours</p>
+    <h3 style="margin:0 0 6px">Pick a recording</h3>
+    <p>Choose one from the <b>recordings</b> menu, or drop a <code>.alr</code> file here.</p>
+    <p>Drag to pan · wheel or the zoom slider to zoom · click a cell to inspect<br>
+      <kbd>Space</kbd> play · <kbd>←</kbd><kbd>→</kbd> step · <kbd>+</kbd><kbd>−</kbd> zoom · <kbd>0</kbd> fit · <kbd>F</kbd> field · <kbd>E</kbd> energy · <kbd>I</kbd> world info</p>
   </div>
 </div>
-<div id="bar">
+
+<div id="bar" class="panel">
   <button id="play" title="Space">▶</button>
   <button id="prev" title="←">⏮</button>
   <button id="next" title="→">⏭</button>
@@ -46,34 +94,34 @@
   <select id="speed" title="playback speed">
     <option value="5">5 fps</option><option value="10">10 fps</option><option value="20" selected>20 fps</option><option value="30">30 fps</option><option value="60">60 fps</option>
   </select>
-  <label class="small">cell size <input id="csize" type="range" min="0.3" max="3" step="0.05" value="1"></label>
+  <label class="small">dot size <input id="csize" type="range" min="0.1" max="3" step="0.05" value="0.35"></label>
   <label class="small"><input id="field" type="checkbox" checked> field</label>
   <label class="small"><input id="energy" type="checkbox"> energy</label>
-  <button id="open">Open…</button>
 </div>
+<input id="file" type="file" accept=".alr" hidden>
+
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
 const canvas = $("gl");
 const gl = canvas.getContext("webgl2", { antialias: true, premultipliedAlpha: false });
 if (!gl) document.body.innerHTML = "<p style='padding:20px'>This page needs WebGL2.</p>";
+const ZMIN = 0.5, ZMAX = 200;
 
 // ---------- recording ----------
-let rec = null;      // { res, cellR, fres, frames: [{tick, n, fieldOff, partOff}], buf }
+let rec = null;   // { res, cellR, fres, frames: [{tick, n, fieldOff, partOff}], buf, name, meta }
 let frame = 0, playing = false, lastAdvance = 0;
 
 function parse(buf) {
   const dv = new DataView(buf);
-  const magic = String.fromCharCode(...new Uint8Array(buf, 0, 4));
-  if (magic !== "ALR1") throw new Error("not an alife replay (.alr) file");
+  if (buf.byteLength < 20 || String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "ALR1") throw new Error("not an alife replay (.alr) file");
   const res = dv.getUint32(8, true), cellR = dv.getFloat32(12, true), fres = dv.getUint32(16, true);
-  const frames = [];
+  const frames = [], fieldBytes = fres * fres * 3;
   let o = 20;
-  const fieldBytes = fres * fres * 3;
   while (o + 8 <= buf.byteLength) {
     const tick = dv.getUint32(o, true), n = dv.getUint32(o + 4, true);
     const fieldOff = o + 8, partOff = fieldOff + fieldBytes, end = partOff + n * 8;
-    if (end > buf.byteLength) break; // truncated last frame
+    if (end > buf.byteLength) break;
     frames.push({ tick, n, fieldOff, partOff });
     o = end;
   }
@@ -81,13 +129,77 @@ function parse(buf) {
   return { res, cellR, fres, frames, buf };
 }
 
-function load(buf, name) {
+function load(buf, name, meta) {
   try { rec = parse(buf); } catch (e) { alert(e.message); return; }
+  rec.name = name; rec.meta = meta || null;
   $("drop").classList.add("hide");
   $("scrub").max = rec.frames.length - 1;
   document.title = `${name} · alife replay`;
-  resetView(); setFrame(0); playing = true; updatePlay();
+  renderMeta();
+  resetView(true); setFrame(0); playing = true; updatePlay();
 }
+
+async function fetchRec(name, meta) {
+  const L = $("load");
+  L.style.display = "block"; $("loadTxt").textContent = `loading ${name}…`; $("loadFill").style.width = "0";
+  try {
+    const r = await fetch(`rec/${encodeURIComponent(name)}`);
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const total = +r.headers.get("Content-Length") || 0;
+    const reader = r.body.getReader();
+    const buf = new Uint8Array(total || 0);
+    let got = 0, chunks = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (total) buf.set(value, got); else chunks.push(value);
+      got += value.length;
+      if (total) { $("loadFill").style.width = `${(100 * got / total).toFixed(1)}%`; $("loadTxt").textContent = `loading ${name} · ${(got / 1e6).toFixed(0)} / ${(total / 1e6).toFixed(0)} MB`; }
+    }
+    let ab = buf.buffer;
+    if (!total) { const all = new Uint8Array(got); let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; } ab = all.buffer; }
+    load(ab, name, meta);
+    history.replaceState(null, "", `?rec=${encodeURIComponent(name)}`);
+  } catch (e) { alert(`could not load ${name}: ${e.message}`); }
+  L.style.display = "none";
+}
+
+let list = [];
+async function refreshList(pick) {
+  try {
+    const r = await fetch("api/list");
+    if (!r.ok) throw 0;
+    list = await r.json();
+  } catch { $("recs").style.display = "none"; return; }  // opened as a plain file: no server
+  const sel = $("recs");
+  sel.innerHTML = `<option value="">recordings (${list.length})…</option>` + list.map(x => {
+    const m = x.meta, label = m && m.label ? ` · ${m.label}` : "";
+    return `<option value="${x.name}">${x.name.replace(/\.alr$/, "")}${label} · ${x.mb} MB</option>`;
+  }).join("");
+  if (pick) { sel.value = pick; const it = list.find(x => x.name === pick); if (it) fetchRec(pick, it.meta); }
+}
+$("recs").onchange = e => { const it = list.find(x => x.name === e.target.value); if (it) fetchRec(it.name, it.meta); };
+
+function renderMeta() {
+  const el = $("meta");
+  const m = rec && rec.meta;
+  let html = `<h3>${rec ? rec.name : ""}</h3><table>`;
+  if (rec) html += `<tr><td>grid</td><td>${rec.res}²</td></tr><tr><td>frames</td><td>${rec.frames.length} (ticks ${rec.frames[0].tick}–${rec.frames[rec.frames.length - 1].tick})</td></tr>`;
+  if (m) {
+    for (const [k, v] of Object.entries(m)) {
+      if (k === "params") continue;
+      const fmt = x => typeof x === "number" ? +x.toFixed(2) : x;
+      const val = v && typeof v === "object" ? Object.entries(v).map(([a, b]) => `${a} ${fmt(b)}`).join("<br>") : fmt(v);
+      html += `<tr><td>${k}</td><td>${val}</td></tr>`;
+    }
+    if (m.params) {
+      html += `<tr><td colspan=2 style="padding-top:6px;color:#d8dde6">world settings</td></tr>`;
+      for (const [k, v] of Object.entries(m.params)) html += `<tr><td>--${k}</td><td>${v}</td></tr>`;
+    }
+  } else html += `<tr><td colspan=2>no settings file for this recording</td></tr>`;
+  el.innerHTML = html + "</table>";
+}
+$("metaBtn").onclick = () => { const el = $("meta"); el.style.display = el.style.display === "block" ? "none" : "block"; };
 
 // ---------- GL ----------
 function sh(type, src) {
@@ -101,21 +213,18 @@ function prog(vs, fs) {
   if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
   return p;
 }
-// world (-1..1, +y down) -> clip
 const CAM = `uniform vec2 uCam; uniform vec2 uScale;
 vec4 toClip(vec2 w) { vec2 c = (w - uCam) * uScale; return vec4(c.x, -c.y, 0.0, 1.0); }`;
-
 const cellProg = prog(`#version 300 es
 layout(location=0) in vec2 aCorner;
-layout(location=1) in vec2 aPos;   // 0..1 (normalized u16)
-layout(location=2) in vec4 aCol;   // rgb + energy (normalized u8)
+layout(location=1) in vec2 aPos;
+layout(location=2) in vec4 aCol;
 ${CAM}
 uniform float uRadius; uniform int uEnergy;
 out vec2 vUv; out vec3 vCol;
 vec3 heat(float t) { return clamp(vec3(1.5*t - 0.1, 1.6*t*t, 0.6 - 0.8*abs(t - 0.35)) + vec3(0.05), 0.0, 1.0); }
 void main() {
-  vec2 w = aPos * 2.0 - 1.0 + aCorner * uRadius;
-  gl_Position = toClip(w);
+  gl_Position = toClip(aPos * 2.0 - 1.0 + aCorner * uRadius);
   vUv = aCorner;
   vCol = uEnergy == 1 ? heat(aCol.a) : aCol.rgb;
 }`, `#version 300 es
@@ -126,10 +235,8 @@ void main() {
   if (t > 1.0) discard;
   float s = 1.05 - 0.45 * t * t;
   if (t > 0.8) s *= 1.0 - (t - 0.8) * 3.0;
-  float a = clamp((1.0 - t) * 12.0, 0.0, 1.0);
-  o = vec4(vCol * s, a);
+  o = vec4(vCol * s, clamp((1.0 - t) * 12.0, 0.0, 1.0));
 }`);
-
 const fieldProg = prog(`#version 300 es
 layout(location=0) in vec2 aCorner;
 ${CAM}
@@ -138,12 +245,14 @@ void main() { vUv = aCorner * 0.5 + 0.5; gl_Position = toClip(aCorner); }`, `#ve
 precision mediump float;
 in vec2 vUv; uniform sampler2D uTex; uniform float uOn; out vec4 o;
 void main() { vec3 c = texture(uTex, vUv).rgb; o = vec4(mix(vec3(0.02, 0.025, 0.04), c, uOn), 1.0); }`);
+const U = (p, n) => gl.getUniformLocation(p, n);
+const uCell = { cam: U(cellProg, "uCam"), scale: U(cellProg, "uScale"), r: U(cellProg, "uRadius"), e: U(cellProg, "uEnergy") };
+const uField = { cam: U(fieldProg, "uCam"), scale: U(fieldProg, "uScale"), on: U(fieldProg, "uOn") };
 
 const quad = gl.createBuffer();
 gl.bindBuffer(gl.ARRAY_BUFFER, quad);
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 const partBuf = gl.createBuffer();
-
 const cellVao = gl.createVertexArray();
 gl.bindVertexArray(cellVao);
 gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -156,14 +265,53 @@ gl.bindVertexArray(fieldVao);
 gl.bindBuffer(gl.ARRAY_BUFFER, quad);
 gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
 gl.bindVertexArray(null);
-
 const fieldTex = gl.createTexture();
 gl.bindTexture(gl.TEXTURE_2D, fieldTex);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
 gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+// ---------- minimap ----------
+const mini = $("minimap"), mctx = mini.getContext("2d");
+const miniField = document.createElement("canvas");
+let miniImg = null;
+function updateMiniField() {
+  const f = rec.frames[frame], n = rec.fres;
+  if (!miniImg || miniImg.width !== n) { miniField.width = miniField.height = n; miniImg = mctx.createImageData(n, n); }
+  const src = new Uint8Array(rec.buf, f.fieldOff, n * n * 3), d = miniImg.data;
+  for (let i = 0, j = 0; i < n * n; i++, j += 3) {
+    // brighten: the field is dim by design so cells stand out on the main view
+    d[i * 4] = Math.min(255, src[j] * 2.2); d[i * 4 + 1] = Math.min(255, src[j + 1] * 2.2); d[i * 4 + 2] = Math.min(255, src[j + 2] * 2.2); d[i * 4 + 3] = 255;
+  }
+  miniField.getContext("2d").putImageData(miniImg, 0, 0);
+}
+function drawMini() {
+  if (!rec) return;
+  const W = mini.width;
+  mctx.imageSmoothingEnabled = true;
+  mctx.drawImage(miniField, 0, 0, W, W);
+  // where the cells are: a sparse sample, so it stays cheap
+  const f = rec.frames[frame], dv = new DataView(rec.buf, f.partOff, f.n * 8), u8 = new Uint8Array(rec.buf, f.partOff, f.n * 8);
+  const stride = Math.max(1, Math.floor(f.n / 6000));
+  for (let i = 0; i < f.n; i += stride) {
+    const x = dv.getUint16(i * 8, true) / 65535 * W, y = dv.getUint16(i * 8 + 2, true) / 65535 * W;
+    mctx.fillStyle = `rgb(${u8[i * 8 + 4]},${u8[i * 8 + 5]},${u8[i * 8 + 6]})`;
+    mctx.fillRect(x, y, 1.2, 1.2);
+  }
+  const [sx, sy] = scaleFor(cam.z);
+  const hw = 1 / sx, hh = 1 / sy;
+  const toM = v => (v + 1) * 0.5 * W;
+  mctx.strokeStyle = "#fff"; mctx.lineWidth = 1.5;
+  mctx.strokeRect(toM(cam.x - hw), toM(cam.y - hh), (hw) * W, (hh) * W);
+}
+let miniDrag = false;
+function miniMove(e) {
+  const r = mini.getBoundingClientRect();
+  goal.x = ((e.clientX - r.left) / r.width) * 2 - 1;
+  goal.y = ((e.clientY - r.top) / r.height) * 2 - 1;
+}
+mini.addEventListener("pointerdown", e => { miniDrag = true; mini.setPointerCapture(e.pointerId); miniMove(e); });
+mini.addEventListener("pointermove", e => { if (miniDrag) miniMove(e); });
+mini.addEventListener("pointerup", () => { miniDrag = false; });
 
 function setFrame(i) {
   if (!rec) return;
@@ -174,71 +322,84 @@ function setFrame(i) {
   gl.bindTexture(gl.TEXTURE_2D, fieldTex);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB8, rec.fres, rec.fres, 0, gl.RGB, gl.UNSIGNED_BYTE, new Uint8Array(rec.buf, f.fieldOff, rec.fres * rec.fres * 3));
   $("scrub").value = frame;
-  if (sel) inspectAt(sel.x, sel.y, true);
+  updateMiniField();
+  if (sel) inspectWorld(sel.wx, sel.wy, true);
 }
 
-// ---------- camera (eased, so zooming and panning stay smooth) ----------
+// ---------- camera: eased, so wheel/slider zoom stays smooth ----------
 const cam = { x: 0, y: 0, z: 1 }, goal = { x: 0, y: 0, z: 1 };
-function resetView() { goal.x = 0; goal.y = 0; goal.z = 1; }
-function scaleFor(z) {
-  const w = canvas.width, h = canvas.height, m = Math.min(w, h);
-  return [z * m / w, z * m / h];
-}
+function resetView(snap) { goal.x = 0; goal.y = 0; goal.z = 1; if (snap) Object.assign(cam, goal); }
+function scaleFor(z) { const w = canvas.width, h = canvas.height, m = Math.min(w, h); return [z * m / w, z * m / h]; }
 function screenToWorld(px, py, c = cam) {
-  const r = canvas.getBoundingClientRect(), dpr = devicePixelRatio;
+  const r = canvas.getBoundingClientRect();
   const [sx, sy] = scaleFor(c.z);
-  const cx = ((px - r.left) * dpr / canvas.width) * 2 - 1, cy = ((py - r.top) * dpr / canvas.height) * 2 - 1;
+  const cx = ((px - r.left) / r.width) * 2 - 1, cy = ((py - r.top) / r.height) * 2 - 1;
   return [c.x + cx / sx, c.y + cy / sy];
 }
+function zoomAt(px, py, newZ) {   // zoom keeping the world point under (px, py) fixed
+  newZ = Math.min(ZMAX, Math.max(ZMIN, newZ));
+  if (px == null) { goal.z = newZ; return; }
+  const [bx, by] = screenToWorld(px, py, goal);
+  goal.z = newZ;
+  const [ax, ay] = screenToWorld(px, py, goal);
+  goal.x += bx - ax; goal.y += by - ay;
+}
+// slider position 0..1000 <-> zoom, log scale
+const zToSlider = z => Math.round(1000 * Math.log(z / ZMIN) / Math.log(ZMAX / ZMIN));
+const sliderToZ = v => ZMIN * Math.pow(ZMAX / ZMIN, v / 1000);
+let sliderHeld = false;
+$("zslider").addEventListener("pointerdown", () => { sliderHeld = true; });
+addEventListener("pointerup", () => { sliderHeld = false; });
+$("zslider").addEventListener("input", e => zoomAt(null, null, sliderToZ(+e.target.value)));
+$("zin").onclick = () => zoomAt(null, null, goal.z * 1.6);
+$("zout").onclick = () => zoomAt(null, null, goal.z / 1.6);
+$("zfit").onclick = () => resetView(false);
 
 // ---------- draw ----------
 function resize() {
   const dpr = devicePixelRatio, w = Math.round(innerWidth * dpr), h = Math.round(innerHeight * dpr);
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
 }
+let miniTick = 0;
 function draw(now) {
   resize();
-  const k = 0.22; // easing per frame
+  const k = 0.2;
   cam.x += (goal.x - cam.x) * k; cam.y += (goal.y - cam.y) * k;
   cam.z *= Math.pow(goal.z / cam.z, k);
-  if (rec && playing) {
-    const fps = +$("speed").value;
-    if (now - lastAdvance >= 1000 / fps) {
-      lastAdvance = now;
-      setFrame(frame + 1 < rec.frames.length ? frame + 1 : 0);
-    }
+  if (!sliderHeld) $("zslider").value = zToSlider(cam.z);
+  $("zval").textContent = `${cam.z < 10 ? cam.z.toFixed(1) : cam.z.toFixed(0)}×`;
+  if (rec && playing && now - lastAdvance >= 1000 / +$("speed").value) {
+    lastAdvance = now;
+    setFrame(frame + 1 < rec.frames.length ? frame + 1 : 0);
   }
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(0.02, 0.025, 0.04, 1); gl.clear(gl.COLOR_BUFFER_BIT);
   if (rec) {
     const sc = scaleFor(cam.z);
     gl.useProgram(fieldProg);
-    gl.uniform2f(gl.getUniformLocation(fieldProg, "uCam"), cam.x, cam.y);
-    gl.uniform2f(gl.getUniformLocation(fieldProg, "uScale"), sc[0], sc[1]);
-    gl.uniform1f(gl.getUniformLocation(fieldProg, "uOn"), $("field").checked ? 1 : 0);
+    gl.uniform2f(uField.cam, cam.x, cam.y); gl.uniform2f(uField.scale, sc[0], sc[1]);
+    gl.uniform1f(uField.on, $("field").checked ? 1 : 0);
     gl.bindVertexArray(fieldVao); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(cellProg);
-    gl.uniform2f(gl.getUniformLocation(cellProg, "uCam"), cam.x, cam.y);
-    gl.uniform2f(gl.getUniformLocation(cellProg, "uScale"), sc[0], sc[1]);
+    gl.uniform2f(uCell.cam, cam.x, cam.y); gl.uniform2f(uCell.scale, sc[0], sc[1]);
     const r = rec.cellR * 2 / rec.res * +$("csize").value;
-    // never let a cell shrink below ~1.2 px so zoomed-out views stay visible
-    const minR = 1.2 / (Math.min(canvas.width, canvas.height) * 0.5 * cam.z);
-    gl.uniform1f(gl.getUniformLocation(cellProg, "uRadius"), Math.max(r, minR));
-    gl.uniform1i(gl.getUniformLocation(cellProg, "uEnergy"), $("energy").checked ? 1 : 0);
+    const minR = 1.0 / (Math.min(canvas.width, canvas.height) * 0.5 * cam.z);   // at least ~1 px
+    gl.uniform1f(uCell.r, Math.max(r, minR));
+    gl.uniform1i(uCell.e, $("energy").checked ? 1 : 0);
     gl.bindVertexArray(cellVao);
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, rec.frames[frame].n);
     gl.disable(gl.BLEND);
     const f = rec.frames[frame];
-    $("hud").textContent = `tick ${f.tick}   pop ${f.n.toLocaleString()}   frame ${frame + 1}/${rec.frames.length}   zoom ${cam.z.toFixed(1)}×`;
+    $("hud").textContent = `tick ${f.tick} · ${f.n.toLocaleString()} cells · frame ${frame + 1}/${rec.frames.length}`;
+    if ((miniTick++ & 3) === 0) drawMini();
   }
   requestAnimationFrame(draw);
 }
 
 // ---------- inspect ----------
 let sel = null;
-function inspectAt(px, py, keep) {
-  const [wx, wy] = screenToWorld(px, py);
+function inspectWorld(wx, wy, keep) {
   const f = rec.frames[frame];
   const u8 = new Uint8Array(rec.buf, f.partOff, f.n * 8), dv = new DataView(rec.buf, f.partOff, f.n * 8);
   let best = -1, bd = Infinity;
@@ -247,81 +408,95 @@ function inspectAt(px, py, keep) {
     const d = (x - wx) ** 2 + (y - wy) ** 2;
     if (d < bd) { bd = d; best = i; }
   }
-  const r = rec.cellR * 2 / rec.res * 3;
+  const r = Math.max(rec.cellR * 2 / rec.res * 3, 6 / (Math.min(canvas.width, canvas.height) * 0.5 * cam.z));
   if (best < 0 || bd > r * r) { if (!keep) { sel = null; $("info").style.display = "none"; } return; }
-  sel = { x: px, y: py };
-  // count cells of (nearly) the same colour within 30 cell radii: a rough lineage / body size
+  sel = { wx, wy };
   const c = [u8[best * 8 + 4], u8[best * 8 + 5], u8[best * 8 + 6]];
   const cx = dv.getUint16(best * 8, true) / 65535 * 2 - 1, cy = dv.getUint16(best * 8 + 2, true) / 65535 * 2 - 1;
-  let kin = 0; const R = (r / 3) * 30;
+  let kin = 0; const R = rec.cellR * 2 / rec.res * 30;
   for (let i = 0; i < f.n; i++) {
-    const dc = Math.abs(u8[i * 8 + 4] - c[0]) + Math.abs(u8[i * 8 + 5] - c[1]) + Math.abs(u8[i * 8 + 6] - c[2]);
-    if (dc > 24) continue;
+    if (Math.abs(u8[i * 8 + 4] - c[0]) + Math.abs(u8[i * 8 + 5] - c[1]) + Math.abs(u8[i * 8 + 6] - c[2]) > 24) continue;
     const x = dv.getUint16(i * 8, true) / 65535 * 2 - 1, y = dv.getUint16(i * 8 + 2, true) / 65535 * 2 - 1;
     if ((x - cx) ** 2 + (y - cy) ** 2 < R * R) kin++;
   }
   const el = $("info");
-  el.style.display = "block";
-  el.innerHTML = "";
+  el.style.display = "block"; el.innerHTML = "";
   const sw = document.createElement("span");
   sw.style.cssText = `display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;background:rgb(${c})`;
   el.append(sw, `cell at (${cx.toFixed(3)}, ${cy.toFixed(3)})\nenergy ${(u8[best * 8 + 7] / 127.5).toFixed(2)}\ncolour rgb(${c.join(", ")})\nsame-colour cells nearby ${kin}`);
 }
 
-// ---------- input ----------
-let drag = null;
+// ---------- input: drag to pan, wheel / pinch to zoom, click to inspect ----------
+const pointers = new Map();
+let drag = null, pinch = null;
 canvas.addEventListener("pointerdown", e => {
-  drag = { x: e.clientX, y: e.clientY, moved: false, start: screenToWorld(e.clientX, e.clientY, goal) };
-  canvas.setPointerCapture(e.pointerId); canvas.classList.add("drag");
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  canvas.setPointerCapture(e.pointerId);
+  if (pointers.size === 1) { drag = { x: e.clientX, y: e.clientY, moved: false, start: screenToWorld(e.clientX, e.clientY, goal) }; canvas.classList.add("drag"); }
+  else if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), z: goal.z }; drag = null;
+  }
 });
 canvas.addEventListener("pointermove", e => {
+  if (!pointers.has(e.pointerId)) return;
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (pinch && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, pinch.z * Math.hypot(a.x - b.x, a.y - b.y) / pinch.d);
+    return;
+  }
   if (!drag) return;
   if (Math.abs(e.clientX - drag.x) + Math.abs(e.clientY - drag.y) > 3) drag.moved = true;
   const [wx, wy] = screenToWorld(e.clientX, e.clientY, goal);
   goal.x += drag.start[0] - wx; goal.y += drag.start[1] - wy;
-  cam.x = goal.x; cam.y = goal.y; // panning follows the hand directly
+  cam.x = goal.x; cam.y = goal.y;   // panning follows the hand directly
 });
-canvas.addEventListener("pointerup", e => {
-  canvas.classList.remove("drag");
-  if (drag && !drag.moved && rec) inspectAt(e.clientX, e.clientY, false);
-  drag = null;
-});
-canvas.addEventListener("wheel", e => {
-  e.preventDefault();
-  const [bx, by] = screenToWorld(e.clientX, e.clientY, goal);
-  goal.z = Math.min(200, Math.max(0.5, goal.z * Math.exp(-e.deltaY * 0.0015)));
-  const [ax, ay] = screenToWorld(e.clientX, e.clientY, goal);
-  goal.x += bx - ax; goal.y += by - ay; // keep the point under the cursor fixed
-}, { passive: false });
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinch = null;
+  if (pointers.size === 0) {
+    canvas.classList.remove("drag");
+    if (drag && !drag.moved && rec && e.type === "pointerup") { const [wx, wy] = screenToWorld(e.clientX, e.clientY); inspectWorld(wx, wy, false); }
+    drag = null;
+  }
+}
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+canvas.addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, goal.z * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
 
 function updatePlay() { $("play").textContent = playing ? "⏸" : "▶"; }
 $("play").onclick = () => { playing = !playing; updatePlay(); };
 $("prev").onclick = () => { playing = false; updatePlay(); setFrame(frame - 1); };
 $("next").onclick = () => { playing = false; updatePlay(); setFrame(frame + 1); };
-$("scrub").oninput = e => { setFrame(+e.target.value); };
+$("scrub").oninput = e => setFrame(+e.target.value);
 $("open").onclick = () => $("file").click();
-$("file").onchange = async e => { const f = e.target.files[0]; if (f) load(await f.arrayBuffer(), f.name); };
+$("file").onchange = async e => { const f = e.target.files[0]; if (f) load(await f.arrayBuffer(), f.name, null); };
 addEventListener("keydown", e => {
-  if (e.target.tagName === "INPUT" && e.target.type !== "range" && e.target.type !== "checkbox") return;
-  if (e.key === " ") { e.preventDefault(); $("play").click(); }
-  else if (e.key === "ArrowLeft") $("prev").click();
-  else if (e.key === "ArrowRight") $("next").click();
-  else if (e.key === "0") resetView();
-  else if (e.key === "f" || e.key === "F") $("field").click();
-  else if (e.key === "e" || e.key === "E") $("energy").click();
+  if (e.target.tagName === "SELECT") return;
+  const k = e.key;
+  if (k === " ") { e.preventDefault(); $("play").click(); }
+  else if (k === "ArrowLeft") $("prev").click();
+  else if (k === "ArrowRight") $("next").click();
+  else if (k === "+" || k === "=") $("zin").click();
+  else if (k === "-" || k === "_") $("zout").click();
+  else if (k === "0") resetView(false);
+  else if (k === "f" || k === "F") $("field").click();
+  else if (k === "e" || k === "E") $("energy").click();
+  else if (k === "i" || k === "I") $("metaBtn").click();
 });
 const drop = $("drop");
 addEventListener("dragover", e => { e.preventDefault(); drop.classList.remove("hide"); drop.classList.add("over"); });
-addEventListener("dragleave", e => { if (e.target === drop || !e.relatedTarget) drop.classList.remove("over"); });
+addEventListener("dragleave", e => { if (!e.relatedTarget) { drop.classList.remove("over"); if (rec) drop.classList.add("hide"); } });
 addEventListener("drop", async e => {
   e.preventDefault(); drop.classList.remove("over");
   const f = e.dataTransfer.files[0];
-  if (f) load(await f.arrayBuffer(), f.name); else if (rec) drop.classList.add("hide");
+  if (f) load(await f.arrayBuffer(), f.name, null); else if (rec) drop.classList.add("hide");
 });
-// ?src=path loads a recording served next to this page
-const src = new URLSearchParams(location.search).get("src");
-if (src) fetch(src).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-  .then(b => load(b, src.split("/").pop())).catch(e => alert(`could not load ${src}: ${e.message}`));
+
+const q = new URLSearchParams(location.search);
+refreshList(q.get("rec"));
+if (q.get("src")) fetch(q.get("src")).then(r => r.arrayBuffer()).then(b => load(b, q.get("src").split("/").pop(), null));
 requestAnimationFrame(draw);
 </script>
 </body>

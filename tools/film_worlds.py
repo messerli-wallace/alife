@@ -18,6 +18,7 @@ ap.add_argument("--follow", nargs="*", default=[])
 ap.add_argument("--ticks", type=int, default=TICKS)
 ap.add_argument("--state", default=str(ROOT / "runs" / "search" / "state.json"))
 ap.add_argument("--replay", action="store_true", help="write runs/replay/<id>.alr for tools/replay.html instead of a video")
+ap.add_argument("--label", default="", help="short description shown in the replay site's list")
 ap.add_argument("--frames", default="450")
 ap.add_argument("--frame-every", default="4")
 a = ap.parse_args()
@@ -31,6 +32,10 @@ for wid in a.ids:
     if a.replay:
         (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
         args += ["--replay", str(ROOT / "runs" / "replay" / f"{wid}.alr")]
+        meta = {"label": a.label or "", "search": Path(a.state).parent.name, "parent": w.get("parent"),
+                "score": w.get("score", w.get("fit")), "seed": seed, "ticks before recording": a.ticks,
+                "frames": f"{a.frames} × {a.frame_every} ticks", "params": w["params"]}
+        (ROOT / "runs" / "replay" / f"{wid}.json").write_text(json.dumps(meta, indent=1), encoding="utf-8")
     else:
         args += ["--video", str(log / f"search-{wid}.mp4"), "--size", "720", "--crf", "30",
                  "--zoom", a.zoom, "--follow", "1" if wid in a.follow else "0"]

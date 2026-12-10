@@ -1,4 +1,4 @@
-/target
+﻿/target
 /target-exp
 *.png
 *.log
@@ -11,4 +11,5 @@ saves_big/
 /research/
 /target-exp2/
 /target-exp3/
+/target-exp4/
 __pycache__/
