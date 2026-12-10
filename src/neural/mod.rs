@@ -142,6 +142,9 @@ pub struct Cfg {
     pub video: Option<String>,
     /// particle-level recording for tools/replay.html (`frames` frames, `frame_every` ticks apart)
     pub replay: Option<String>,
+    /// record the replay during the run (a frame every `frame_every` ticks from the start)
+    /// instead of `frames` extra frames after it
+    pub replay_during: bool,
     pub frames: u32,
     pub frame_every: u32,
     pub size: u32,
@@ -218,6 +221,7 @@ impl Default for Cfg {
             snap_zoom: 6.0,
             video: None,
             replay: None,
+            replay_during: false,
             frames: 600,
             frame_every: 4,
             size: 1080,
@@ -310,6 +314,7 @@ impl Cfg {
             "snap_zoom" => self.snap_zoom = f()?,
             "video" => self.video = Some(v.to_string()),
             "replay" => self.replay = Some(v.to_string()),
+            "replay_during" => self.replay_during = u()? != 0,
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
             "size" => self.size = u()?,
@@ -1278,9 +1283,31 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let end = eng.tick + cfg.ticks;
     let mut last = Instant::now();
     let mut last_tick = eng.tick;
+    let start = eng.tick;
+    let mut rw = match (&cfg.replay, cfg.replay_during) {
+        (Some(out), true) => {
+            let mut w = ReplayWriter::open(&cfg, out)?;
+            w.frame(&eng)?;
+            Some(w)
+        }
+        _ => None,
+    };
     while eng.tick < end {
         let n = cfg.report_every.min(end - eng.tick);
-        eng.step(n);
+        if let Some(w) = rw.as_mut() {
+            // step to each frame boundary inside this report interval
+            let mut left = n;
+            while left > 0 {
+                let k = left.min(cfg.frame_every - (eng.tick - start) % cfg.frame_every);
+                eng.step(k);
+                left -= k;
+                if (eng.tick - start) % cfg.frame_every == 0 {
+                    w.frame(&eng)?;
+                }
+            }
+        } else {
+            eng.step(n);
+        }
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
@@ -1336,32 +1363,41 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(out) = cfg.video.clone() {
         record(&mut eng, &out)?;
     }
-    if let Some(out) = cfg.replay.clone() {
+    if let Some(w) = rw.take() {
+        w.finish()?;
+    } else if let Some(out) = cfg.replay.clone() {
         record_replay(&mut eng, &out)?;
     }
     Ok(())
 }
 
-/// Particle-level recording for `tools/replay.html`. Little-endian:
-///   header: b"ALR1", u32 version (1), u32 res, f32 cell_r, u32 field_res
-///   frame:  u32 tick, u32 n, field_res² × RGB u8 (field background),
-///           n × { u16 x, u16 y (0..65535 over -1..1), u8 r, g, b, u8 energy (0..2 → 0..255) }
-fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
-    use std::io::Write;
-    let cfg = eng.cfg.clone();
-    let res = cfg.res as usize;
-    let fres = (res / 2).clamp(64, 256);
-    let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
-    f.write_all(b"ALR1")?;
-    for v in [1u32, cfg.res, cfg.cell_r.to_bits(), fres as u32] {
-        f.write_all(&v.to_le_bytes())?;
-    }
-    let crgb: Vec<[f32; 3]> = (0..F).map(channel_rgb).collect();
-    let mut bytes = 0usize;
-    for fi in 0..cfg.frames {
-        if fi > 0 {
-            eng.step(cfg.frame_every);
+/// Writes .alr replays (format below) one frame at a time.
+struct ReplayWriter {
+    f: std::io::BufWriter<std::fs::File>,
+    out: String,
+    res: usize,
+    fres: usize,
+    crgb: Vec<[f32; 3]>,
+    frames: u32,
+    bytes: usize,
+}
+
+impl ReplayWriter {
+    fn open(cfg: &Cfg, out: &str) -> Result<Self> {
+        use std::io::Write;
+        let res = cfg.res as usize;
+        let fres = (res / 2).clamp(64, 256);
+        let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
+        f.write_all(b"ALR1")?;
+        for v in [1u32, cfg.res, cfg.cell_r.to_bits(), fres as u32] {
+            f.write_all(&v.to_le_bytes())?;
         }
+        Ok(Self { f, out: out.to_string(), res, fres, crgb: (0..F).map(channel_rgb).collect(), frames: 0, bytes: 0 })
+    }
+
+    fn frame(&mut self, eng: &Engine) -> Result<()> {
+        use std::io::Write;
+        let (res, fres) = (self.res, self.fres);
         let parts = eng.particles();
         let fld = eng.field();
         let alive: Vec<&Particle> = parts.iter().filter(|p| p.alive != 0).collect();
@@ -1379,7 +1415,7 @@ fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
                         for (k, v) in fld[c * F..(c + 1) * F].iter().enumerate() {
                             let v = (v * 0.25).min(0.5);
                             for j in 0..3 {
-                                a[j] += crgb[k][j] * v;
+                                a[j] += self.crgb[k][j] * v;
                             }
                         }
                     }
@@ -1399,12 +1435,34 @@ fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
             buf.extend_from_slice(&[(c & 255) as u8, ((c >> 8) & 255) as u8, ((c >> 16) & 255) as u8]);
             buf.push((p.energy * 127.5).clamp(0.0, 255.0) as u8);
         }
-        bytes += buf.len();
-        f.write_all(&buf)?;
+        self.bytes += buf.len();
+        self.frames += 1;
+        self.f.write_all(&buf)?;
+        Ok(())
     }
-    f.flush()?;
-    println!("wrote {out} ({} frames, {:.0} MB)", cfg.frames, bytes as f64 / 1e6);
-    Ok(())
+
+    fn finish(mut self) -> Result<()> {
+        use std::io::Write;
+        self.f.flush()?;
+        println!("wrote {} ({} frames, {:.0} MB)", self.out, self.frames, self.bytes as f64 / 1e6);
+        Ok(())
+    }
+}
+
+/// Particle-level recording for `tools/replay.html`. Little-endian:
+///   header: b"ALR1", u32 version (1), u32 res, f32 cell_r, u32 field_res
+///   frame:  u32 tick, u32 n, field_res² × RGB u8 (field background),
+///           n × { u16 x, u16 y (0..65535 over -1..1), u8 r, g, b, u8 energy (0..2 → 0..255) }
+fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
+    let cfg = eng.cfg.clone();
+    let mut w = ReplayWriter::open(&cfg, out)?;
+    for fi in 0..cfg.frames {
+        if fi > 0 {
+            eng.step(cfg.frame_every);
+        }
+        w.frame(eng)?;
+    }
+    w.finish()
 }
 
 fn record(eng: &mut Engine, out: &str) -> Result<()> {

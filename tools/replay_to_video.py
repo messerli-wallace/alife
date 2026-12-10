@@ -1,0 +1,103 @@
+"""Render a replay (.alr) to an mp4 on the CPU, without re-running the simulation.
+
+  python tools/replay_to_video.py runs/replay/x.alr out.mp4            # whole world
+  python tools/replay_to_video.py runs/replay/x.alr out.mp4 --zoom 4   # follow the densest body
+
+The zoomed camera moves on a damped spring and ignores small target wobble, so it never jerks.
+Dots are drawn about one field cell across, as in the replay site's default.
+"""
+import argparse, struct, subprocess
+from pathlib import Path
+import numpy as np
+from PIL import Image
+
+FFMPEG = r"ffmpeg"
+
+
+def frames(path):
+    buf = Path(path).read_bytes()
+    assert buf[:4] == b"ALR1", "not an .alr replay"
+    _, res, cell_r, fres = struct.unpack_from("<IIfI", buf, 4)
+    o = 20
+    fb = fres * fres * 3
+    while o + 8 <= len(buf):
+        tick, n = struct.unpack_from("<II", buf, o)
+        fo, po = o + 8, o + 8 + fb
+        end = po + n * 8
+        if end > len(buf):
+            break
+        field = np.frombuffer(buf, np.uint8, fb, fo).reshape(fres, fres, 3)
+        p = np.frombuffer(buf, np.uint8, n * 8, po).reshape(n, 8)
+        xy = p[:, :4].copy().view(np.uint16).reshape(n, 2).astype(np.float32) / 65535.0 * 2 - 1
+        yield res, tick, field, xy, p[:, 4:7]
+        o = end
+
+
+def disc(r):
+    k = int(np.ceil(r))
+    return [(dx, dy) for dy in range(-k, k + 1) for dx in range(-k, k + 1) if dx * dx + dy * dy <= r * r + 0.25]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("alr")
+    ap.add_argument("out")
+    ap.add_argument("--size", type=int, default=720)
+    ap.add_argument("--zoom", type=float, default=1.0)
+    ap.add_argument("--fps", type=int, default=20)
+    ap.add_argument("--crf", type=int, default=30)
+    a = ap.parse_args()
+    S = a.size
+    ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{S}x{S}",
+                           "-r", str(a.fps), "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", str(a.crf), a.out],
+                          stdin=subprocess.PIPE)
+    cx = cy = 0.0
+    tx = ty = 0.0
+    vx = vy = 0.0
+    first = True
+    for res, tick, field, xy, col in frames(a.alr):
+        z = a.zoom
+        half = 1.0 / z
+        if z > 1:
+            # target: the densest 1/16-of-the-view patch, smoothed by a spring (as in the engine's record())
+            h, xe, ye = np.histogram2d(xy[:, 0], xy[:, 1], bins=int(16 * z), range=[[-1, 1], [-1, 1]])
+            kern = np.ones(8) / 8.0   # box blur, so a body (not one dense pixel) wins
+            h = np.apply_along_axis(lambda v: np.convolve(v, kern, "same"), 0, h)
+            h = np.apply_along_axis(lambda v: np.convolve(v, kern, "same"), 1, h)
+            ix, iy = np.unravel_index(np.argmax(h), h.shape)
+            lim = 1 - half
+            nx, ny = float(np.clip((xe[ix] + xe[ix + 1]) / 2, -lim, lim)), float(np.clip((ye[iy] + ye[iy + 1]) / 2, -lim, lim))
+            if first:
+                cx, cy, tx, ty, first = nx, ny, nx, ny, False
+            elif np.hypot(nx - tx, ny - ty) > 0.25 * 2 * half:
+                tx, ty = nx, ny   # only re-aim when the best body is clearly elsewhere
+            k, d, vmax = 0.02, 0.28, 0.02 * 2 * half
+            vx = vx * (1 - d) + (tx - cx) * k
+            vy = vy * (1 - d) + (ty - cy) * k
+            sp = np.hypot(vx, vy)
+            if sp > vmax:
+                vx, vy = vx * vmax / sp, vy * vmax / sp
+            cx += vx
+            cy += vy
+        # background: the field, cropped to the view and scaled up smoothly
+        fres = field.shape[0]
+        x0, y0 = (cx - half + 1) / 2 * fres, (cy - half + 1) / 2 * fres
+        w = fres / z
+        bg = Image.fromarray(field).resize((S, S), Image.BILINEAR, box=(x0, y0, x0 + w, y0 + w))
+        img = np.asarray(bg).copy()
+        # dots
+        px = ((xy[:, 0] - (cx - half)) / (2 * half) * S).astype(np.int32)
+        py = ((xy[:, 1] - (cy - half)) / (2 * half) * S).astype(np.int32)
+        r = max(0.8, 0.5 * S / res * z)
+        for dx, dy in disc(r):
+            X, Y = px + dx, py + dy
+            m = (X >= 0) & (X < S) & (Y >= 0) & (Y < S)
+            img[Y[m], X[m]] = col[m]
+        ff.stdin.write(img.tobytes())
+    ff.stdin.close()
+    ff.wait()
+    print(f"wrote {a.out}")
+
+
+if __name__ == "__main__":
+    main()

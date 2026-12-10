@@ -13,6 +13,8 @@ sys.path.insert(0, str(ROOT / "tools"))
 from universe_search import FIXED  # noqa: E402
 
 TICK = re.compile(r"tick +(\d+)\s+pop +(\d+).*?E ([\d.]+).*?hid +([\d.]+)\s+range +([\d.]+)")
+WRITE = re.compile(r"tick +\d+\s.*?write ([\d.]+)")
+WRITERS = re.compile(r"writers (\d+)%")
 GRP = re.compile(r"groups (\d+)  mean (\d+)  largest (\d+)  in-groups (\d+)%  pol ([\d.]+)  swimmers (\d+)  comets (\d+)")
 
 
@@ -25,7 +27,7 @@ def main():
     ap.add_argument("--ticks", type=int, default=60000)
     ap.add_argument("--exe", default=str(ROOT / "target-exp4" / "release" / "alife.exe"))
     ap.add_argument("--out", required=True)
-    ap.add_argument("--replay", action="store_true", help="also record a replay of each run's end (seed 1 only)")
+    ap.add_argument("--replay", action="store_true", help="also record a whole-run replay (seed 1 only)")
     a = ap.parse_args()
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -41,7 +43,9 @@ def main():
             tag = f"{a.world}-{name}-s{s}"
             if a.replay and s == 1:
                 (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
-                args += ["--replay", str(ROOT / "runs" / "replay" / f"{tag}.alr"), "--frames", "200", "--frame-every", "20"]
+                # 200 frames spread over the whole run, so evolution shows, not just the end state
+                args += ["--replay", str(ROOT / "runs" / "replay" / f"{tag}.alr"), "--replay-during", "1",
+                         "--frame-every", str(max(1, a.ticks // 200))]
                 (ROOT / "runs" / "replay" / f"{tag}.json").write_text(json.dumps(
                     {"label": f"{name} ({extra})", "base world": a.world, "seed": s, "params": w["params"]}, indent=1))
             t0 = time.time()
@@ -51,12 +55,17 @@ def main():
             g = GRP.findall(r.stdout)
             last = dict(zip(["n", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], map(float, g[-1]))) if g else {}
             hid = [h for *_, h, _ in ticks]
+            every = max(1, len(hid) // 6)   # six samples across the run
+            writes = [float(x) for x in WRITE.findall(r.stdout)]
+            writers = [int(x) for x in WRITERS.findall(r.stdout)]
             row = {"variant": name, "seed": s, "secs": round(time.time() - t0),
-                   "hid_series": [round(x, 1) for x in hid[9::10]], "hid_end": hid[-1] if hid else None,
-                   "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
+                   "hid_series": [round(x, 1) for x in hid[every - 1::every]], "hid_end": hid[-1] if hid else None,
+                   "write_series": [round(x * 1e4, 1) for x in writes[every - 1::every]],
+                   "writers_series": writers, "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
             summary.append(row)
-            print(f"{tag:<24} {row['secs']:>4}s  hid every 10k: {row['hid_series']}  pop {row['pop_end']}  "
-                  f"bodies {int(last.get('n', 0))} mean {int(last.get('mean', 0))} comets {int(last.get('comets', 0))}", flush=True)
+            print(f"{tag:<28} {row['secs']:>4}s  hid {row['hid_series']}  write(1e-4) {row['write_series']}  "
+                  f"writers% {writers[-4:]}  pop {row['pop_end']}  bodies {int(last.get('n', 0))} "
+                  f"mean {int(last.get('mean', 0))} comets {int(last.get('comets', 0))}", flush=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
 
 
