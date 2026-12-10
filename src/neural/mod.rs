@@ -72,6 +72,8 @@ struct Params {
     cohere: f32,
     cohere_bias: f32,
     cohere_r: f32,
+    push_mode: u32,
+    _q: [u32; 3],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -158,6 +160,7 @@ pub struct Cfg {
     pub cohere_bias: f32,
     pub cohere_r: f32,
     pub follow: u32,
+    pub push_mode: u32,
 }
 
 impl Default for Cfg {
@@ -230,6 +233,7 @@ impl Default for Cfg {
             cohere_bias: 0.0,
             cohere_r: 2.0,
             follow: 0,
+            push_mode: 0,
         }
     }
 }
@@ -319,6 +323,7 @@ impl Cfg {
             "cohere_bias" => self.cohere_bias = f()?,
             "cohere_r" => self.cohere_r = f()?,
             "follow" => self.follow = f()? as u32,
+            "push_mode" => self.push_mode = f()? as u32,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -602,6 +607,8 @@ impl Engine {
             cohere: c.cohere,
             cohere_bias: c.cohere_bias,
             cohere_r: c.cohere_r,
+            push_mode: c.push_mode,
+            _q: [0; 3],
             src,
             src_ch,
             diff,

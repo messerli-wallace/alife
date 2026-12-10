@@ -37,6 +37,7 @@ struct Params {
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
+  push_mode: u32, _q1: u32, _q2: u32, _q3: u32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -327,7 +328,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     put(g, c, -take);
     de = evc * take * p.absorb_eff;
   }
-  let push = select(pv.x, pv.y, odd) * rate * clamp(rgd * p.push_scale, vec2f(-1.0), vec2f(1.0));
+  // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
+  // rich field moves a cell hard and an empty one barely at all.
+  var pg = rgd;
+  if (p.push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * range) / p.floor + nzs * p.sense_noise * 2.45; }
+  let push = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
   s_red[l] = vec4f(push, de, 0.0);
   workgroupBarrier();
   for (var s = 16u; s > 0u; s = s >> 1u) {
