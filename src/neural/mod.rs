@@ -998,17 +998,27 @@ pub struct Groups {
     pub largest: usize,
     pub in_groups: f32,
     pub centres: Vec<(f32, f32, usize)>,
+    /// Size-weighted mean polarisation |sum v| / sum |v| over groups (1 = swims as one body).
+    pub pol: f32,
+    /// Groups that swim as one (pol > 0.5) and groups that also are elongated (axis ratio > 2).
+    pub swimmers: usize,
+    pub comets: usize,
 }
 
 /// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
 pub fn groups(parts: &[Particle]) -> Groups {
     const G: usize = 512;
     let mut cnt = vec![0u32; G * G];
+    let mut vel = vec![[0f32; 3]; G * G];
     let mut alive = 0usize;
     for p in parts.iter().filter(|p| p.alive != 0) {
         let x = (((p.pos[0] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
         let y = (((p.pos[1] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
         cnt[y * G + x] += 1;
+        let v = &mut vel[y * G + x];
+        v[0] += p.vel[0];
+        v[1] += p.vel[1];
+        v[2] += (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]).sqrt();
         alive += 1;
     }
     let mut seen = vec![false; G * G];
@@ -1020,6 +1030,8 @@ pub fn groups(parts: &[Particle]) -> Groups {
             continue;
         }
         let (mut size, mut sx, mut sy) = (0usize, 0f32, 0f32);
+        let (mut vx, mut vy, mut vs) = (0f32, 0f32, 0f32);
+        let (mut sxx, mut syy, mut sxy) = (0f32, 0f32, 0f32);
         stack.push(s);
         seen[s] = true;
         while let Some(c) = stack.pop() {
@@ -1027,6 +1039,13 @@ pub fn groups(parts: &[Particle]) -> Groups {
             size += k;
             sx += (c % G) as f32 * k as f32;
             sy += (c / G) as f32 * k as f32;
+            let (fx, fy) = ((c % G) as f32, (c / G) as f32);
+            sxx += fx * fx * k as f32;
+            syy += fy * fy * k as f32;
+            sxy += fx * fy * k as f32;
+            vx += vel[c][0];
+            vy += vel[c][1];
+            vs += vel[c][2];
             let (x, y) = ((c % G) as i32, (c / G) as i32);
             for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
                 let (nx, ny) = (x + dx, y + dy);
@@ -1045,11 +1064,25 @@ pub fn groups(parts: &[Particle]) -> Groups {
             grouped += size;
             out.largest = out.largest.max(size);
             let f = size as f32;
+            let pol = (vx * vx + vy * vy).sqrt() / vs.max(1e-9);
+            let (mx, my) = (sx / f, sy / f);
+            let (cxx, cyy, cxy) = (sxx / f - mx * mx, syy / f - my * my, sxy / f - mx * my);
+            let tr = cxx + cyy;
+            let disc = ((cxx - cyy) * (cxx - cyy) * 0.25 + cxy * cxy).sqrt();
+            let ratio = ((tr * 0.5 + disc) / (tr * 0.5 - disc).max(1e-3)).sqrt();
+            out.pol += pol * f;
+            if pol > 0.5 {
+                out.swimmers += 1;
+                if ratio > 2.0 {
+                    out.comets += 1;
+                }
+            }
             out.centres.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
         }
     }
     out.mean = if out.n > 0 { grouped as f32 / out.n as f32 } else { 0.0 };
     out.in_groups = grouped as f32 / alive.max(1) as f32;
+    out.pol /= grouped.max(1) as f32;
     out.centres.sort_by(|a, b| b.2.cmp(&a.2));
     out
 }
@@ -1220,7 +1253,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         if eng.tick % (cfg.report_every * 5) == 0 || eng.tick >= end {
             let parts = eng.particles();
             let g = groups(&parts);
-            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%", g.n, g.mean, g.largest, g.in_groups * 100.0);
+            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets);
             println!("  {}", eng.chem_line(&parts, 20000));
             let fld = eng.field();
             {
