@@ -43,9 +43,10 @@ def main():
             tag = f"{a.world}-{name}-s{s}"
             if a.replay and s == 1:
                 (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
-                # 200 frames spread over the whole run, so evolution shows, not just the end state
+                # six bursts of real-time motion (100 frames, 10 ticks apart), one at the end of
+                # each sixth of the run, so both movement and evolution show
                 args += ["--replay", str(ROOT / "runs" / "replay" / f"{tag}.alr"), "--replay-during", "1",
-                         "--frame-every", str(max(1, a.ticks // 200))]
+                         "--replay-bursts", "6", "--frames", "100", "--frame-every", "10"]
                 (ROOT / "runs" / "replay" / f"{tag}.json").write_text(json.dumps(
                     {"label": f"{name} ({extra})", "base world": a.world, "seed": s, "params": w["params"]}, indent=1))
             t0 = time.time()

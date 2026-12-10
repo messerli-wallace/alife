@@ -9,9 +9,13 @@ Dots are drawn about one field cell across, as in the replay site's default.
 import argparse, struct, subprocess
 from pathlib import Path
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 FFMPEG = r"ffmpeg"
+try:
+    FONT = ImageFont.truetype("arial.ttf", 20)
+except OSError:
+    FONT = ImageFont.load_default()
 
 
 def frames(path):
@@ -46,6 +50,7 @@ def main():
     ap.add_argument("--zoom", type=float, default=1.0)
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--crf", type=int, default=30)
+    ap.add_argument("--debug", action="store_true", help="print the camera path")
     a = ap.parse_args()
     S = a.size
     ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{S}x{S}",
@@ -55,7 +60,15 @@ def main():
     tx = ty = 0.0
     vx = vy = 0.0
     first = True
+    prev, gap = None, None
     for res, tick, field, xy, col in frames(a.alr):
+        if prev is not None:
+            d = tick - prev
+            if gap is None or d < gap:
+                gap = d
+            if d > 4 * gap:
+                first = True   # a jump to the next burst: cut, don't glide
+        prev = tick
         z = a.zoom
         half = 1.0 / z
         if z > 1:
@@ -64,12 +77,18 @@ def main():
             kern = np.ones(8) / 8.0   # box blur, so a body (not one dense pixel) wins
             h = np.apply_along_axis(lambda v: np.convolve(v, kern, "same"), 0, h)
             h = np.apply_along_axis(lambda v: np.convolve(v, kern, "same"), 1, h)
+            if not first:
+                # within a burst, follow the body already in view: only look near the camera
+                xc = (xe[:-1] + xe[1:]) / 2
+                yc = (ye[:-1] + ye[1:]) / 2
+                near = (np.abs(xc[:, None] - cx) < 0.5 * half) & (np.abs(yc[None, :] - cy) < 0.5 * half)
+                h = np.where(near, h, -1)
             ix, iy = np.unravel_index(np.argmax(h), h.shape)
             lim = 1 - half
             nx, ny = float(np.clip((xe[ix] + xe[ix + 1]) / 2, -lim, lim)), float(np.clip((ye[iy] + ye[iy + 1]) / 2, -lim, lim))
             if first:
                 cx, cy, tx, ty, first = nx, ny, nx, ny, False
-            elif np.hypot(nx - tx, ny - ty) > 0.25 * 2 * half:
+            elif np.hypot(nx - tx, ny - ty) > 0.1 * 2 * half:
                 tx, ty = nx, ny   # only re-aim when the best body is clearly elsewhere
             k, d, vmax = 0.02, 0.28, 0.02 * 2 * half
             vx = vx * (1 - d) + (tx - cx) * k
@@ -79,6 +98,8 @@ def main():
                 vx, vy = vx * vmax / sp, vy * vmax / sp
             cx += vx
             cy += vy
+            if a.debug:
+                print(f"{tick} cam {cx:+.3f} {cy:+.3f} step {np.hypot(vx, vy) / (2 * half):.4f} of view")
         # background: the field, cropped to the view and scaled up smoothly
         fres = field.shape[0]
         x0, y0 = (cx - half + 1) / 2 * fres, (cy - half + 1) / 2 * fres
@@ -93,7 +114,10 @@ def main():
             X, Y = px + dx, py + dy
             m = (X >= 0) & (X < S) & (Y >= 0) & (Y < S)
             img[Y[m], X[m]] = col[m]
-        ff.stdin.write(img.tobytes())
+        im = Image.fromarray(img)
+        ImageDraw.Draw(im).text((10, 8), f"tick {tick:,}" + (f"   {z:g}x" if z > 1 else ""),
+                                fill=(230, 230, 230), font=FONT)
+        ff.stdin.write(im.tobytes())
     ff.stdin.close()
     ff.wait()
     print(f"wrote {a.out}")

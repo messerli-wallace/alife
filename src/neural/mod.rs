@@ -145,6 +145,10 @@ pub struct Cfg {
     /// record the replay during the run (a frame every `frame_every` ticks from the start)
     /// instead of `frames` extra frames after it
     pub replay_during: bool,
+    /// with replay_during: record `replay_bursts` bursts of `frames` frames, `frame_every` ticks
+    /// apart, each ending at the end of one of `replay_bursts` equal parts of the run
+    /// (0 = one frame every `frame_every` ticks over the whole run)
+    pub replay_bursts: u32,
     pub frames: u32,
     pub frame_every: u32,
     pub size: u32,
@@ -222,6 +226,7 @@ impl Default for Cfg {
             video: None,
             replay: None,
             replay_during: false,
+            replay_bursts: 0,
             frames: 600,
             frame_every: 4,
             size: 1080,
@@ -315,6 +320,7 @@ impl Cfg {
             "video" => self.video = Some(v.to_string()),
             "replay" => self.replay = Some(v.to_string()),
             "replay_during" => self.replay_during = u()? != 0,
+            "replay_bursts" => self.replay_bursts = u()?,
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
             "size" => self.size = u()?,
@@ -1284,24 +1290,41 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut last = Instant::now();
     let mut last_tick = eng.tick;
     let start = eng.tick;
+    // ticks at which to record replay frames during the run, ascending
+    let mut shots: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
     let mut rw = match (&cfg.replay, cfg.replay_during) {
         (Some(out), true) => {
-            let mut w = ReplayWriter::open(&cfg, out)?;
-            w.frame(&eng)?;
-            Some(w)
+            if cfg.replay_bursts == 0 {
+                shots.extend((0..=cfg.ticks / cfg.frame_every).map(|k| start + k * cfg.frame_every));
+            } else {
+                let b = cfg.replay_bursts;
+                let span = (cfg.frames.max(1) - 1) * cfg.frame_every;
+                for j in 1..=b {
+                    let seg_end = start + (cfg.ticks as u64 * j as u64 / b as u64) as u32;
+                    let s0 = seg_end.saturating_sub(span).max(start);
+                    shots.extend((0..cfg.frames).map(|k| s0 + k * cfg.frame_every).filter(|&t| t <= seg_end));
+                }
+            }
+            Some(ReplayWriter::open(&cfg, out)?)
         }
         _ => None,
     };
+    if let Some(w) = rw.as_mut() {
+        while shots.front() == Some(&eng.tick) {
+            shots.pop_front();
+            w.frame(&eng)?;
+        }
+    }
     while eng.tick < end {
         let n = cfg.report_every.min(end - eng.tick);
         if let Some(w) = rw.as_mut() {
-            // step to each frame boundary inside this report interval
-            let mut left = n;
-            while left > 0 {
-                let k = left.min(cfg.frame_every - (eng.tick - start) % cfg.frame_every);
-                eng.step(k);
-                left -= k;
-                if (eng.tick - start) % cfg.frame_every == 0 {
+            // step to each shot inside this report interval
+            let stop = eng.tick + n;
+            while eng.tick < stop {
+                let next = shots.front().copied().unwrap_or(u32::MAX).min(stop);
+                eng.step(next - eng.tick);
+                while shots.front() == Some(&eng.tick) {
+                    shots.pop_front();
                     w.frame(&eng)?;
                 }
             }
