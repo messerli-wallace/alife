@@ -350,7 +350,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (l < s) { s_red[l] += s_red[l + s]; }
       workgroupBarrier();
     }
-    chemc = vec3f(0.5) + 0.5 * tanh(s_red[0].xyz * 0.8);
+    // Hue from two projections (similar chemistry, similar hue), full saturation, so no
+    // lineage renders black; the third projection shifts lightness a little.
+    let pr = s_red[0].xyz;
+    let hue = atan2(pr.y, pr.x) + 0.6 * tanh(pr.z);
+    chemc = (vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094))) * 0.85 + 0.15;
     workgroupBarrier();
   }
   // Think (staggered: each particle every think_every ticks).
