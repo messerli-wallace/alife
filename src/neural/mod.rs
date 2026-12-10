@@ -137,6 +137,8 @@ pub struct Cfg {
     pub snap: Option<String>,
     pub snap_zoom: f32,
     pub video: Option<String>,
+    /// particle-level recording for tools/replay.html (`frames` frames, `frame_every` ticks apart)
+    pub replay: Option<String>,
     pub frames: u32,
     pub frame_every: u32,
     pub size: u32,
@@ -210,6 +212,7 @@ impl Default for Cfg {
             snap: None,
             snap_zoom: 6.0,
             video: None,
+            replay: None,
             frames: 600,
             frame_every: 4,
             size: 1080,
@@ -300,6 +303,7 @@ impl Cfg {
             "snap" => self.snap = Some(v.to_string()),
             "snap_zoom" => self.snap_zoom = f()?,
             "video" => self.video = Some(v.to_string()),
+            "replay" => self.replay = Some(v.to_string()),
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
             "size" => self.size = u()?,
@@ -1306,6 +1310,74 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if let Some(out) = cfg.video.clone() {
         record(&mut eng, &out)?;
     }
+    if let Some(out) = cfg.replay.clone() {
+        record_replay(&mut eng, &out)?;
+    }
+    Ok(())
+}
+
+/// Particle-level recording for `tools/replay.html`. Little-endian:
+///   header: b"ALR1", u32 version (1), u32 res, f32 cell_r, u32 field_res
+///   frame:  u32 tick, u32 n, field_res² × RGB u8 (field background),
+///           n × { u16 x, u16 y (0..65535 over -1..1), u8 r, g, b, u8 energy (0..2 → 0..255) }
+fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
+    use std::io::Write;
+    let cfg = eng.cfg.clone();
+    let res = cfg.res as usize;
+    let fres = (res / 2).clamp(64, 256);
+    let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
+    f.write_all(b"ALR1")?;
+    for v in [1u32, cfg.res, cfg.cell_r.to_bits(), fres as u32] {
+        f.write_all(&v.to_le_bytes())?;
+    }
+    let crgb: Vec<[f32; 3]> = (0..F).map(channel_rgb).collect();
+    let mut bytes = 0usize;
+    for fi in 0..cfg.frames {
+        if fi > 0 {
+            eng.step(cfg.frame_every);
+        }
+        let parts = eng.particles();
+        let fld = eng.field();
+        let alive: Vec<&Particle> = parts.iter().filter(|p| p.alive != 0).collect();
+        let mut buf = Vec::with_capacity(8 + fres * fres * 3 + alive.len() * 8);
+        buf.extend_from_slice(&eng.tick.to_le_bytes());
+        buf.extend_from_slice(&(alive.len() as u32).to_le_bytes());
+        let step = res / fres;
+        for gy in 0..fres {
+            for gx in 0..fres {
+                // average the field over the step×step block, coloured like render()'s background
+                let mut a = [0.0f32; 3];
+                for sy in 0..step {
+                    for sx in 0..step {
+                        let c = (gy * step + sy) * res + gx * step + sx;
+                        for (k, v) in fld[c * F..(c + 1) * F].iter().enumerate() {
+                            let v = (v * 0.25).min(0.5);
+                            for j in 0..3 {
+                                a[j] += crgb[k][j] * v;
+                            }
+                        }
+                    }
+                }
+                let n = (step * step) as f32;
+                for j in 0..3 {
+                    let v = (0.02 + 0.005 * j as f32 + a[j] / n).min(0.55);
+                    buf.push((v * 255.0) as u8);
+                }
+            }
+        }
+        for p in alive {
+            let q = |v: f32| (((v + 1.0) * 0.5).clamp(0.0, 1.0) * 65535.0) as u16;
+            buf.extend_from_slice(&q(p.pos[0]).to_le_bytes());
+            buf.extend_from_slice(&q(p.pos[1]).to_le_bytes());
+            let c = p.colour;
+            buf.extend_from_slice(&[(c & 255) as u8, ((c >> 8) & 255) as u8, ((c >> 16) & 255) as u8]);
+            buf.push((p.energy * 127.5).clamp(0.0, 255.0) as u8);
+        }
+        bytes += buf.len();
+        f.write_all(&buf)?;
+    }
+    f.flush()?;
+    println!("wrote {out} ({} frames, {:.0} MB)", cfg.frames, bytes as f64 / 1e6);
     Ok(())
 }
 

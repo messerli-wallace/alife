@@ -16,15 +16,24 @@ ap.add_argument("--exe", default=str(ROOT / "target-exp4" / "release" / "alife.e
 ap.add_argument("--zoom", default="3")
 ap.add_argument("--follow", nargs="*", default=[])
 ap.add_argument("--ticks", type=int, default=TICKS)
+ap.add_argument("--state", default=str(ROOT / "runs" / "search" / "state.json"))
+ap.add_argument("--replay", action="store_true", help="write runs/replay/<id>.alr for tools/replay.html instead of a video")
+ap.add_argument("--frames", default="450")
+ap.add_argument("--frame-every", default="4")
 a = ap.parse_args()
-s = json.loads((ROOT / "runs" / "search" / "state.json").read_text())
+s = json.loads(Path(a.state).read_text())
 log = ROOT / "runs" / "neural" / "log"
 log.mkdir(parents=True, exist_ok=True)
 for wid in a.ids:
     w = next(x for x in s["worlds"] if x["id"] == wid)
-    args = FIXED.split() + ["--seed", str(1000 + int(wid[1:])), "--ticks", str(a.ticks),
-                            "--video", str(log / f"search-{wid}.mp4"), "--size", "720", "--crf", "30",
-                            "--frames", "450", "--zoom", a.zoom, "--follow", "1" if wid in a.follow else "0"]
+    seed = 1000 + int(wid[1:]) if wid[0] == "w" else 6000 + int(wid[1:])  # motile_search mutants: m###
+    args = FIXED.split() + ["--seed", str(seed), "--ticks", str(a.ticks), "--frames", a.frames, "--frame-every", a.frame_every]
+    if a.replay:
+        (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
+        args += ["--replay", str(ROOT / "runs" / "replay" / f"{wid}.alr")]
+    else:
+        args += ["--video", str(log / f"search-{wid}.mp4"), "--size", "720", "--crf", "30",
+                 "--zoom", a.zoom, "--follow", "1" if wid in a.follow else "0"]
     for k, v in w["params"].items():
         args += [f"--{k}", str(v)]
     r = subprocess.run([a.exe] + args, capture_output=True, text=True, cwd=ROOT)
