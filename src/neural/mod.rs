@@ -157,6 +157,7 @@ pub struct Cfg {
     pub cohere: f32,
     pub cohere_bias: f32,
     pub cohere_r: f32,
+    pub follow: u32,
 }
 
 impl Default for Cfg {
@@ -228,6 +229,7 @@ impl Default for Cfg {
             cohere: 0.0,
             cohere_bias: 0.0,
             cohere_r: 2.0,
+            follow: 0,
         }
     }
 }
@@ -316,6 +318,7 @@ impl Cfg {
             "cohere" => self.cohere = f()?,
             "cohere_bias" => self.cohere_bias = f()?,
             "cohere_r" => self.cohere_r = f()?,
+            "follow" => self.follow = f()? as u32,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -1003,6 +1006,8 @@ pub struct Groups {
     /// Groups that swim as one (pol > 0.5) and groups that also are elongated (axis ratio > 2).
     pub swimmers: usize,
     pub comets: usize,
+    /// Centres of groups that move as one (pol > 0.5), largest first.
+    pub swim: Vec<(f32, f32, usize)>,
 }
 
 /// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
@@ -1073,6 +1078,7 @@ pub fn groups(parts: &[Particle]) -> Groups {
             out.pol += pol * f;
             if pol > 0.5 {
                 out.swimmers += 1;
+                out.swim.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
                 if ratio > 2.0 {
                     out.comets += 1;
                 }
@@ -1084,6 +1090,7 @@ pub fn groups(parts: &[Particle]) -> Groups {
     out.in_groups = grouped as f32 / alive.max(1) as f32;
     out.pol /= grouped.max(1) as f32;
     out.centres.sort_by(|a, b| b.2.cmp(&a.2));
+    out.swim.sort_by(|a, b| b.2.cmp(&a.2));
     out
 }
 
@@ -1309,15 +1316,27 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     let stdin = child.stdin.as_mut().context("ffmpeg stdin")?;
     let parts = eng.particles();
     let mut view = focus(&groups(&parts), cfg.zoom);
+    if cfg.follow != 0 && cfg.zoom > 1.0 {
+        // Start on the biggest group that moves as one body.
+        let g = groups(&parts);
+        if let Some(&(x, y, _)) = g.swim.first() {
+            let lim = 1.0 - 1.0 / cfg.zoom;
+            view.cx = x.clamp(-lim, lim);
+            view.cy = y.clamp(-lim, lim);
+        }
+    }
     for f in 0..cfg.frames {
         if f > 0 {
             eng.step(cfg.frame_every);
         }
         let parts = eng.particles();
-        if cfg.zoom > 1.0 && f % 30 == 29 {
-            // Follow the nearest big group.
+        let every = if cfg.follow != 0 { 5 } else { 30 };
+        if cfg.zoom > 1.0 && f % every == every - 1 {
+            // Follow the nearest big group (with --follow 1: the nearest swimmer).
             let g = groups(&parts);
-            if let Some(&(x, y, _)) = g.centres.iter().filter(|c| c.2 >= 100).min_by(|a, b| {
+            let pool = if cfg.follow != 0 { &g.swim } else { &g.centres };
+            let min = if cfg.follow != 0 { 30 } else { 100 };
+            if let Some(&(x, y, _)) = pool.iter().filter(|c| c.2 >= min).min_by(|a, b| {
                 ((a.0 - view.cx).powi(2) + (a.1 - view.cy).powi(2)).total_cmp(&((b.0 - view.cx).powi(2) + (b.1 - view.cy).powi(2)))
             }) {
                 let lim = 1.0 - 1.0 / cfg.zoom;
