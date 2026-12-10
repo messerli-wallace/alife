@@ -64,6 +64,14 @@ def main():
                    "write_series": [round(x * 1e4, 1) for x in writes[every - 1::every]],
                    "writers_series": writers, "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
             summary.append(row)
+            if a.replay and s == 1:
+                # the video site's copies: whole world, and a 4x camera on one body
+                alr = ROOT / "runs" / "replay" / f"{tag}.alr"
+                vid = ROOT / "runs" / "neural" / "log"
+                for z, suffix, what in ((1, "", "whole world"), (4, "-zoom", "4x on one body")):
+                    subprocess.run([sys.executable, str(ROOT / "tools" / "replay_to_video.py"), str(alr),
+                                    str(vid / f"{tag}{suffix}.mp4"), "--zoom", str(z), "--fps", "15",
+                                    "--label", f"{name}: {extra} · {what}"], cwd=ROOT, capture_output=True)
             print(f"{tag:<28} {row['secs']:>4}s  hid {row['hid_series']}  write(1e-4) {row['write_series']}  "
                   f"writers% {writers[-4:]}  pop {row['pop_end']}  bodies {int(last.get('n', 0))} "
                   f"mean {int(last.get('mean', 0))} comets {int(last.get('comets', 0))}", flush=True)

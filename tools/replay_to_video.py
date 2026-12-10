@@ -51,6 +51,7 @@ def main():
     ap.add_argument("--fps", type=int, default=20)
     ap.add_argument("--crf", type=int, default=30)
     ap.add_argument("--debug", action="store_true", help="print the camera path")
+    ap.add_argument("--label", help="caption for the video site (written to <out>.json)")
     a = ap.parse_args()
     S = a.size
     ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{S}x{S}",
@@ -120,6 +121,9 @@ def main():
         ff.stdin.write(im.tobytes())
     ff.stdin.close()
     ff.wait()
+    if a.label:
+        import json
+        Path(a.out).with_suffix(".json").write_text(json.dumps({"label": a.label, "replay": Path(a.alr).name}), encoding="utf-8")
     print(f"wrote {a.out}")
 
 
