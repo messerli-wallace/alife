@@ -76,7 +76,8 @@ struct Params {
     cohere_r: f32,
     push_mode: u32,
     max_layers: u32,
-    _q: [u32; 2],
+    signals: u32,
+    signal_cost: f32,
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -175,6 +176,10 @@ pub struct Cfg {
     pub push_mode: u32,
     /// hidden layers the brain may grow (1 = the v1 brain; 2-3 = deeper, mutable layers)
     pub brain_layers: u32,
+    /// the last `signals` channels are signals: sensed and pushed by, never eaten; writes go
+    /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
+    pub signals: u32,
+    pub signal_cost: f32,
 }
 
 impl Default for Cfg {
@@ -252,6 +257,8 @@ impl Default for Cfg {
             follow: 0,
             push_mode: 0,
             brain_layers: 1,
+            signals: 0,
+            signal_cost: 0.05,
         }
     }
 }
@@ -346,6 +353,8 @@ impl Cfg {
             "follow" => self.follow = f()? as u32,
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
+            "signals" => self.signals = u()?.min(16),
+            "signal_cost" => self.signal_cost = f()?,
             _ => bail!("unknown option --{k}"),
         }
         Ok(())
@@ -631,7 +640,8 @@ impl Engine {
             cohere_r: c.cohere_r,
             push_mode: c.push_mode,
             max_layers: c.brain_layers,
-            _q: [0; 2],
+            signals: c.signals,
+            signal_cost: c.signal_cost,
             src,
             src_ch,
             diff,

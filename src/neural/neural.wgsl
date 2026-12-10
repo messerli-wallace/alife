@@ -46,7 +46,7 @@ struct Params {
   crowd_share: u32, ev_norm: u32, rate_min: f32, aim_gain: f32,
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
-  push_mode: u32, max_layers: u32, _q2: u32, _q3: u32,
+  push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   src: array<vec4f, 64>,     // x, y (world), radius, amplitude
   src_ch: array<vec4u, 16>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -386,7 +386,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   // Poisons can be potent (harm > the energy it took to write them); food cannot.
   if (evc < 0.0) { evc *= p.poison_gain; }
-  let take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
+  // Signal channels (the last p.signals): sensed and pushed by, never eaten.
+  let sig = c >= F - p.signals;
+  var take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
+  if (sig) { take = 0.0; }
   var de = 0.0;
   if (take > 1e-6) {
     put(g, c, -take);
@@ -471,6 +474,15 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     var z = 0.0;
     for (var k = 0u; k < F; k++) { z += exp(s_o[4u + k] - m); }
     aim = exp(s_o[4u + c] - m) / z;
+    if (p.signals != 0u) {
+      // With signal channels the aim is two softmaxes: over the food channels (where
+      // waste goes) and over the signal channels (where writes go). Each lane keeps its own.
+      var zz = 0.0;
+      for (var k = 0u; k < F; k++) {
+        if ((k >= F - p.signals) == sig) { zz += exp(s_o[4u + k] - m); }
+      }
+      aim = exp(s_o[4u + c] - m) / zz;
+    }
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
     act[i * ACT + 4u + c] = aim;
@@ -510,11 +522,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
 
   // Write: spend energy, deposit it into the field along the aim.
   if (wgate > 0.5) {
-    let amt = min(wamt * p.write_max, max(e, 0.0));
-    e -= amt;
-    let dep = aim * amt * p.write_eff;
-    if (dep > 1e-6) { put(g, c, dep); }
-    if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+    if (p.signals != 0u) {
+      // Signals carry information, not energy: writing them costs a small fraction.
+      let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
+      e -= amt * p.signal_cost;
+      if (sig && aim * amt > 1e-6) { put(g, c, aim * amt); }
+      if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+    } else {
+      let amt = min(wamt * p.write_max, max(e, 0.0));
+      e -= amt;
+      let dep = aim * amt * p.write_eff;
+      if (dep > 1e-6) { put(g, c, dep); }
+      if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+    }
   }
   // Move: only the field moves a particle. (Every lane computes the same
   // motion and energy; lane 0 alone stores them.)
@@ -552,9 +572,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // waste_mode 1: waste is what the cell cannot use: it goes to the channels that
   // are worst for it (softmax of -energy value), so only other chemistries can eat it.
   var wdir = aim;
+  if (sig) { wdir = 0.0; }   // waste and spills are energy: food channels only
   if (p.waste_mode != 0u) {
     workgroupBarrier();
-    let wx = exp(-p.aim_gain * evc);
+    let wx = select(exp(-p.aim_gain * evc), 0.0, sig);
     s_red[l] = vec4f(wx, 0.0, 0.0, 0.0);
     workgroupBarrier();
     for (var s = 16u; s > 0u; s = s >> 1u) {
