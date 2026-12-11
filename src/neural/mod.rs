@@ -83,7 +83,7 @@ struct Params {
     signal_pull: f32,
     absorb_ctl: f32,
     age_rate: f32,
-    _r: [f32; 1],
+    gate_static: f32,
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -139,6 +139,8 @@ pub struct Cfg {
     pub absorb_ctl: f32,
     /// > 0: evolved ageing. Each cell's net weights fade as exp(-r age), r = age_rate * sigm(heritable logit).
     pub age_rate: f32,
+    /// Ablation: absorb gates use only their inherited bias (no sensing).
+    pub gate_static: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -281,6 +283,7 @@ impl Default for Cfg {
             world_scale: 1.0,
             absorb_ctl: 0.0,
             age_rate: 0.0,
+            gate_static: 0.0,
         }
     }
 }
@@ -346,6 +349,7 @@ impl Cfg {
             "world_scale" => self.world_scale = f()?,
             "absorb_ctl" => self.absorb_ctl = f()?,
             "age_rate" => self.age_rate = f()?,
+            "gate_static" => self.gate_static = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -693,7 +697,7 @@ impl Engine {
             signal_pull: c.signal_pull,
             absorb_ctl: c.absorb_ctl,
             age_rate: c.age_rate,
-            _r: [0.0; 1],
+            gate_static: c.gate_static,
             src,
             src_ch,
             diff,

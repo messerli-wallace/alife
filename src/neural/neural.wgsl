@@ -50,7 +50,7 @@ struct Params {
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
-  signal_pull: f32, absorb_ctl: f32, age_rate: f32, _r3: f32,
+  signal_pull: f32, absorb_ctl: f32, age_rate: f32, gate_static: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -536,7 +536,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
     act[i * ACT + 4u + c] = aim;
-    if (p.absorb_ctl != 0.0) { act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W)); }
+    // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
+    // lineages keep their own gate values but nothing responds to the moment.
+    if (p.absorb_ctl != 0.0 && (p.gate_static == 0.0 || pt.age < 4u)) {
+      act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W));
+    }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
