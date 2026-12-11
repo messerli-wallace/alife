@@ -35,6 +35,8 @@ const OFF_SENSE: u32 = 5435u;
 // A pipeline constant, not a uniform: without --sense-ch the branch is compiled out, so old runs
 // keep exactly their old arithmetic (a uniform branch here changed the compiler's float code).
 override SENSE_CH: bool = false;
+// --crowd-share 2 (field-only competition), compiled in only when on, like SENSE_CH.
+override FIELD_COMPETE: bool = false;
 const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
@@ -205,11 +207,6 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
   // Last tick's head count per grid cell, so absorption can be shared fairly.
   let cc = p.res * p.res * F + id;
   field_next[cc] = f32(atomicLoad(&delta[cc]));
-  // crowd_share 2: last tick's total demand on each channel of this cell (field-only competition)
-  if (p.crowd_share == 2u) {
-    let db = p.res * p.res * (F + 1u) + id * F;
-    for (var c = 0u; c < F; c++) { field_next[db + c] = f32(atomicLoad(&delta[db + c])) * INV_FIX; }
-  }
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
@@ -315,6 +312,32 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   if (l == 0u) {
     particles[slot] = random_particle(key);
     atomicAdd(&stats[3], 1u);
+  }
+}
+
+// --- demand (--crowd-share 2 only): what every cell wants from each channel where it is ---
+// Runs before `agents` each tick, with the same position, rates and gates, so the absorbing
+// cells all see this tick's full demand (a one-tick lag let a crowd moving into fresh field
+// overdraw it many times, and the zero clamp turned that into free energy).
+@compute @workgroup_size(32)
+fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let i = wid.y * 65535u + wid.x;
+  if (i >= p.n) { return; }
+  if (particles[i].alive == 0u) { return; }
+  let pt = particles[i];
+  let c = l;
+  let g = grid_of(pt.pos);
+  let gi = vec2i(round(g));
+  let ci = cidx(gi.x, gi.y);
+  let val = sample(g, c);
+  let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
+  let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
+  var take = min(rate * p.absorb_max * val, val * 0.25);
+  if (c >= F - p.signals) { take = 0.0; }
+  if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
+  if (take > 1e-6) {
+    take = min(take, field[ci * F + c] * 0.25);
+    atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
   }
 }
 
@@ -464,16 +487,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   var ag = 1.0;
   if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c]; take *= ag; }
-  // crowd_share 2: no head count. Each cell registers what it wants from this channel here,
-  // and gets a share scaled by last tick's total demand, so together they can take at most
-  // half of what is there: cells compete only through the field.
-  if (p.crowd_share == 2u && take > 1e-6) {
-    let di = p.res * p.res * (F + 1u) + ci * F + c;
-    atomicAdd(&delta[di], fx(take));
-    // against what this grid cell really holds (removal goes to this cell, not the
-    // interpolated value), so a crowd can never take more than is there
+  // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
+  // added up what every cell here wants from this channel this tick, so each gets its share of
+  // at most half of what the grid cell holds: cells compete only through the field.
+  if (FIELD_COMPETE && take > 1e-6) {
     let have = field[ci * F + c];
-    take = min(take, have * 0.25) * min(1.0, have * 0.5 / max(field[di], 1e-9));
+    take = min(take, have * 0.25);
+    let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX;
+    take *= min(1.0, have * 0.5 / max(dem, 1e-9));
   }
   var de = 0.0;
   if (take > 1e-6) {

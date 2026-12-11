@@ -492,6 +492,7 @@ pub struct Engine {
     p_agents: wgpu::ComputePipeline,
     p_divide: wgpu::ComputePipeline,
     p_copy: wgpu::ComputePipeline,
+    p_demand: wgpu::ComputePipeline,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -589,7 +590,10 @@ impl Engine {
         let module = gpu.shader("neural", include_str!("neural.wgsl"));
         // Pipeline constants: features compiled in only when on, so runs without them keep their
         // exact old arithmetic.
-        let consts: Vec<(&str, f64)> = vec![("SENSE_CH", if cfg.sense_ch != 0.0 { 1.0 } else { 0.0 })];
+        let consts: Vec<(&str, f64)> = vec![
+            ("SENSE_CH", if cfg.sense_ch != 0.0 { 1.0 } else { 0.0 }),
+            ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
+        ];
         let mk = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
@@ -606,6 +610,7 @@ impl Engine {
         let p_agents = mk("agents");
         let p_divide = mk("divide");
         let p_copy = mk("divide_copy");
+        let p_demand = mk("demand");
         let world = World::new(&cfg);
         let mut eng = Self {
             gpu,
@@ -630,6 +635,7 @@ impl Engine {
             p_agents,
             p_divide,
             p_copy,
+            p_demand,
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
@@ -787,6 +793,15 @@ impl Engine {
             pass.set_pipeline(&self.p_spawn);
             // one workgroup per spawn attempt
             pass.dispatch_workgroups(self.cfg.spawn_n, 1, 1);
+        }
+        {
+            if self.cfg.crowd_share == 2 {
+                // field-only competition: register this tick's demand before anyone absorbs
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_demand);
+                pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+            }
         }
         {
             let mut pass = enc.begin_compute_pass(&desc(2));
