@@ -24,6 +24,7 @@ def main():
     ap.add_argument("--state", required=True)
     ap.add_argument("--variant", action="append", required=True, help='name="extra flags"')
     ap.add_argument("--seeds", type=int, default=2)
+    ap.add_argument("--seed-start", type=int, default=1, help="first seed (replays/videos are made for this one)")
     ap.add_argument("--ticks", type=int, default=60000)
     ap.add_argument("--exe", default=str(ROOT / "target-exp4" / "release" / "alife.exe"))
     ap.add_argument("--out", required=True)
@@ -38,10 +39,10 @@ def main():
     summary = []
     for spec in a.variant:
         name, extra = spec.split("=", 1)
-        for s in range(1, a.seeds + 1):
+        for s in range(a.seed_start, a.seed_start + a.seeds):
             args = FIXED.split() + base + extra.split() + ["--seed", str(s), "--ticks", str(a.ticks)]
             tag = f"{a.world}-{name}-s{s}"
-            if a.replay and s == 1:
+            if a.replay and s == a.seed_start:
                 (ROOT / "runs" / "replay").mkdir(parents=True, exist_ok=True)
                 # six bursts of real-time motion (100 frames, 10 ticks apart), one at the end of
                 # each sixth of the run, so both movement and evolution show
@@ -64,7 +65,7 @@ def main():
                    "write_series": [round(x * 1e4, 1) for x in writes[every - 1::every]],
                    "writers_series": writers, "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
             summary.append(row)
-            if a.replay and s == 1:
+            if a.replay and s == a.seed_start:
                 # the video site's copies: whole world, and a 4x camera on one body
                 alr = ROOT / "runs" / "replay" / f"{tag}.alr"
                 vid = ROOT / "runs" / "neural" / "log"
