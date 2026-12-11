@@ -30,7 +30,12 @@ const OFF_T2: u32 = 4888u;   // x: layer-2 units, y: layer-1 recurrence gate
 // Absorb gates (brain v3): 32 more output rows (L2W words each), one per channel. With
 // --absorb-ctl the net decides how much of each channel to take in (and so be pushed by).
 const OFF_ABS: u32 = 4891u;
-const GW: u32 = 5435u;       // words per genome (two f16 per word) = OFF_ABS + F * L2W
+// Per-channel sense ranges (brain v4): one range logit per channel, used with --sense-ch.
+const OFF_SENSE: u32 = 5435u;
+// A pipeline constant, not a uniform: without --sense-ch the branch is compiled out, so old runs
+// keep exactly their old arithmetic (a uniform branch here changed the compiler's float code).
+override SENSE_CH: bool = false;
+const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
@@ -51,7 +56,7 @@ struct Params {
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   signal_pull: f32, absorb_ctl: f32, age_rate: f32, gate_static: f32,
-  signed_writes: f32, _q1: f32, _q2: f32, _q3: f32,
+  signed_writes: f32, sense_ch: f32, _q2: f32, _q3: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -270,6 +275,8 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
+    } else if (w >= OFF_SENSE) {
+      a = a * 2.0; b = b * 2.0;          // per-channel sense range logits, like the global one
     } else if (w >= OFF_ABS) {
       // absorb-gate output rows: wide enough that a random net opens and shuts channels
       // differently and with state (logit sd ~2 from the hidden units); the bias starts
@@ -399,14 +406,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Evolved ageing: rate = age_rate * sigm(logit) per tick; the net fades as exp(-rate * age).
   if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age)); }
 
+  // Sense channel c: value here, gradient at the evolved range (one per channel with --sense-ch).
   // Sense channel c: value here, gradient at the evolved range.
   let val = sample(g, c);
-  let gx = sample(g + vec2f(range, 0.0), c) - sample(g - vec2f(range, 0.0), c);
-  let gy = sample(g + vec2f(0.0, range), c) - sample(g - vec2f(0.0, range), c);
+  var gx = sample(g + vec2f(range, 0.0), c) - sample(g - vec2f(range, 0.0), c);
+  var gy = sample(g + vec2f(0.0, range), c) - sample(g - vec2f(0.0, range), c);
   // Relative gradient, with per-tick sensing noise (so one cell alone reads it badly).
   let nk = i * 7919u + c * 104729u + p.tick * 2654435u + p.seed;
   let nzs = vec2f(rnd(nk) + rnd(nk + 1u) - 1.0, rnd(nk + 2u) + rnd(nk + 3u) - 1.0);
-  let rgd = vec2f(gx, gy) / (2.0 * range) / (val + p.floor) + nzs * p.sense_noise * 2.45;
+  var rgd = vec2f(gx, gy) / (2.0 * range) / (val + p.floor) + nzs * p.sense_noise * 2.45;
+  var rr = range;
+  // --sense-ch: each channel at its own evolved range. (Overwrites the shared-range values, so
+  // runs without it compile to exactly the old arithmetic.)
+  if (SENSE_CH) {
+    let sw = unpack2x16float(gw(i, OFF_SENSE + c / 2u));
+    rr = 0.5 + sigm(select(sw.x, sw.y, (c & 1u) == 1u)) * p.range_max;
+    gx = sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c);
+    gy = sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c);
+    rgd = vec2f(gx, gy) / (2.0 * rr) / (val + p.floor) + nzs * p.sense_noise * 2.45;
+  }
 
   // Particles in the same grid cell split what is there.
   let gi = vec2i(round(g));
@@ -465,7 +483,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
   // rich field moves a cell hard and an empty one barely at all.
   var pg = rgd;
-  if (p.push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * range) / p.floor + nzs * p.sense_noise * 2.45; }
+  if (p.push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * rr) / p.floor + nzs * p.sense_noise * 2.45; }
   let push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
   s_red[l] = vec4f(push, de, 0.0);
   workgroupBarrier();

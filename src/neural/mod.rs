@@ -15,7 +15,8 @@ use std::time::Instant;
 
 const F: usize = 32;
 const H: usize = 32;
-const GW: usize = 5435; // brain v3 (absorb gates); older checkpoints are padded with zeros on load
+const GW: usize = 5451; // brain v4 (per-channel sense ranges); older checkpoints are padded with zeros on load
+const GW_V3: usize = 5435;
 const GW_V1: usize = 2776;
 const GW_V2: usize = 4891;
 const ACT_V2: usize = 36;
@@ -85,7 +86,8 @@ struct Params {
     age_rate: f32,
     gate_static: f32,
     signed_writes: f32,
-    _q: [f32; 3],
+    sense_ch: f32,
+    _q: [f32; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -145,6 +147,8 @@ pub struct Cfg {
     pub gate_static: f32,
     /// 1 = writes use a signed aim: raise some channels, dig others down (energy lost).
     pub signed_writes: f32,
+    /// 1 = each channel is sensed at its own evolved range (32 heritable range logits).
+    pub sense_ch: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -289,6 +293,7 @@ impl Default for Cfg {
             age_rate: 0.0,
             gate_static: 0.0,
             signed_writes: 0.0,
+            sense_ch: 0.0,
         }
     }
 }
@@ -356,6 +361,7 @@ impl Cfg {
             "age_rate" => self.age_rate = f()?,
             "gate_static" => self.gate_static = f()?,
             "signed_writes" => self.signed_writes = f()?,
+            "sense_ch" => self.sense_ch = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -581,13 +587,16 @@ impl Engine {
             immediate_size: 0,
         });
         let module = gpu.shader("neural", include_str!("neural.wgsl"));
+        // Pipeline constants: features compiled in only when on, so runs without them keep their
+        // exact old arithmetic.
+        let consts: Vec<(&str, f64)> = vec![("SENSE_CH", if cfg.sense_ch != 0.0 { 1.0 } else { 0.0 })];
         let mk = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&pl),
                 module: &module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &consts, ..Default::default() },
                 cache: None,
             })
         };
@@ -709,7 +718,8 @@ impl Engine {
             age_rate: c.age_rate,
             gate_static: c.gate_static,
             signed_writes: c.signed_writes,
-            _q: [0.0; 3],
+            sense_ch: c.sense_ch,
+            _q: [0.0; 2],
             src,
             src_ch,
             diff,
@@ -951,7 +961,7 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        f.write_all(b"NEUR0003")?;
+        f.write_all(b"NEUR0004")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -990,6 +1000,7 @@ impl Engine {
             b"NEUR0001" => 1,
             b"NEUR0002" => 2,
             b"NEUR0003" => 3,
+            b"NEUR0004" => 4,
             _ => bail!("{path} is not a neural checkpoint"),
         };
         let v1 = ver == 1;
@@ -1041,7 +1052,7 @@ impl Engine {
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let per = self.per_buf as usize;
         let mut row = vec![0u8; GW * 4];
-        let stored = [0, GW_V1, GW_V2, GW][ver];
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW][ver];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
@@ -1426,6 +1437,44 @@ impl Engine {
                 gsd / gn,
                 gf / nf.max(1.0),
                 gp / np.max(1.0)
+            );
+        }
+        if self.cfg.sense_ch != 0.0 {
+            // Per-channel sense ranges over the channels a cell tastes (rate > 0.3): mean, spread
+            // across those channels, and on its foods vs its poisons.
+            let (mut rm, mut rsd, mut rf, mut nf, mut rp, mut np, mut rn) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+            for &s in &alive {
+                let (mut m, mut m2, mut c) = (0f32, 0f32, 0f32);
+                for ch in 0..F {
+                    let (ev, rate) = chem[s][ch];
+                    if rate < 0.3 {
+                        continue;
+                    }
+                    let r = 0.5 + self.cfg.range_max / (1.0 + (-half(s, 5435 * 2 + ch)).exp());
+                    m += r;
+                    m2 += r * r;
+                    c += 1.0;
+                    if ev > 0.0 {
+                        rf += r;
+                        nf += 1.0;
+                    } else {
+                        rp += r;
+                        np += 1.0;
+                    }
+                }
+                if c > 0.0 {
+                    rm += m / c;
+                    rsd += (m2 / c - (m / c).powi(2)).max(0.0).sqrt();
+                    rn += 1.0;
+                }
+            }
+            let rn = rn.max(1.0);
+            phys += &format!(
+                "  senses: range {:.2}  spread {:.2}  food {:.2}  poison {:.2}",
+                rm / rn,
+                rsd / rn,
+                rf / nf.max(1.0),
+                rp / np.max(1.0)
             );
         }
         if self.cfg.age_rate > 0.0 {
