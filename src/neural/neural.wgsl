@@ -265,7 +265,11 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = 0.0;
     } else if (w >= OFF_ABS) {
-      a *= p.init_w * 0.35; b *= p.init_w * 0.35;   // absorb-gate output rows
+      // absorb-gate output rows: wide enough that a random net opens and shuts channels
+      // differently and with state (logit sd ~2 from the hidden units); the bias starts
+      // at 1.5 +- 1.5 so most channels start mostly open.
+      if ((w - OFF_ABS) % L2W == 16u) { a = 1.5 + a * 1.5; b = 0.0; }
+      else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else {
       a = 0.0; b = 0.0;
     }
@@ -526,8 +530,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
     act[i * ACT + 4u + c] = aim;
-    // Gate starts mostly open (sigm(2) = 0.88) so a random newcomer still eats.
-    if (p.absorb_ctl != 0.0) { act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W) + 2.0); }
+    if (p.absorb_ctl != 0.0) { act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W)); }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
