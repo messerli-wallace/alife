@@ -27,11 +27,14 @@ const OFF_L3: u32 = 3832u;   // layer 3: 32 rows
 const OFF_T2: u32 = 4888u;   // x: layer-2 units, y: layer-1 recurrence gate
                              // +1 x: layer-3 units, y: layer-2 recurrence gate
                              // +2 x: layer-3 recurrence gate
-const GW: u32 = 4891u;       // words per genome (two f16 per word)
+// Absorb gates (brain v3): 32 more output rows (L2W words each), one per channel. With
+// --absorb-ctl the net decides how much of each channel to take in (and so be pushed by).
+const OFF_ABS: u32 = 4891u;
+const GW: u32 = 5435u;       // words per genome (two f16 per word) = OFF_ABS + F * L2W
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
-const ACT: u32 = 36u;        // cached net outputs per particle
+const ACT: u32 = 68u;        // cached net outputs per particle (36 + 32 absorb gates)
 
 struct Params {
   n: u32, res: u32, tick: u32, seed: u32,
@@ -47,7 +50,7 @@ struct Params {
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
-  signal_pull: f32, _r1: f32, _r2: f32, _r3: f32,
+  signal_pull: f32, absorb_ctl: f32, _r2: f32, _r3: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -261,6 +264,8 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = 0.0;
+    } else if (w >= OFF_ABS) {
+      a *= p.init_w * 0.35; b *= p.init_w * 0.35;   // absorb-gate output rows
     } else {
       a = 0.0; b = 0.0;
     }
@@ -289,7 +294,7 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   let key = pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed);
   for (var w = l; w < GW; w += 64u) { random_word(slot, key, w); }
   for (var k = l; k < NL * H; k += 64u) { hidden[slot * NL * H + k] = 0.0; }
-  if (l < ACT) { act[slot * ACT + l] = 0.0; }
+  for (var k = l; k < ACT; k += 64u) { act[slot * ACT + k] = 0.0; }
   if (l == 0u) {
     particles[slot] = random_particle(key);
     atomicAdd(&stats[3], 1u);
@@ -330,8 +335,9 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
 }
 var<workgroup> s_o: array<f32, 36>;
 
-fn out_unit(i: u32, q: u32) -> f32 {
-  let row = OFF_W2 + q * L2W;
+fn out_unit(i: u32, q: u32) -> f32 { return out_row(i, OFF_W2 + q * L2W); }
+
+fn out_row(i: u32, row: u32) -> f32 {
   var s = 0.0;
   for (var k = 0u; k < 16u; k++) {
     let wv = unpack2x16float(gw(i, row + k));
@@ -420,6 +426,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let sig = c >= F - p.signals;
   var take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
   if (sig) { take = 0.0; }
+  // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
+  // Push comes from absorbing, so it is gated too: the net steers by what it eats.
+  var ag = 1.0;
+  if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c]; take *= ag; }
   var de = 0.0;
   if (take > 1e-6) {
     put(g, c, -take);
@@ -429,7 +439,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // rich field moves a cell hard and an empty one barely at all.
   var pg = rgd;
   if (p.push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * range) / p.floor + nzs * p.sense_noise * 2.45; }
-  let push = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
+  let push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
   s_red[l] = vec4f(push, de, 0.0);
   workgroupBarrier();
   for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -516,6 +526,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
     act[i * ACT + 4u + c] = aim;
+    // Gate starts mostly open (sigm(2) = 0.88) so a random newcomer still eats.
+    if (p.absorb_ctl != 0.0) { act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W) + 2.0); }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share

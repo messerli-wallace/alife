@@ -15,10 +15,12 @@ use std::time::Instant;
 
 const F: usize = 32;
 const H: usize = 32;
-const GW: usize = 4891; // brain v2; v1 checkpoints (2776 words) are padded with zeros on load
+const GW: usize = 5435; // brain v3 (absorb gates); older checkpoints are padded with zeros on load
 const GW_V1: usize = 2776;
+const GW_V2: usize = 4891;
+const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
-const ACT: usize = 36;
+const ACT: usize = 68;
 const STATS: usize = 16;
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
@@ -79,7 +81,8 @@ struct Params {
     signals: u32,
     signal_cost: f32,
     signal_pull: f32,
-    _r: [f32; 3],
+    absorb_ctl: f32,
+    _r: [f32; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -131,6 +134,8 @@ pub struct Cfg {
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
     /// suns, suns 1/s as wide and wandering 1/s as far, so every cell sees the same world.
     pub world_scale: f32,
+    /// 1 = the net gates absorption (and so push) per channel: 32 more outputs.
+    pub absorb_ctl: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -271,6 +276,7 @@ impl Default for Cfg {
             signal_cost: 0.05,
             signal_pull: 0.0,
             world_scale: 1.0,
+            absorb_ctl: 0.0,
         }
     }
 }
@@ -334,6 +340,7 @@ impl Cfg {
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
+            "absorb_ctl" => self.absorb_ctl = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -679,7 +686,8 @@ impl Engine {
             signals: c.signals,
             signal_cost: c.signal_cost,
             signal_pull: c.signal_pull,
-            _r: [0.0; 3],
+            absorb_ctl: c.absorb_ctl,
+            _r: [0.0; 2],
             src,
             src_ch,
             diff,
@@ -920,7 +928,7 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        f.write_all(b"NEUR0002")?;
+        f.write_all(b"NEUR0003")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -954,11 +962,14 @@ impl Engine {
         f.read_exact(&mut magic)?;
         // v1 (NEUR0001): one hidden layer of state and 2776-word genomes; both are padded
         // with zeros, which the v2 shader treats as "no deeper layers" (the same brain).
-        let v1 = match &magic {
-            b"NEUR0001" => true,
-            b"NEUR0002" => false,
+        // v2 (NEUR0002): 4891-word genomes and 36 cached outputs; padded with zeros too.
+        let ver = match &magic {
+            b"NEUR0001" => 1,
+            b"NEUR0002" => 2,
+            b"NEUR0003" => 3,
             _ => bail!("{path} is not a neural checkpoint"),
         };
+        let v1 = ver == 1;
         let mut hdr = [0u32; 4];
         for h in hdr.iter_mut() {
             let mut b = [0u8; 4];
@@ -991,12 +1002,23 @@ impl Engine {
         } else {
             take(&self.hidden, &mut f)?;
         }
-        take(&self.act, &mut f)?;
+        if ver < 3 {
+            let n = self.cfg.n_max as usize;
+            let mut old = vec![0u8; n * ACT_V2 * 4];
+            f.read_exact(&mut old)?;
+            let mut new = vec![0u8; n * ACT * 4];
+            for s in 0..n {
+                new[s * ACT * 4..(s * ACT + ACT_V2) * 4].copy_from_slice(&old[s * ACT_V2 * 4..(s + 1) * ACT_V2 * 4]);
+            }
+            q.write_buffer(&self.act, 0, &new);
+        } else {
+            take(&self.act, &mut f)?;
+        }
         take(&self.field, &mut f)?;
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let per = self.per_buf as usize;
         let mut row = vec![0u8; GW * 4];
-        let stored = if v1 { GW_V1 } else { GW };
+        let stored = [0, GW_V1, GW_V2, GW][ver];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
@@ -1337,7 +1359,7 @@ impl Engine {
         }
         let pn = pn.max(1.0);
         let (dm, gm) = (dsum / pn, gsum / pn);
-        let phys = format!(
+        let mut phys = format!(
             "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}",
             dm.exp2(),
             (dsq / pn - dm * dm).max(0.0).sqrt(),
@@ -1345,6 +1367,44 @@ impl Engine {
             (gsq / pn - gm * gm).max(0.0).sqrt(),
             csum / pn
         );
+        if self.cfg.absorb_ctl != 0.0 {
+            // Absorb gates over the channels a cell actually tastes (rate > 0.3): mean, spread
+            // across those channels, and on its foods vs its poisons.
+            let (mut gm, mut gsd, mut gf, mut nf, mut gp, mut np, mut gn) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+            for &s in &alive {
+                let a = &act[s * ACT + 36..s * ACT + 36 + F];
+                let (mut m, mut m2, mut c) = (0f32, 0f32, 0f32);
+                for ch in 0..F {
+                    let (ev, rate) = chem[s][ch];
+                    if rate < 0.3 {
+                        continue;
+                    }
+                    m += a[ch];
+                    m2 += a[ch] * a[ch];
+                    c += 1.0;
+                    if ev > 0.0 {
+                        gf += a[ch];
+                        nf += 1.0;
+                    } else {
+                        gp += a[ch];
+                        np += 1.0;
+                    }
+                }
+                if c > 0.0 {
+                    gm += m / c;
+                    gsd += (m2 / c - (m / c).powi(2)).max(0.0).sqrt();
+                    gn += 1.0;
+                }
+            }
+            let gn = gn.max(1.0);
+            phys += &format!(
+                "  gates: mean {:.2}  spread {:.2}  food {:.2}  poison {:.2}",
+                gm / gn,
+                gsd / gn,
+                gf / nf.max(1.0),
+                gp / np.max(1.0)
+            );
+        }
         format!(
             "chem (n {}): writers {:.0}%  aim-peak {:.2}  self-pull {:+.3}  self-food {:+.3}  sun-pull {:+.2}  sun-food {:+.2}  eats-writes {:.2}  nbr-pull {:+.3} (rnd {:+.3})  nbr-food {:+.3} (rnd {:+.3})",
             n as u32,
