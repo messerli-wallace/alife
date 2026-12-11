@@ -149,6 +149,14 @@ pub struct Cfg {
     pub signed_writes: f32,
     /// 1 = each channel is sensed at its own evolved range (32 heritable range logits).
     pub sense_ch: f32,
+    /// 1 = a write spends a fraction of the cell's energy (wamt * write_max * energy), not a capped amount:
+    /// the net decides how much energy goes into the field (Fraser's spec).
+    pub write_frac: f32,
+    /// 1 = absorbing a channel pushes the cell, in proportion to how much it took (chemistry push
+    /// from absorption, not from the gradient alone).
+    pub push_absorb: f32,
+    /// 0 = no energy cap (default: 8 x div_min).
+    pub e_cap: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -294,6 +302,9 @@ impl Default for Cfg {
             gate_static: 0.0,
             signed_writes: 0.0,
             sense_ch: 0.0,
+            write_frac: 0.0,
+            push_absorb: 0.0,
+            e_cap: 1.0,
         }
     }
 }
@@ -362,6 +373,9 @@ impl Cfg {
             "gate_static" => self.gate_static = f()?,
             "signed_writes" => self.signed_writes = f()?,
             "sense_ch" => self.sense_ch = f()?,
+            "write_frac" => self.write_frac = f()?,
+            "push_absorb" => self.push_absorb = f()?,
+            "e_cap" => self.e_cap = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -592,6 +606,9 @@ impl Engine {
         // exact old arithmetic.
         let consts: Vec<(&str, f64)> = vec![
             ("SENSE_CH", if cfg.sense_ch != 0.0 { 1.0 } else { 0.0 }),
+            ("WRITE_FRAC", if cfg.write_frac != 0.0 { 1.0 } else { 0.0 }),
+            ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
+            ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
         let mk = |entry: &str| {

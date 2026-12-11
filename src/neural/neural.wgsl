@@ -37,6 +37,13 @@ const OFF_SENSE: u32 = 5435u;
 override SENSE_CH: bool = false;
 // --crowd-share 2 (field-only competition), compiled in only when on, like SENSE_CH.
 override FIELD_COMPETE: bool = false;
+// Fraser-spec switches, compiled in only when on (runs without them keep their old arithmetic):
+// --write-frac 1: a write spends wamt * write_max of the cell's energy (no fixed cap);
+// --push-absorb 1: absorbing a channel pushes the cell, in proportion to what it took;
+// --e-cap 0: no energy cap.
+override WRITE_FRAC: bool = false;
+override PUSH_ABSORB: bool = false;
+override NO_ECAP: bool = false;
 const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
@@ -505,7 +512,15 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // rich field moves a cell hard and an empty one barely at all.
   var pg = rgd;
   if (p.push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * rr) / p.floor + nzs * p.sense_noise * 2.45; }
-  let push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
+  var push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
+  if (PUSH_ABSORB) {
+    // Chemistry push from absorption: the more of channel c a cell takes in, the harder it is
+    // pushed (pv > 0) up that channel's gradient or pulled (pv < 0) down it.
+    let gl = length(vec2f(gx, gy));
+    var dir = vec2f(0.0);
+    if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
+    push = select(pv.x, pv.y, odd) * dir * tanh(take * p.push_scale * 5.0);
+  }
   s_red[l] = vec4f(push, de, 0.0);
   workgroupBarrier();
   for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -678,7 +693,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (sig && aim * amt > 1e-6) { put(g, c, aim * amt); }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else {
-      let amt = min(wamt * p.write_max, max(e, 0.0));
+      var amt = min(wamt * p.write_max, max(e, 0.0));
+      if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
       e -= amt;
       let dep = aim * amt * p.write_eff;
       if (dep > 1e-6) { put(g, c, dep); }
@@ -749,7 +765,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     return;
   }
   if (l != 0u) { return; }
-  pt.energy = min(e, p.div_min * 8.0);
+  if (NO_ECAP) { pt.energy = e; } else { pt.energy = min(e, p.div_min * 8.0); }
   pt.pos = pos;
   pt.vel = v;
   particles[i] = pt;
