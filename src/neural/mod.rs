@@ -21,7 +21,7 @@ const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 36;
 const STATS: usize = 16;
 const NBUF: usize = 8;
-const N_SRC: usize = 64;
+const N_SRC: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -128,6 +128,9 @@ pub struct Cfg {
     pub sun_speed: f32,
     pub sun_channels: u32,
     pub n_src: u32,
+    /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
+    /// suns, suns 1/s as wide and wandering 1/s as far, so every cell sees the same world.
+    pub world_scale: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -267,6 +270,7 @@ impl Default for Cfg {
             signals: 0,
             signal_cost: 0.05,
             signal_pull: 0.0,
+            world_scale: 1.0,
         }
     }
 }
@@ -281,6 +285,17 @@ impl Cfg {
             let val = v.get(i + 1).cloned().context(format!("--{k} needs a value"))?;
             c.set(&k, &val)?;
             i += 2;
+        }
+        let s = c.world_scale;
+        if s != 1.0 {
+            let k = s * s;
+            let m = |x: u32| (x as f32 * k).round() as u32;
+            c.res = (c.res as f32 * s).round() as u32;
+            c.n_max = m(c.n_max);
+            c.n_init = m(c.n_init);
+            c.spawn_n = m(c.spawn_n);
+            c.n_src = m(c.n_src).min(N_SRC as u32);
+            c.sun_radius /= s;
         }
         Ok(c)
     }
@@ -318,6 +333,7 @@ impl Cfg {
             "sun_speed" => self.sun_speed = f()?,
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
+            "world_scale" => self.world_scale = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -414,8 +430,10 @@ impl World {
         let mut src = Vec::new();
         let mut phase = Vec::new();
         for s in 0..c.n_src as usize {
-            let centre = [r.f() * 1.4 - 0.7, r.f() * 1.4 - 0.7];
-            let drift = [0.2 + r.f() * 0.4, 0.2 + r.f() * 0.4, (0.5 + r.f()) * c.sun_speed, (0.5 + r.f()) * c.sun_speed];
+            // at scale s: centres reach to 0.3/s of the edge, wander 1/s as far (same for s = 1)
+            let (ws, cr) = (c.world_scale, 1.0 - 0.3 / c.world_scale);
+            let centre = [r.f() * (2.0 * cr) - cr, r.f() * (2.0 * cr) - cr];
+            let drift = [(0.2 + r.f() * 0.4) / ws, (0.2 + r.f() * 0.4) / ws, (0.5 + r.f()) * c.sun_speed, (0.5 + r.f()) * c.sun_speed];
             src.push((centre, drift, (s as u32) % c.sun_channels));
             phase.push(r.f() * std::f32::consts::TAU);
         }
@@ -1243,7 +1261,8 @@ impl Engine {
         let n1 = n.max(1.0);
         // How each particle reacts to what a spatial neighbour writes, against a random
         // particle's writes: positive "nbr - rnd" pull/food means the ecology is coupled.
-        const CG: usize = 128;
+        #[allow(non_snake_case)]
+        let CG = (128.0 * self.cfg.world_scale).round() as usize;
         let cell = |p: &Particle| {
             let x = (((p.pos[0] + 1.0) * 0.5 * CG as f32) as usize).min(CG - 1);
             let y = (((p.pos[1] + 1.0) * 0.5 * CG as f32) as usize).min(CG - 1);
@@ -1365,9 +1384,18 @@ pub struct Groups {
     pub bodies: Vec<(usize, bool, bool)>,
 }
 
-/// Grid cell of a particle in the 512^2 body grid.
+/// Side of the body grid: 512, times --world-scale (so a body is the same size in cells).
+static BODY_G: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(512);
+
+fn body_g() -> usize {
+    BODY_G.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Grid cell of a particle in the body grid.
 pub fn body_cell(p: &Particle) -> usize {
-    const G: usize = 512;
+    let g = body_g();
+    #[allow(non_snake_case)]
+    let G = g;
     let x = (((p.pos[0] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
     let y = (((p.pos[1] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
     y * G + x
@@ -1375,7 +1403,8 @@ pub fn body_cell(p: &Particle) -> usize {
 
 /// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
 pub fn groups(parts: &[Particle]) -> Groups {
-    const G: usize = 512;
+    #[allow(non_snake_case)]
+    let G = body_g();
     let mut cnt = vec![0u32; G * G];
     let mut vel = vec![[0f32; 3]; G * G];
     let mut alive = 0usize;
@@ -1608,6 +1637,7 @@ fn focus(g: &Groups, zoom: f32) -> View {
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let cfg = Cfg::parse(args)?;
     println!("neural: {:?}", cfg);
+    BODY_G.store((512.0 * cfg.world_scale).round() as usize, std::sync::atomic::Ordering::Relaxed);
     let mut eng = Engine::new(cfg.clone())?;
     let t0 = Instant::now();
     let end = eng.tick + cfg.ticks;

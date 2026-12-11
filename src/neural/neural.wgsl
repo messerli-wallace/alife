@@ -48,8 +48,8 @@ struct Params {
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   signal_pull: f32, _r1: f32, _r2: f32, _r3: f32,
-  src: array<vec4f, 64>,     // x, y (world), radius, amplitude
-  src_ch: array<vec4u, 16>,   // channel each source feeds
+  src: array<vec4f, 256>,   // x, y (world), radius, amplitude
+  src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
   decay: array<vec4f, 8>,
 };
