@@ -84,6 +84,8 @@ struct Params {
     absorb_ctl: f32,
     age_rate: f32,
     gate_static: f32,
+    signed_writes: f32,
+    _q: [f32; 3],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -141,6 +143,8 @@ pub struct Cfg {
     pub age_rate: f32,
     /// Ablation: absorb gates use only their inherited bias (no sensing).
     pub gate_static: f32,
+    /// 1 = writes use a signed aim: raise some channels, dig others down (energy lost).
+    pub signed_writes: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -284,6 +288,7 @@ impl Default for Cfg {
             absorb_ctl: 0.0,
             age_rate: 0.0,
             gate_static: 0.0,
+            signed_writes: 0.0,
         }
     }
 }
@@ -350,6 +355,7 @@ impl Cfg {
             "absorb_ctl" => self.absorb_ctl = f()?,
             "age_rate" => self.age_rate = f()?,
             "gate_static" => self.gate_static = f()?,
+            "signed_writes" => self.signed_writes = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -496,6 +502,8 @@ pub struct Stats {
     pub range: f32,
     pub fidelity: f32,
     pub split: f32,
+    /// field dug out per cell per tick (signed writes)
+    pub dig: f32,
 }
 
 impl Engine {
@@ -698,6 +706,8 @@ impl Engine {
             absorb_ctl: c.absorb_ctl,
             age_rate: c.age_rate,
             gate_static: c.gate_static,
+            signed_writes: c.signed_writes,
+            _q: [0.0; 3],
             src,
             src_ch,
             diff,
@@ -922,6 +932,7 @@ impl Engine {
             range: s[9] as f32 / 100.0 / a,
             fidelity: s[10] as f32 / 100.0 / a,
             split: s[11] as f32 / 100.0 / a,
+            dig: s[12] as f32 / 100000.0 / a,
         }
     }
 
@@ -1778,8 +1789,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
-            eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.speed, s.hidden, s.range, s.fidelity, s.split,
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
+            eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt
         );
         last = Instant::now();

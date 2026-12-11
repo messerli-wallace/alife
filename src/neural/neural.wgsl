@@ -51,6 +51,7 @@ struct Params {
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   signal_pull: f32, absorb_ctl: f32, age_rate: f32, gate_static: f32,
+  signed_writes: f32, _q1: f32, _q2: f32, _q3: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -575,8 +576,46 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
   }
 
+  // Signed writes (--signed-writes): the aim becomes a signed unit vector (centred log-aim,
+  // L1-normalised), so a write can raise some channels and dig others down. Digging takes
+  // field away and the energy is lost: a cell pays to make a local basin.
+  var sa = 0.0;
+  if (p.signed_writes != 0.0) {
+    workgroupBarrier();
+    let la = log(max(aim, 1e-30));
+    s_red[l] = vec4f(la, 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let sc = la - s_red[0].x / f32(F);
+    workgroupBarrier();
+    s_red[l] = vec4f(abs(sc), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    sa = sc / max(s_red[0].x, 1e-9);
+    workgroupBarrier();
+  }
   // Write: spend energy, deposit it into the field along the aim.
-  if (wgate > 0.5) {
+  if (wgate > 0.5 && p.signed_writes != 0.0 && p.signals == 0u) {
+    let amt = min(wamt * p.write_max, max(e, 0.0));
+    e -= amt;
+    if (sa > 0.0) {
+      let dep = sa * amt * p.write_eff;
+      if (dep > 1e-6) { put(g, c, dep); }
+    } else {
+      let rem = min(-sa * amt, val * 0.5);
+      if (rem > 1e-6) {
+        put(g, c, -rem);
+        atomicAdd(&stats[12], u32(rem * 100000.0));
+      }
+    }
+    if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+  } else if (wgate > 0.5) {
     if (p.signals != 0u) {
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
