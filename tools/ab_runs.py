@@ -15,6 +15,7 @@ from universe_search import FIXED  # noqa: E402
 TICK = re.compile(r"tick +(\d+)\s+pop +(\d+).*?E ([\d.]+).*?hid +([\d.]+)\s+range +([\d.]+)")
 WRITE = re.compile(r"tick +\d+\s.*?write ([\d.]+)")
 WRITERS = re.compile(r"writers (\d+)%")
+TYPES = re.compile(r"types: chem (\d+) \(eff ([\d.]+)\)  kinds (\d+) \(eff ([\d.]+)\)")
 GRP = re.compile(r"groups (\d+)  mean (\d+)  largest (\d+)  in-groups (\d+)%  pol ([\d.]+)  swimmers (\d+)  comets (\d+)")
 
 
@@ -60,7 +61,10 @@ def main():
             every = max(1, len(hid) // 6)   # six samples across the run
             writes = [float(x) for x in WRITE.findall(r.stdout)]
             writers = [int(x) for x in WRITERS.findall(r.stdout)]
-            row = {"variant": name, "seed": s, "secs": round(time.time() - t0),
+            # creature kinds (bodies grouped by the chemistry types they are made of), every 5 reports
+            kinds = [int(k) for _, _, k, _ in TYPES.findall(r.stdout)]
+            chem = [int(c) for c, _, _, _ in TYPES.findall(r.stdout)]
+            row = {"kinds_series": kinds, "chem_types_series": chem,"variant": name, "seed": s, "secs": round(time.time() - t0),
                    "hid_series": [round(x, 1) for x in hid[every - 1::every]], "hid_end": hid[-1] if hid else None,
                    "write_series": [round(x * 1e4, 1) for x in writes[every - 1::every]],
                    "writers_series": writers, "pop_end": ticks[-1][1] if ticks else 0, "groups": last}
@@ -74,7 +78,7 @@ def main():
                                     str(vid / f"{tag}{suffix}.mp4"), "--zoom", str(z), "--fps", "15",
                                     "--label", f"{name}: {extra} · {what}"], cwd=ROOT, capture_output=True)
             print(f"{tag:<28} {row['secs']:>4}s  hid {row['hid_series']}  write(1e-4) {row['write_series']}  "
-                  f"writers% {writers[-4:]}  pop {row['pop_end']}  bodies {int(last.get('n', 0))} "
+                  f"writers% {writers[-4:]}  kinds {kinds[::max(1, len(kinds) // 6)]}  pop {row['pop_end']}  bodies {int(last.get('n', 0))} "
                   f"mean {int(last.get('mean', 0))} comets {int(last.get('comets', 0))}", flush=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
 

@@ -892,6 +892,191 @@ impl Engine {
     /// What the chemistry has evolved to, over the live cells among the first
     /// `sample` slots: pull toward the cell's own writes, pull toward sunlit
     /// channels, energy from written (non-sun) channels, and how many write.
+    /// The 48 chemistry words (energy value, push, rate per channel, as f16 pairs) of the given slots.
+    fn read_chem(&self, slots: &[usize]) -> Vec<u32> {
+        const CW: usize = 48;
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        let device = &self.gpu.device;
+        let size = (slots.len() * CW * 4) as u64;
+        let staging = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("chem readback"),
+            size,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let per = self.per_buf as usize;
+        let mut enc = device.create_command_encoder(&Default::default());
+        for (j, &s) in slots.iter().enumerate() {
+            let src = ((s % per) * GW + 2724) as u64 * 4;
+            enc.copy_buffer_to_buffer(&self.genomes[s / per], src, &staging, (j * CW * 4) as u64, (CW * 4) as u64);
+        }
+        self.gpu.queue.submit([enc.finish()]);
+        let slice = staging.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let out: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+        staging.unmap();
+        out
+    }
+
+    /// Creature types: bodies grouped by their cells' chemistry (what each channel is worth
+    /// as food and how hard it pushes). Bodies whose mean chemistries are closer than twice the
+    /// typical spread inside one body are merged (centroid linkage). Reports the number of types
+    /// holding >= 5% of the cells in bodies, the effective number exp(entropy), and the largest types.
+    pub fn types_line(&self, parts: &[Particle], g: &Groups) -> String {
+        const D: usize = 64;
+        const PER: usize = 40;
+        let nb = g.bodies.len();
+        if nb == 0 {
+            return "types 0".into();
+        }
+        let mut per_body: Vec<Vec<usize>> = vec![Vec::new(); nb];
+        for (s, p) in parts.iter().enumerate() {
+            if p.alive == 0 || p.age < 2 {
+                continue;
+            }
+            let b = g.label[body_cell(p)];
+            if b != u32::MAX && per_body[b as usize].len() < PER {
+                per_body[b as usize].push(s);
+            }
+        }
+        let slots: Vec<usize> = per_body.iter().flatten().copied().collect();
+        let raw = self.read_chem(&slots);
+        let half = |j: usize, h: usize| -> f32 {
+            let w = raw[j * 48 + h / 2];
+            half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
+        };
+        let rmin = self.cfg.rate_min;
+        let evn = self.cfg.ev_norm != 0;
+        let pg = self.cfg.poison_gain;
+        let feat = |j: usize| -> [f32; D] {
+            let mut ev = [0f32; F];
+            for (c, x) in ev.iter_mut().enumerate() {
+                *x = half(j, c).clamp(-1.0, 1.0);
+            }
+            if evn {
+                let mean = ev.iter().sum::<f32>() / F as f32;
+                let nrm = ev.iter().map(|x| (x - mean).powi(2)).sum::<f32>().max(1e-6).sqrt();
+                ev.iter_mut().for_each(|x| *x = (*x - mean) / nrm);
+            }
+            let mut f = [0f32; D];
+            for c in 0..F {
+                let rate = rmin + (1.0 - rmin) / (1.0 + (-half(j, 64 + c)).exp());
+                let e = if ev[c] < 0.0 { ev[c] * pg } else { ev[c] };
+                f[c] = e * rate;
+                f[F + c] = half(j, 32 + c).clamp(-2.0, 2.0) * rate;
+            }
+            f
+        };
+        let dist = |a: &[f32; D], b: &[f32; D]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt();
+        // 1. Cell chemistries -> chemistry types. Leader clustering (radius T/2), then centroid
+        //    linkage of the leaders up to distance T. T is absolute: kin inside one lineage sit
+        //    ~0.2-0.5 apart, unrelated lineages ~2.
+        const T: f32 = 1.0;
+        let fs: Vec<[f32; D]> = (0..slots.len()).map(feat).collect();
+        let mut cen: Vec<([f32; D], f32)> = Vec::new();
+        let mut of = vec![0usize; fs.len()];
+        for (i, f) in fs.iter().enumerate() {
+            let near = cen.iter().enumerate().map(|(k, c)| (dist(f, &c.0), k)).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+            match near {
+                Some((d, k)) if d < 0.5 * T => {
+                    let c = &mut cen[k];
+                    c.1 += 1.0;
+                    for d in 0..D {
+                        c.0[d] += (f[d] - c.0[d]) / c.1;
+                    }
+                    of[i] = k;
+                }
+                _ => {
+                    of[i] = cen.len();
+                    cen.push((*f, 1.0));
+                }
+            }
+        }
+        // merge leaders: root[k] = chemistry type of leader k
+        let mut root: Vec<usize> = (0..cen.len()).collect();
+        let mut live: Vec<usize> = (0..cen.len()).collect();
+        loop {
+            let mut best = (f32::MAX, 0, 0);
+            for a in 0..live.len() {
+                for b in a + 1..live.len() {
+                    let d = dist(&cen[live[a]].0, &cen[live[b]].0);
+                    if d < best.0 {
+                        best = (d, a, b);
+                    }
+                }
+            }
+            if best.0 >= T {
+                break;
+            }
+            let (ka, kb) = (live[best.1], live[best.2]);
+            let (cb, wb) = cen[kb];
+            let ca = &mut cen[ka];
+            let w = ca.1 + wb;
+            for d in 0..D {
+                ca.0[d] = (ca.0[d] * ca.1 + cb[d] * wb) / w;
+            }
+            ca.1 = w;
+            for r in root.iter_mut() {
+                if *r == kb {
+                    *r = ka;
+                }
+            }
+            live.swap_remove(best.2);
+        }
+        let ty: Vec<usize> = of.iter().map(|&k| live.iter().position(|&l| l == root[k]).unwrap()).collect();
+        let nt = live.len();
+        // chemistry types weighted by the cells they stand for (each sample = its body's size / samples)
+        let mut tw = vec![0f32; nt];
+        // 2. Bodies -> kinds: the set of chemistry types making up >= 25% of the body.
+        let mut kinds: std::collections::HashMap<Vec<usize>, (f32, usize, usize)> = Default::default();
+        let mut j = 0;
+        for (b, list) in per_body.iter().enumerate() {
+            let k = list.len();
+            if k == 0 {
+                continue;
+            }
+            let w = g.bodies[b].0 as f32 / k as f32;
+            let mut share = vec![0usize; nt];
+            for i in j..j + k {
+                share[ty[i]] += 1;
+                tw[ty[i]] += w;
+            }
+            j += k;
+            if k < 5 {
+                continue;
+            }
+            let mut sig: Vec<usize> = (0..nt).filter(|&t| share[t] * 4 >= k).collect();
+            sig.sort();
+            let e = kinds.entry(sig).or_default();
+            e.0 += g.bodies[b].0 as f32;
+            e.1 += 1;
+            e.2 += g.bodies[b].1 as usize;
+        }
+        let eff = |w: &mut dyn Iterator<Item = f32>| -> (usize, f32) {
+            let v: Vec<f32> = w.collect();
+            let tot: f32 = v.iter().sum::<f32>().max(1e-9);
+            let big = v.iter().filter(|&&x| x / tot >= 0.05).count();
+            (big, (-v.iter().map(|x| x / tot).filter(|&q| q > 0.0).map(|q| q * q.ln()).sum::<f32>()).exp())
+        };
+        let (ct, ce) = eff(&mut tw.iter().copied());
+        let (kt, ke) = eff(&mut kinds.values().map(|v| v.0));
+        let ktot: f32 = kinds.values().map(|v| v.0).sum::<f32>().max(1.0);
+        let mut kl: Vec<_> = kinds.into_iter().collect();
+        kl.sort_by(|a, b| b.1 .0.partial_cmp(&a.1 .0).unwrap());
+        let top: Vec<String> = kl
+            .iter()
+            .take(5)
+            .map(|(sig, (cells, n, sw))| {
+                let s: Vec<String> = sig.iter().map(|t| t.to_string()).collect();
+                format!("{{{}}} {:.0}%/{}b/{:.0}c/{:.0}%sw", s.join("+"), 100.0 * cells / ktot, n, cells / *n as f32, 100.0 * *sw as f32 / *n as f32)
+            })
+            .collect();
+        format!("types: chem {} (eff {:.1})  kinds {} (eff {:.1})  top [{}]", ct, ce, kt, ke, top.join("  "))
+    }
+
     pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
         let per = self.per_buf as usize;
         let k = sample.min(per).min(parts.len());
@@ -1074,6 +1259,17 @@ pub struct Groups {
     pub comets: usize,
     /// Centres of groups that move as one (pol > 0.5), largest first.
     pub swim: Vec<(f32, f32, usize)>,
+    /// Body index per 512^2 grid cell (u32::MAX = not in a body), and per body (size, swims, comet).
+    pub label: Vec<u32>,
+    pub bodies: Vec<(usize, bool, bool)>,
+}
+
+/// Grid cell of a particle in the 512^2 body grid.
+pub fn body_cell(p: &Particle) -> usize {
+    const G: usize = 512;
+    let x = (((p.pos[0] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
+    let y = (((p.pos[1] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
+    y * G + x
 }
 
 /// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
@@ -1094,8 +1290,10 @@ pub fn groups(parts: &[Particle]) -> Groups {
     }
     let mut seen = vec![false; G * G];
     let mut out = Groups::default();
+    out.label = vec![u32::MAX; G * G];
     let mut grouped = 0usize;
     let mut stack = Vec::new();
+    let mut members = Vec::new();
     for s in 0..G * G {
         if seen[s] || cnt[s] < 2 {
             continue;
@@ -1105,7 +1303,9 @@ pub fn groups(parts: &[Particle]) -> Groups {
         let (mut sxx, mut syy, mut sxy) = (0f32, 0f32, 0f32);
         stack.push(s);
         seen[s] = true;
+        members.clear();
         while let Some(c) = stack.pop() {
+            members.push(c);
             let k = cnt[c] as usize;
             size += k;
             sx += (c % G) as f32 * k as f32;
@@ -1142,6 +1342,11 @@ pub fn groups(parts: &[Particle]) -> Groups {
             let disc = ((cxx - cyy) * (cxx - cyy) * 0.25 + cxy * cxy).sqrt();
             let ratio = ((tr * 0.5 + disc) / (tr * 0.5 - disc).max(1e-3)).sqrt();
             out.pol += pol * f;
+            let id = out.bodies.len() as u32;
+            for &c in &members {
+                out.label[c] = id;
+            }
+            out.bodies.push((size, pol > 0.5, pol > 0.5 && ratio > 2.0));
             if pol > 0.5 {
                 out.swimmers += 1;
                 out.swim.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
@@ -1366,6 +1571,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             let parts = eng.particles();
             let g = groups(&parts);
             println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets);
+            println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
             let fld = eng.field();
             {
