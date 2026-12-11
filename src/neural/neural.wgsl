@@ -46,6 +46,9 @@ override PUSH_ABSORB: bool = false;
 override NO_ECAP: bool = false;
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
+// Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
+// writes, aim, absorb gates): does anything the net does in the moment matter?
+override FREEZE_ALL: bool = false;
 const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
@@ -555,7 +558,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   // Think (staggered: each particle every think_every ticks).
-  let think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
+  var think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
+  if (FREEZE_ALL && pt.age >= 4u) { think = false; }
   var wgate = act[i * ACT + 2u];
   var wamt = act[i * ACT + 3u];
   var aim = act[i * ACT + 4u + c];

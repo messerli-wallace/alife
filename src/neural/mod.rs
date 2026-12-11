@@ -379,6 +379,20 @@ impl Cfg {
             "write_frac" => self.write_frac = f()?,
             "push_absorb" => self.push_absorb = f()?,
             "e_cap" => self.e_cap = f()?,
+            // Fraser's spec in one switch (put it first: later flags override it). Field-only
+            // competition, net-gated absorption, per-channel evolved senses, uncapped energy writes
+            // chosen by the net, push from absorption, no waste/cap/noise, every-tick thinking,
+            // evolved ageing instead of a lifespan, per-channel diffusion drawn from a wide range,
+            // and a mutation rate at which the net can actually evolve within a run.
+            "fraser" => {
+                if f()? != 0.0 {
+                    (self.absorb_ctl, self.crowd_share, self.sense_ch) = (1.0, 2, 1.0);
+                    (self.write_frac, self.write_max, self.write_eff) = (1.0, 0.2, 1.0);
+                    (self.push_absorb, self.e_cap, self.excrete) = (1.0, 0.0, 0.0);
+                    (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.003);
+                    (self.mut_rate, self.mut_scale, self.diff_min) = (0.2, 0.3, 0.001);
+                }
+            }
             "write_force" => self.write_force = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
@@ -613,6 +627,7 @@ impl Engine {
             ("WRITE_FRAC", if cfg.write_frac != 0.0 { 1.0 } else { 0.0 }),
             ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
             ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
+            ("FREEZE_ALL", if cfg.gate_static >= 2.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
