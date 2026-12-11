@@ -44,6 +44,9 @@ override FIELD_COMPETE: bool = false;
 override WRITE_FRAC: bool = false;
 override PUSH_ABSORB: bool = false;
 override NO_ECAP: bool = false;
+// Test world (--season-flip P): channels 1 and 3 are food in one half of each period and poison in
+// the other (p.season = +1/-1); channel 31 shows the season to anyone who senses it.
+override SEASON_FLIP: bool = false;
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
@@ -70,7 +73,7 @@ struct Params {
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   signal_pull: f32, absorb_ctl: f32, age_rate: f32, gate_static: f32,
-  signed_writes: f32, sense_ch: f32, _q2: f32, _q3: f32,
+  signed_writes: f32, sense_ch: f32, season: f32, _q3: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -213,6 +216,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     let v = field_next[base + c];
     field_next[base + c] = v + src.w * g * max(1.0 - v / p.sun_cap, 0.0);
   }
+  if (SEASON_FLIP) { field_next[base + F - 1u] = select(0.0, 0.5, p.season > 0.0); }
   for (var c = 0u; c < F; c++) {
     field_next[base + c] = max(field_next[base + c], 0.0);
   }
@@ -490,11 +494,13 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   // Poisons can be potent (harm > the energy it took to write them); food cannot.
+  if (SEASON_FLIP && (c == 1u || c == 3u)) { evc *= p.season; }
   if (evc < 0.0) { evc *= p.poison_gain; }
   // Signal channels (the last p.signals): sensed and pushed by, never eaten.
   let sig = c >= F - p.signals;
   var take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
   if (sig) { take = 0.0; }
+  if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   var ag = 1.0;

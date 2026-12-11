@@ -87,7 +87,8 @@ struct Params {
     gate_static: f32,
     signed_writes: f32,
     sense_ch: f32,
-    _q: [f32; 2],
+    season: f32,
+    _q: [f32; 1],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -159,6 +160,9 @@ pub struct Cfg {
     pub e_cap: f32,
     /// Probe: 1 = the write gate is always open (the net still sets the amount and the aim).
     pub write_force: f32,
+    /// Test world (period in ticks, 0 = off): channels 1 and 3 flip between food and poison every
+    /// half period, and channel 31 shows the season (0.5 in the + half, 0 in the - half, never eaten).
+    pub season_flip: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -308,6 +312,7 @@ impl Default for Cfg {
             push_absorb: 0.0,
             e_cap: 1.0,
             write_force: 0.0,
+            season_flip: 0.0,
         }
     }
 }
@@ -335,6 +340,14 @@ impl Cfg {
             c.sun_radius /= s;
         }
         Ok(c)
+    }
+
+    /// --season-flip: +1 or -1 by the half of the period (0 when off).
+    pub fn season_at(&self, tick: u32) -> f32 {
+        if self.season_flip <= 0.0 {
+            return 0.0;
+        }
+        if (tick as f32 / self.season_flip).fract() < 0.5 { 1.0 } else { -1.0 }
     }
 
     fn set(&mut self, k: &str, v: &str) -> Result<()> {
@@ -394,6 +407,7 @@ impl Cfg {
                 }
             }
             "write_force" => self.write_force = f()?,
+            "season_flip" => self.season_flip = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -628,6 +642,7 @@ impl Engine {
             ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
             ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
             ("FREEZE_ALL", if cfg.gate_static >= 2.0 { 1.0 } else { 0.0 }),
+            ("SEASON_FLIP", if cfg.season_flip > 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
@@ -762,7 +777,8 @@ impl Engine {
             gate_static: c.gate_static,
             signed_writes: c.signed_writes,
             sense_ch: c.sense_ch,
-            _q: [0.0; 2],
+            season: c.season_at(tick),
+            _q: [0.0; 1],
             src,
             src_ch,
             diff,
@@ -1489,6 +1505,36 @@ impl Engine {
                 gsd / gn,
                 gf / nf.max(1.0),
                 gp / np.max(1.0)
+            );
+        }
+        if self.cfg.season_flip > 0.0 {
+            // Season-flip test: the absorb gate on the flipping channels (1, 3) of cells that taste them,
+            // split by the sign of their own energy value. A net that tracks the season opens the
+            // ev+ gate in the + season and the ev- gate in the - season.
+            let (mut gp, mut np, mut gm, mut nm) = (0f32, 0f32, 0f32, 0f32);
+            for &s in &alive {
+                for ch in [1usize, 3] {
+                    let (ev, rate) = chem[s][ch];
+                    if rate < 0.3 || ev.abs() < 0.1 {
+                        continue;
+                    }
+                    let g = if self.cfg.absorb_ctl != 0.0 { act[s * ACT + 36 + ch] } else { 1.0 };
+                    if ev > 0.0 {
+                        gp += g;
+                        np += 1.0;
+                    } else {
+                        gm += g;
+                        nm += 1.0;
+                    }
+                }
+            }
+            phys += &format!(
+                "  flip: season {:+}  gate ev+ {:.2} (n {})  ev- {:.2} (n {})",
+                self.cfg.season_at(self.tick),
+                gp / np.max(1.0),
+                np,
+                gm / nm.max(1.0),
+                nm
             );
         }
         if self.cfg.sense_ch != 0.0 {
