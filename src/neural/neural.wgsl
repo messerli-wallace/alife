@@ -50,7 +50,7 @@ struct Params {
   colour_mode: u32, waste_mode: u32, phys: f32, poison_gain: f32,
   crowd_max: f32, cohere: f32, cohere_bias: f32, cohere_r: f32,
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
-  signal_pull: f32, absorb_ctl: f32, _r2: f32, _r3: f32,
+  signal_pull: f32, absorb_ctl: f32, age_rate: f32, _r3: f32,
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -263,7 +263,7 @@ fn random_word(slot: u32, key: u32, w: u32) {
       b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
-      b = 0.0;
+      b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
     } else if (w >= OFF_ABS) {
       // absorb-gate output rows: wide enough that a random net opens and shuts channels
       // differently and with state (logit sd ~2 from the hidden units); the bias starts
@@ -318,6 +318,10 @@ var<workgroup> s_n3: u32;
 
 // One deeper layer: lane c computes unit c from the layer below (s_h) and the layer's
 // own previous state (gated). Leaves the layer's output in s_h.
+// Ageing (--age-rate): every net weight of a cell has decayed by exp(-rate * age). Scaling all
+// of a layer's weights (and bias) scales its sum, so this is one multiply per unit.
+var<private> g_dk: f32 = 1.0;
+
 fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
   s_r[c] = hidden[hbase + c] * gate;
   workgroupBarrier();
@@ -330,7 +334,7 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
       let b = unpack2x16float(gw(i, row + 16u + k));
       s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u] + b.x * s_r[2u * k] + b.y * s_r[2u * k + 1u];
     }
-    hv = tanh(s);
+    hv = tanh(s * g_dk);
   }
   hidden[hbase + c] = hv;
   workgroupBarrier();
@@ -347,7 +351,7 @@ fn out_row(i: u32, row: u32) -> f32 {
     let wv = unpack2x16float(gw(i, row + k));
     s += wv.x * s_h[2u * k] + wv.y * s_h[2u * k + 1u];
   }
-  return s + unpack2x16float(gw(i, row + 16u)).x;
+  return (s + unpack2x16float(gw(i, row + 16u)).x) * g_dk;
 }
 
 @compute @workgroup_size(32)
@@ -386,6 +390,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let g2 = clamp(1.0 + t2b.y, 0.0, 1.0);
   let g3 = clamp(1.0 + t2c.x, 0.0, 1.0);
   let units = h_act + n2 + n3;
+  // Evolved ageing: rate = age_rate * sigm(logit) per tick; the net fades as exp(-rate * age).
+  if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age)); }
 
   // Sense channel c: value here, gradient at the evolved range.
   let val = sample(g, c);
@@ -500,7 +506,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         let wv = unpack2x16float(gw(i, row + k));
         s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
       }
-      hv = tanh(s);
+      hv = tanh(s * g_dk);
     }
     hidden[i * NL * H + c] = hv;
     s_h[c] = hv;

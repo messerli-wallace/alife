@@ -82,7 +82,8 @@ struct Params {
     signal_cost: f32,
     signal_pull: f32,
     absorb_ctl: f32,
-    _r: [f32; 2],
+    age_rate: f32,
+    _r: [f32; 1],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -136,6 +137,8 @@ pub struct Cfg {
     pub world_scale: f32,
     /// 1 = the net gates absorption (and so push) per channel: 32 more outputs.
     pub absorb_ctl: f32,
+    /// > 0: evolved ageing. Each cell's net weights fade as exp(-r age), r = age_rate * sigm(heritable logit).
+    pub age_rate: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -277,6 +280,7 @@ impl Default for Cfg {
             signal_pull: 0.0,
             world_scale: 1.0,
             absorb_ctl: 0.0,
+            age_rate: 0.0,
         }
     }
 }
@@ -341,6 +345,7 @@ impl Cfg {
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
             "absorb_ctl" => self.absorb_ctl = f()?,
+            "age_rate" => self.age_rate = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -687,7 +692,8 @@ impl Engine {
             signal_cost: c.signal_cost,
             signal_pull: c.signal_pull,
             absorb_ctl: c.absorb_ctl,
-            _r: [0.0; 2],
+            age_rate: c.age_rate,
+            _r: [0.0; 1],
             src,
             src_ch,
             diff,
@@ -1403,6 +1409,26 @@ impl Engine {
                 gsd / gn,
                 gf / nf.max(1.0),
                 gp / np.max(1.0)
+            );
+        }
+        if self.cfg.age_rate > 0.0 {
+            // Evolved ageing: mean rate, its half-life, mean age, and how faded the average net is.
+            let (mut rs, mut ages, mut fade, mut an) = (0f32, 0f32, 0f32, 0f32);
+            for &s in &alive {
+                let r = self.cfg.age_rate / (1.0 + (-half(s, (4888 + 2) * 2 + 1)).exp());
+                let age = parts[s].age as f32;
+                rs += r;
+                ages += age;
+                fade += (-r * age).exp();
+                an += 1.0;
+            }
+            let an = an.max(1.0);
+            phys += &format!(
+                "  ageing: rate {:.5} (half-life {:.0})  age {:.0}  net strength {:.2}",
+                rs / an,
+                std::f32::consts::LN_2 / (rs / an).max(1e-9),
+                ages / an,
+                fade / an
             );
         }
         format!(
