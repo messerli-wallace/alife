@@ -200,6 +200,11 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
   // Last tick's head count per grid cell, so absorption can be shared fairly.
   let cc = p.res * p.res * F + id;
   field_next[cc] = f32(atomicLoad(&delta[cc]));
+  // crowd_share 2: last tick's total demand on each channel of this cell (field-only competition)
+  if (p.crowd_share == 2u) {
+    let db = p.res * p.res * (F + 1u) + id * F;
+    for (var c = 0u; c < F; c++) { field_next[db + c] = f32(atomicLoad(&delta[db + c])) * INV_FIX; }
+  }
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
@@ -407,7 +412,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let gi = vec2i(round(g));
   let ci = cidx(gi.x, gi.y);
   var crowd = 1.0;
-  if (p.crowd_share != 0u) { crowd = max(field[p.res * p.res * F + ci], 1.0); }
+  if (p.crowd_share == 1u) { crowd = max(field[p.res * p.res * F + ci], 1.0); }
   if (l == 0u) { atomicAdd(&delta[p.res * p.res * F + ci], 1); }
 
   // Chemistry for channel c: heritable rate, energy value and push/pull.
@@ -441,6 +446,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   var ag = 1.0;
   if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c]; take *= ag; }
+  // crowd_share 2: no head count. Each cell registers what it wants from this channel here,
+  // and gets a share scaled by last tick's total demand, so together they can take at most
+  // half of what is there: cells compete only through the field.
+  if (p.crowd_share == 2u && take > 1e-6) {
+    let di = p.res * p.res * (F + 1u) + ci * F + c;
+    atomicAdd(&delta[di], fx(take));
+    take *= min(1.0, val * 0.5 / max(field[di], 1e-9));
+  }
   var de = 0.0;
   if (take > 1e-6) {
     put(g, c, -take);

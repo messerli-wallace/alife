@@ -535,7 +535,9 @@ impl Engine {
             let slots = if b < nbuf { per_buf.min(n - b * per_buf) } else { 1 };
             genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * GW as u64 * 4));
         }
-        let fsize = cells * (F as u64 + 1) * 4;
+        // F channels + head count per cell; crowd_share 2 adds last tick's demand per channel
+        let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
+        let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * H) as u64 * 4);
         let act = storage_init(device, queue, "act", &[], n * ACT as u64 * 4);
