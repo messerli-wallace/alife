@@ -75,6 +75,10 @@ impl Gpu {
             features |= wgpu::Features::SHADER_F16;
         }
         log::info!("shader-f16: {use_f16}");
+        // GPU timestamps, for profiling kernels (alife neural --profile).
+        if available.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            features |= wgpu::Features::TIMESTAMP_QUERY;
+        }
 
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("alife-device"),

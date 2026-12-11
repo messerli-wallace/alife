@@ -152,6 +152,8 @@ pub struct Cfg {
     /// apart, each ending at the end of one of `replay_bursts` equal parts of the run
     /// (0 = one frame every `frame_every` ticks over the whole run)
     pub replay_bursts: u32,
+    /// after the run: time N more ticks, per kernel (GPU timestamps) and wall clock
+    pub profile: u32,
     pub frames: u32,
     pub frame_every: u32,
     pub size: u32,
@@ -236,6 +238,7 @@ impl Default for Cfg {
             replay: None,
             replay_during: false,
             replay_bursts: 0,
+            profile: 0,
             frames: 600,
             frame_every: 4,
             size: 1080,
@@ -333,6 +336,7 @@ impl Cfg {
             "replay" => self.replay = Some(v.to_string()),
             "replay_during" => self.replay_during = u()? != 0,
             "replay_bursts" => self.replay_bursts = u()?,
+            "profile" => self.profile = u()?,
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
             "size" => self.size = u()?,
@@ -433,6 +437,7 @@ pub struct Engine {
     field_next: wgpu::Buffer,
     delta: wgpu::Buffer,
     stats: wgpu::Buffer,
+    jobs: wgpu::Buffer,
     genomes: Vec<wgpu::Buffer>,
     bind: wgpu::BindGroup,
     p_seed: wgpu::ComputePipeline,
@@ -440,6 +445,7 @@ pub struct Engine {
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
     p_divide: wgpu::ComputePipeline,
+    p_copy: wgpu::ComputePipeline,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -495,6 +501,8 @@ impl Engine {
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
         let stats = storage_init(device, queue, "stats", &[], STATS as u64 * 4);
+        // division jobs: count + 3 pad, then 4 words per job (MAX_JOBS in the shader)
+        let jobs = storage_init(device, queue, "jobs", &[], (4 + 16384 * 4) * 4);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("neural-params"),
             size: std::mem::size_of::<Params>() as u64,
@@ -504,7 +512,7 @@ impl Engine {
 
         let vis = wgpu::ShaderStages::COMPUTE;
         let mut entries = vec![uniform_entry(0, vis)];
-        for b in 1..16u32 {
+        for b in 1..17u32 {
             entries.push(storage_entry(b, b == 4, vis));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("neural"), entries: &entries });
@@ -521,6 +529,7 @@ impl Engine {
         for (b, g) in genomes.iter().enumerate() {
             be.push(wgpu::BindGroupEntry { binding: 8 + b as u32, resource: g.as_entire_binding() });
         }
+        be.push(wgpu::BindGroupEntry { binding: 16, resource: jobs.as_entire_binding() });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("neural"), layout: &layout, entries: &be });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("neural"),
@@ -543,6 +552,7 @@ impl Engine {
         let p_spawn = mk("spawn");
         let p_agents = mk("agents");
         let p_divide = mk("divide");
+        let p_copy = mk("divide_copy");
         let world = World::new(&cfg);
         let mut eng = Self {
             gpu,
@@ -558,6 +568,7 @@ impl Engine {
             field_next,
             delta,
             stats,
+            jobs,
             genomes,
             bind,
             p_seed,
@@ -565,6 +576,7 @@ impl Engine {
             p_spawn,
             p_agents,
             p_divide,
+            p_copy,
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
@@ -688,44 +700,133 @@ impl Engine {
         self.gpu.queue.submit([enc.finish()]);
     }
 
+    /// One tick's commands. With a query set, pass k writes timestamps 2k (start) and 2k+1 (end):
+    /// 0 field, 1 spawn, 2 agents, 3 divide, 4 genome copies.
+    fn encode_tick(&self, enc: &mut wgpu::CommandEncoder, qs: Option<&wgpu::QuerySet>) {
+        let cells = self.cfg.res * self.cfg.res;
+        let fbytes = cells as u64 * (F as u64 + 1) * 4;
+        let desc = |k: u32| wgpu::ComputePassDescriptor {
+            label: None,
+            timestamp_writes: qs.map(|q| wgpu::ComputePassTimestampWrites {
+                query_set: q,
+                beginning_of_pass_write_index: Some(2 * k),
+                end_of_pass_write_index: Some(2 * k + 1),
+            }),
+        };
+        enc.clear_buffer(&self.stats, 0, None);
+        enc.clear_buffer(&self.jobs, 0, Some(16));
+        {
+            let mut pass = enc.begin_compute_pass(&desc(0));
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_field);
+            pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+        enc.clear_buffer(&self.delta, 0, None);
+        if self.cfg.spawn_n > 0 {
+            let mut pass = enc.begin_compute_pass(&desc(1));
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_spawn);
+            // one workgroup per spawn attempt
+            pass.dispatch_workgroups(self.cfg.spawn_n, 1, 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&desc(2));
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_agents);
+            // One workgroup per slot (the shader's index is y * 65535 + x).
+            pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+        }
+        {
+            let mut pass = enc.begin_compute_pass(&desc(3));
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_divide);
+            pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
+        }
+        {
+            // genome copies for this tick's divisions (workgroups loop over the job list)
+            let mut pass = enc.begin_compute_pass(&desc(4));
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_copy);
+            pass.dispatch_workgroups(256, 1, 1);
+        }
+    }
+
+    /// Time n ticks: wall clock with the normal pipelining, then GPU timestamps per kernel
+    /// (each tick submitted and waited on alone, so the per-tick gap shows CPU/submit overhead).
+    pub fn profile(&mut self, n: u32) -> String {
+        let t0 = Instant::now();
+        self.step(n);
+        let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let wall = t0.elapsed().as_secs_f64() * 1e3 / n as f64;
+        let device = &self.gpu.device;
+        if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            return format!("profile: {wall:.3} ms/tick wall ({:.0} t/s); no GPU timestamps on this device", 1e3 / wall);
+        }
+        let qs = device.create_query_set(&wgpu::QuerySetDescriptor { label: Some("prof"), ty: wgpu::QueryType::Timestamp, count: 10 });
+        let resolve = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prof-resolve"),
+            size: 80,
+            usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let back = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prof-back"),
+            size: 80 * n as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let t1 = Instant::now();
+        for t in 0..n {
+            self.tick += 1;
+            self.gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
+            let mut enc = device.create_command_encoder(&Default::default());
+            self.encode_tick(&mut enc, Some(&qs));
+            enc.resolve_query_set(&qs, 0..10, &resolve, 0);
+            enc.copy_buffer_to_buffer(&resolve, 0, &back, 80 * t as u64, 80);
+            let idx = self.gpu.queue.submit([enc.finish()]);
+            let _ = device.poll(wgpu::PollType::Wait { submission_index: idx, timeout: None });
+        }
+        let synced = t1.elapsed().as_secs_f64() * 1e3 / n as f64;
+        let slice = back.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let ts: Vec<u64> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
+        back.unmap();
+        let ns = self.gpu.queue.get_timestamp_period() as f64 / 1e6; // -> ms
+        let mut k = [0f64; 5];
+        let mut span = 0f64;
+        for t in 0..n as usize {
+            let q = &ts[t * 10..t * 10 + 10];
+            for (p, kk) in k.iter_mut().enumerate() {
+                if q[2 * p + 1] > q[2 * p] {
+                    *kk += (q[2 * p + 1] - q[2 * p]) as f64 * ns / n as f64;
+                }
+            }
+            span += (q[9].saturating_sub(q[0])) as f64 * ns / n as f64;
+        }
+        format!(
+            "profile over {n} ticks (pop {}): wall {wall:.3} ms/tick ({:.0} t/s pipelined), {synced:.3} ms/tick submitted one by one\n  GPU per tick: field {:.3}  spawn {:.3}  agents {:.3}  divide {:.3}  copy {:.3}  first-start..last-end {:.3} ms",
+            self.stats().alive,
+            1e3 / wall,
+            k[0],
+            k[1],
+            k[2],
+            k[3],
+            k[4],
+            span
+        )
+    }
+
     pub fn step(&mut self, n: u32) {
         let device = &self.gpu.device;
         let queue = &self.gpu.queue;
-        let cells = self.cfg.res * self.cfg.res;
-        let fbytes = cells as u64 * (F as u64 + 1) * 4;
         let mut pending: Option<wgpu::SubmissionIndex> = None;
         for t in 0..n {
             self.tick += 1;
             queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
             let mut enc = device.create_command_encoder(&Default::default());
-            enc.clear_buffer(&self.stats, 0, None);
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_field);
-                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
-            }
-            enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
-            enc.clear_buffer(&self.delta, 0, None);
-            if self.cfg.spawn_n > 0 {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_spawn);
-                pass.dispatch_workgroups(self.cfg.spawn_n.div_ceil(64), 1, 1);
-            }
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_agents);
-                // One workgroup per slot (the shader's index is y * 65535 + x).
-                pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
-            }
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_divide);
-                pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
-            }
+            self.encode_tick(&mut enc, None);
             let idx = queue.submit([enc.finish()]);
             if t % 16 == 15 {
                 if let Some(p) = pending.take() {
@@ -1603,6 +1704,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         }
     }
     println!("ran {} ticks in {:.1}s", cfg.ticks, t0.elapsed().as_secs_f32());
+    if cfg.profile > 0 {
+        println!("{}", eng.profile(cfg.profile));
+    }
     if let Some(path) = &cfg.save {
         eng.save(path)?;
         println!("saved {path}");

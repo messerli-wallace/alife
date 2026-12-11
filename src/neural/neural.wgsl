@@ -79,6 +79,10 @@ struct Particle {
 @group(0) @binding(13) var<storage, read_write> g5: array<u32>;
 @group(0) @binding(14) var<storage, read_write> g6: array<u32>;
 @group(0) @binding(15) var<storage, read_write> g7: array<u32>;
+// Division jobs for this tick: [0] = count, then (parent, child, key, sigma bits) per job.
+// `divide` decides and records; `divide_copy` copies the genomes with many threads each.
+@group(0) @binding(16) var<storage, read_write> jobs: array<atomic<u32>>;
+const MAX_JOBS: u32 = 16384u;
 
 // --- genome storage: slots are spread over 8 buffers (a binding caps at 2 GB) ---
 fn gw(slot: u32, w: u32) -> u32 {
@@ -195,7 +199,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
-fn make_random(slot: u32, key: u32) {
+fn random_particle(key: u32) -> Particle {
   var pt: Particle;
   pt.pos = vec2f(rnd(key ^ 0x1u), rnd(key ^ 0x2u)) * 1.96 - vec2f(0.98);
   pt.vel = vec2f(0.0);
@@ -203,8 +207,20 @@ fn make_random(slot: u32, key: u32) {
   pt.age = 1u;
   pt.alive = 1u;
   pt.colour = 0xff808080u;
+  return pt;
+}
+
+fn make_random(slot: u32, key: u32) {
+  for (var w = 0u; w < GW; w++) { random_word(slot, key, w); }
+  for (var j = 0u; j < NL * H; j++) { hidden[slot * NL * H + j] = 0.0; }
+  for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
+  particles[slot] = random_particle(key);
+}
+
+// Genome word w of a random particle (depends only on key and w, so any thread can write it).
+fn random_word(slot: u32, key: u32, w: u32) {
   let wscale = p.init_w / sqrt(f32(NIN) * 0.5);
-  for (var w = 0u; w < GW; w++) {
+  {
     let k = pcg(key ^ (w * 0x9E3779B9u));
     var a = rnd(k) * 2.0 - 1.0;
     var b = rnd(k ^ 0x5bd1e995u) * 2.0 - 1.0;
@@ -250,9 +266,6 @@ fn make_random(slot: u32, key: u32) {
     }
     gw_set(slot, w, pack2x16float(vec2f(a, b)));
   }
-  for (var j = 0u; j < NL * H; j++) { hidden[slot * NL * H + j] = 0.0; }
-  for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
-  particles[slot] = pt;
 }
 
 @compute @workgroup_size(64)
@@ -262,16 +275,25 @@ fn seed_pass(@builtin(global_invocation_id) gid: vec3u) {
   make_random(i, pcg(i * 0x27D4EB2Fu ^ p.seed * 0x85EBCA6Bu));
 }
 
+// One 64-thread workgroup per spawn attempt; the threads share the genome writes.
+var<workgroup> s_alive: u32;
 @compute @workgroup_size(64)
-fn spawn(@builtin(global_invocation_id) gid: vec3u) {
-  let j = gid.x;
+fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
+  let j = wid.x;
   if (j >= p.spawn_n) { return; }
   // Distinct slots within a tick: base + j * stride, stride * spawn_n < n.
   let stride = max(p.n / max(p.spawn_n, 1u), 1u);
   let slot = (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * stride) % p.n;
-  if (particles[slot].alive != 0u) { return; }
-  make_random(slot, pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed));
-  atomicAdd(&stats[3], 1u);
+  if (l == 0u) { s_alive = particles[slot].alive; }
+  if (workgroupUniformLoad(&s_alive) != 0u) { return; }
+  let key = pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed);
+  for (var w = l; w < GW; w += 64u) { random_word(slot, key, w); }
+  for (var k = l; k < NL * H; k += 64u) { hidden[slot * NL * H + k] = 0.0; }
+  if (l < ACT) { act[slot * ACT + l] = 0.0; }
+  if (l == 0u) {
+    particles[slot] = random_particle(key);
+    atomicAdd(&stats[3], 1u);
+  }
 }
 
 // --- agents: absorb, move, think, write, live or die ----------------------------
@@ -654,6 +676,9 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   let q = clamp(tr1.x, 0.0, 8.0);
   let e = pt.energy - p.div_cost - p.fid_cost * q;
   if (e <= 0.0) { return; }
+  // Room in this tick's job list? (16k divisions per tick; beyond that, wait a tick.)
+  let jn = atomicAdd(&jobs[0], 1u);
+  if (jn >= MAX_JOBS) { return; }
   let share = act[i * ACT + 1u];
   pt.energy = e * (1.0 - share);
   let sigma = p.mut_scale * exp2(-q);
@@ -667,8 +692,36 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   c.age = 0u;
   c.alive = 1u;
   c.colour = pt.colour;
+  particles[i] = pt;
+  particles[child] = c;
+  atomicAdd(&stats[1], 1u);
+  let jb = 4u + jn * 4u;
+  atomicStore(&jobs[jb], i);
+  atomicStore(&jobs[jb + 1u], child);
+  atomicStore(&jobs[jb + 2u], r0);
+  atomicStore(&jobs[jb + 3u], bitcast<u32>(sigma));
+}
 
-  for (var w = 0u; w < GW; w++) {
+// Copy (with mutation) the genomes of this tick's divisions: one 256-thread workgroup per job
+// (looping if there are more jobs than workgroups), each thread a stride of words.
+@compute @workgroup_size(256)
+fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: vec3u,
+               @builtin(local_invocation_index) l: u32) {
+  let n = min(atomicLoad(&jobs[0]), MAX_JOBS);
+  for (var j = wid.x; j < n; j += nw.x) {
+    let jb = 4u + j * 4u;
+    let i = atomicLoad(&jobs[jb]);
+    let child = atomicLoad(&jobs[jb + 1u]);
+    let r0 = atomicLoad(&jobs[jb + 2u]);
+    let sigma = bitcast<f32>(atomicLoad(&jobs[jb + 3u]));
+    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w); }
+    for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = 0.0; }
+    if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
+  }
+}
+
+fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32) {
+  {
     let v = unpack2x16float(gw(i, w));
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
     var a = mutate(v.x, kw, sigma);
@@ -692,10 +745,4 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     }
     gw_set(child, w, pack2x16float(vec2f(a, b)));
   }
-  for (var j = 0u; j < NL * H; j++) { hidden[child * NL * H + j] = 0.0; }
-  for (var j = 0u; j < ACT; j++) { act[child * ACT + j] = act[i * ACT + j]; }
-  act[child * ACT] = 0.0;
-  particles[i] = pt;
-  particles[child] = c;
-  atomicAdd(&stats[1], 1u);
 }
