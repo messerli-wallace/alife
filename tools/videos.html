@@ -13,44 +13,127 @@
   main { max-width: 1100px; margin: 0 auto; padding: 14px 16px 40px; }
   #player { background: #000; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   video { display: block; width: 100%; max-height: 78vh; background: #000; }
-  #now { padding: 8px 2px 18px; }
+  #now { padding: 8px 2px 14px; }
   #now .name { font-weight: 600; }
   #now .sub { color: var(--dim); font-size: 13px; }
-  input#q { width: 100%; box-sizing: border-box; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; font: inherit; margin-bottom: 10px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .bar input, .bar select { background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; }
+  .bar input[type=search] { flex: 1 1 220px; min-width: 0; }
+  .bar label { color: var(--dim); font-size: 12px; display: flex; align-items: center; gap: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { background: var(--panel); color: var(--dim); border: 0; padding: 7px 11px; font: inherit; cursor: pointer; }
+  .seg button + button { border-left: 1px solid var(--line); }
+  .seg button.on { color: var(--text); background: #16203a; }
+  #chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  #chips button { background: var(--panel); color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font: 12px system-ui, sans-serif; cursor: pointer; }
+  #chips button.on { color: var(--text); border-color: var(--accent); }
+  #chips button span { opacity: .6; margin-left: 4px; }
+  #count { color: var(--dim); font-size: 12px; margin-left: auto; }
+  #reset { background: none; border: 0; color: var(--accent); cursor: pointer; font: 12px system-ui, sans-serif; padding: 0; }
   ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px; }
   li { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
   li:hover { border-color: #33405a; }
   li.on { border-color: var(--accent); }
   li .name { font-weight: 600; word-break: break-word; }
   li .sub { color: var(--dim); font-size: 12px; }
+  li .tag { display: inline-block; font-size: 11px; color: var(--dim); border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; margin-left: 6px; font-weight: 400; }
   .empty { color: var(--dim); padding: 20px 0; }
 </style>
 </head>
 <body>
-<header><b>alife videos</b><a href="replay" title="the interactive viewer: zoom and pan around a recording (large downloads)">interactive replays ↗</a></header>
+<header><b>alife videos</b><a href="replay" title="the interactive viewer: zoom and pan around a recording (large downloads)">interactive replays &#8599;</a></header>
 <main>
   <div id="player"><video id="v" controls playsinline preload="metadata"></video></div>
   <div id="now"><div class="name">pick a video below</div><div class="sub"></div></div>
-  <input id="q" type="search" placeholder="filter videos…">
+
+  <div class="bar">
+    <input id="q" type="search" placeholder="search names and labels&hellip;">
+    <label>sort
+      <select id="sort">
+        <option value="new">newest first</option>
+        <option value="old">oldest first</option>
+        <option value="name">name</option>
+        <option value="big">largest</option>
+      </select>
+    </label>
+  </div>
+  <div class="bar">
+    <div class="seg" id="view">
+      <button data-v="all" class="on">all</button><button data-v="whole">whole world</button><button data-v="zoom">zoomed</button>
+    </div>
+    <div class="seg" id="when">
+      <button data-v="all" class="on">any time</button><button data-v="1">today</button><button data-v="3">3 days</button><button data-v="7">week</button>
+    </div>
+    <span id="count"></span>
+    <button id="reset">clear filters</button>
+  </div>
+  <div id="chips"></div>
   <ul id="list"></ul>
 </main>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
+const DOT = " · ";
 let vids = [], cur = null;
+const st = { q: "", sort: "new", view: "all", when: "all", exp: new Set() };
 
 function label(x) { return x.meta && x.meta.label ? x.meta.label : ""; }
+function isZoom(x) { return /-zoom\.mp4$/.test(x.name); }
+// experiment = the name without the world prefix, seed and zoom suffix: m011-puregate-s1-zoom -> puregate
+function exp(x) {
+  let n = x.name.replace(/\.mp4$/, "").replace(/-zoom$/, "").replace(/-s\d+$/, "");
+  const m = n.match(/^m\d+-(.+)$/);
+  return m ? m[1] : n;
+}
+function when(x) { return new Date(x.modified.replace(" ", "T")); }
+
+function chips() {
+  const counts = new Map();
+  for (const x of vids) counts.set(exp(x), (counts.get(exp(x)) || 0) + 1);
+  // newest experiments first, the order they were made in
+  const order = [...new Set(vids.map(exp))];
+  $("chips").innerHTML = "";
+  for (const e of order) {
+    const b = document.createElement("button");
+    b.className = st.exp.has(e) ? "on" : "";
+    b.innerHTML = `<span></span>`;
+    b.prepend(e);
+    b.querySelector("span").textContent = counts.get(e);
+    b.title = "click to show only this experiment; click more to add";
+    b.onclick = () => { st.exp.has(e) ? st.exp.delete(e) : st.exp.add(e); save(); chips(); show(); };
+    $("chips").append(b);
+  }
+}
+
+function filtered() {
+  const q = st.q.toLowerCase();
+  const now = Date.now();
+  let items = vids.filter(x =>
+    (!q || (x.name + " " + label(x)).toLowerCase().includes(q)) &&
+    (st.view === "all" || (st.view === "zoom") === isZoom(x)) &&
+    (st.when === "all" || now - when(x) < +st.when * 864e5) &&
+    (!st.exp.size || st.exp.has(exp(x))));
+  const idx = new Map(vids.map((x, i) => [x.name, i]));  // server order = newest first
+  const cmp = {
+    new: (a, b) => idx.get(a.name) - idx.get(b.name),
+    old: (a, b) => idx.get(b.name) - idx.get(a.name),
+    name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
+    big: (a, b) => b.mb - a.mb,
+  }[st.sort];
+  return items.sort(cmp);
+}
 
 function show() {
-  const q = $("q").value.toLowerCase();
-  const items = vids.filter(x => !q || (x.name + " " + label(x)).toLowerCase().includes(q));
-  $("list").innerHTML = items.length ? "" : `<div class="empty">no videos</div>`;
+  const items = filtered();
+  $("count").textContent = `${items.length} of ${vids.length}`;
+  $("list").innerHTML = items.length ? "" : `<div class="empty">no videos match</div>`;
   for (const x of items) {
     const li = document.createElement("li");
     li.className = x.name === cur ? "on" : "";
     li.innerHTML = `<div class="name"></div><div class="sub"></div>`;
     li.querySelector(".name").textContent = x.name.replace(/\.mp4$/, "");
-    li.querySelector(".sub").textContent = [label(x), x.modified, `${x.mb} MB`].filter(Boolean).join(" · ");
+    if (isZoom(x)) { const t = document.createElement("span"); t.className = "tag"; t.textContent = "zoom"; li.querySelector(".name").append(t); }
+    li.querySelector(".sub").textContent = [label(x), x.modified, `${x.mb} MB`].filter(Boolean).join(DOT);
     li.onclick = () => { pick(x, true); window.scrollTo({ top: 0, behavior: "smooth" }); };
     $("list").append(li);
   }
@@ -62,17 +145,42 @@ function pick(x, play) {
   v.src = `video/${encodeURIComponent(x.name)}`;
   if (play) v.play().catch(() => {});
   $("now").querySelector(".name").textContent = x.name.replace(/\.mp4$/, "");
-  $("now").querySelector(".sub").textContent = [label(x), x.modified, `${x.mb} MB`].filter(Boolean).join(" · ");
+  $("now").querySelector(".sub").textContent = [label(x), x.modified, `${x.mb} MB`].filter(Boolean).join(DOT);
   history.replaceState(null, "", `?v=${encodeURIComponent(x.name)}`);
   show();
 }
 
-$("q").oninput = show;
+// filters are remembered on this device, except search; sort is always reset to newest on load
+function save() { localStorage.setItem("vidfilters", JSON.stringify({ view: st.view, when: st.when, exp: [...st.exp] })); }
+function load() {
+  try {
+    const s = JSON.parse(localStorage.getItem("vidfilters") || "{}");
+    if (s.view) st.view = s.view;
+    if (s.when) st.when = s.when;
+    if (s.exp) st.exp = new Set(s.exp);
+  } catch {}
+}
+function segs() {
+  for (const [id, key] of [["view", "view"], ["when", "when"]])
+    for (const b of $(id).querySelectorAll("button")) {
+      b.className = b.dataset.v === st[key] ? "on" : "";
+      b.onclick = () => { st[key] = b.dataset.v; save(); segs(); show(); };
+    }
+}
+
+$("q").oninput = () => { st.q = $("q").value; show(); };
+$("sort").onchange = () => { st.sort = $("sort").value; show(); };
+$("reset").onclick = () => {
+  Object.assign(st, { q: "", sort: "new", view: "all", when: "all", exp: new Set() });
+  $("q").value = ""; $("sort").value = "new"; save(); segs(); chips(); show();
+};
+
 (async () => {
   try { vids = await (await fetch("api/videos")).json(); } catch { vids = []; }
+  load(); segs(); chips();
   const want = new URLSearchParams(location.search).get("v");
-  const first = vids.find(x => x.name === want) || vids[0];
-  if (first) pick(first, false); else show();   // newest is cued, not played
+  const first = vids.find(x => x.name === want) || filtered()[0] || vids[0];
+  if (first) pick(first, false); else show();   // the newest is cued, not played
 })();
 </script>
 </body>
