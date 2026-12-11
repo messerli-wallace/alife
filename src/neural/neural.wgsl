@@ -44,6 +44,8 @@ override FIELD_COMPETE: bool = false;
 override WRITE_FRAC: bool = false;
 override PUSH_ABSORB: bool = false;
 override NO_ECAP: bool = false;
+// Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
+override WRITE_FORCE: bool = false;
 const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
@@ -685,7 +687,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       }
     }
     if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
-  } else if (wgate > 0.5) {
+  } else if (wgate > 0.5 || WRITE_FORCE) {
     if (p.signals != 0u) {
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));

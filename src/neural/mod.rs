@@ -157,6 +157,8 @@ pub struct Cfg {
     pub push_absorb: f32,
     /// 0 = no energy cap (default: 8 x div_min).
     pub e_cap: f32,
+    /// Probe: 1 = the write gate is always open (the net still sets the amount and the aim).
+    pub write_force: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -305,6 +307,7 @@ impl Default for Cfg {
             write_frac: 0.0,
             push_absorb: 0.0,
             e_cap: 1.0,
+            write_force: 0.0,
         }
     }
 }
@@ -376,6 +379,7 @@ impl Cfg {
             "write_frac" => self.write_frac = f()?,
             "push_absorb" => self.push_absorb = f()?,
             "e_cap" => self.e_cap = f()?,
+            "write_force" => self.write_force = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -608,6 +612,7 @@ impl Engine {
             ("SENSE_CH", if cfg.sense_ch != 0.0 { 1.0 } else { 0.0 }),
             ("WRITE_FRAC", if cfg.write_frac != 0.0 { 1.0 } else { 0.0 }),
             ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
+            ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
