@@ -452,7 +452,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (p.crowd_share == 2u && take > 1e-6) {
     let di = p.res * p.res * (F + 1u) + ci * F + c;
     atomicAdd(&delta[di], fx(take));
-    take *= min(1.0, val * 0.5 / max(field[di], 1e-9));
+    // against what this grid cell really holds (removal goes to this cell, not the
+    // interpolated value), so a crowd can never take more than is there
+    let have = field[ci * F + c];
+    take = min(take, have * 0.25) * min(1.0, have * 0.5 / max(field[di], 1e-9));
   }
   var de = 0.0;
   if (take > 1e-6) {

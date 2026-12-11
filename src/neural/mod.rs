@@ -744,7 +744,7 @@ impl Engine {
             pass.set_pipeline(&self.p_field);
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
         }
-        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, cells as u64 * (F as u64 + 1) * 4);
+        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, self.field.size());
         self.gpu.queue.submit([enc.finish()]);
     }
 
@@ -752,7 +752,7 @@ impl Engine {
     /// 0 field, 1 spawn, 2 agents, 3 divide, 4 genome copies.
     fn encode_tick(&self, enc: &mut wgpu::CommandEncoder, qs: Option<&wgpu::QuerySet>) {
         let cells = self.cfg.res * self.cfg.res;
-        let fbytes = cells as u64 * (F as u64 + 1) * 4;
+        let fbytes = self.field.size(); // channels, head count and (crowd_share 2) demand
         let desc = |k: u32| wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: qs.map(|q| wgpu::ComputePassTimestampWrites {
