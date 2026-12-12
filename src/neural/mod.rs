@@ -742,6 +742,8 @@ impl Engine {
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
+            // all genomes in one buffer: gw()/gw_set() skip the buffer switch and division
+            ("ONE_GBUF", if nbuf == 1 { 1.0 } else { 0.0 }),
         ];
         let mk = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

@@ -167,7 +167,12 @@ struct Particle {
 const MAX_JOBS: u32 = 16384u;
 
 // --- genome storage: slots are spread over 8 buffers (a binding caps at 2 GB) ---
+// One genome buffer (the usual case up to ~90k slots): plain indexing, no switch or division,
+// so the compiler can issue the weight loads of a loop together.
+override ONE_GBUF: bool = false;
+
 fn gw(slot: u32, w: u32) -> u32 {
+  if (ONE_GBUF) { return g0[slot * GW + w]; }
   let b = slot / p.per_buf;
   let o = (slot - b * p.per_buf) * GW + w;
   switch b {
@@ -183,6 +188,7 @@ fn gw(slot: u32, w: u32) -> u32 {
 }
 
 fn gw_set(slot: u32, w: u32, v: u32) {
+  if (ONE_GBUF) { g0[slot * GW + w] = v; return; }
   let b = slot / p.per_buf;
   let o = (slot - b * p.per_buf) * GW + w;
   switch b {
@@ -236,6 +242,10 @@ fn fx(v: f32) -> i32 { return i32(round(v * FIX)); }
 fn put(g: vec2f, c: u32, amount: f32) {
   let i = vec2i(round(g));
   atomicAdd(&delta[cidx(i.x, i.y) * F + c], fx(amount));
+}
+
+fn flush_delta(g: vec2f, c: u32, v: i32) {
+  if (v != 0) { let i = vec2i(round(g)); atomicAdd(&delta[cidx(i.x, i.y) * F + c], v); }
 }
 
 fn pack(rgb: vec3f) -> u32 {
@@ -513,6 +523,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let c = l;
 
   let g = grid_of(pt.pos);
+  // This lane's field deposits/removals all go to one address (own square, channel c): sum them
+  // here and add once at the end (integer sums, so the result is the same as separate atomics).
+  var dacc = 0i;
   let tr0 = unpack2x16float(gw(i, OFF_TRAIT));
   let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
   let range = 0.5 + sigm(tr0.x) * p.range_max;
@@ -611,7 +624,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   var de = 0.0;
   if (take > 1e-6) {
-    put(g, c, -take);
+    dacc += fx(-take);
     de = evc * take * p.absorb_eff;
     // --satiety H: a full cell gets less from food (poison still hurts in full); the food it takes
     // is used up either way, so eating while full wastes what hungry neighbours could have had.
@@ -741,7 +754,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (c < h_act) {
       var s = 0.0;
       let row = c * L1W;
-      for (var k = 0u; k < L1W; k++) {
+      // inputs past NIN + h_act are recurrent copies of inactive units (always 0): skip them
+      let kn = (NIN + h_act + 1u) / 2u;
+      for (var k = 0u; k < kn; k++) {
         let wv = unpack2x16float(gw(i, row + k));
         s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
       }
@@ -813,22 +828,31 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // (mean and sd from earlier ticks, kept by the CPU from stats 19..24).
     var gz = vec3f(0.0);
     if (p.colour_mode == 6u) {
-      var gp = vec3f(0.0);
-      for (var w = l; w < GW; w += 32u) {
-        let v = unpack2x16float(gw(i, w));
-        let h = pcg(w * 0x9E3779B9u + 0x51u);
-        let sa = vec3f(f32(h & 1u), f32((h >> 1u) & 1u), f32((h >> 2u) & 1u)) * 2.0 - 1.0;
-        let sb = vec3f(f32((h >> 3u) & 1u), f32((h >> 4u) & 1u), f32((h >> 5u) & 1u)) * 2.0 - 1.0;
-        gp += sa * v.x + sb * v.y;
-      }
-      workgroupBarrier();
-      s_red[l] = vec4f(gp, 0.0);
-      workgroupBarrier();
-      for (var s = 16u; s > 0u; s = s >> 1u) {
-        if (l < s) { s_red[l] += s_red[l + s]; }
+      // The projection only changes when the genome does: computed in a cell's first ticks (and
+      // after loading an old checkpoint, or every tick when genes can be swapped), then cached in
+      // the spare act slots 69..71.
+      var proj = vec3f(act[i * ACT + 69u], act[i * ACT + 70u], act[i * ACT + 71u]);
+      if (pt.age <= 1u || HGT || MERGE || all(proj == vec3f(0.0))) {
+        var gp = vec3f(0.0);
+        for (var w = l; w < GW; w += 32u) {
+          let v = unpack2x16float(gw(i, w));
+          let h = pcg(w * 0x9E3779B9u + 0x51u);
+          let sa = vec3f(f32(h & 1u), f32((h >> 1u) & 1u), f32((h >> 2u) & 1u)) * 2.0 - 1.0;
+          let sb = vec3f(f32((h >> 3u) & 1u), f32((h >> 4u) & 1u), f32((h >> 5u) & 1u)) * 2.0 - 1.0;
+          gp += sa * v.x + sb * v.y;
+        }
         workgroupBarrier();
+        s_red[l] = vec4f(gp, 0.0);
+        workgroupBarrier();
+        for (var s = 16u; s > 0u; s = s >> 1u) {
+          if (l < s) { s_red[l] += s_red[l + s]; }
+          workgroupBarrier();
+        }
+        proj = s_red[0].xyz * inverseSqrt(f32(2u * GW));
+        workgroupBarrier();
+        if (l < 3u) { act[i * ACT + 69u + l] = proj[l]; }
       }
-      let d = s_red[0].xyz * inverseSqrt(f32(2u * GW)) - p.gnorm[0].xyz;
+      let d = proj - p.gnorm[0].xyz;
       gz = d * p.gnorm[1].xyz;
       workgroupBarrier();
       if (l == 0u) {
@@ -914,11 +938,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     e -= amt;
     if (sa > 0.0) {
       let dep = sa * amt * p.write_eff;
-      if (dep > 1e-6) { put(g, c, dep); }
+      if (dep > 1e-6) { dacc += fx(dep); }
     } else {
       let rem = min(-sa * amt, val * 0.5);
       if (rem > 1e-6) {
-        put(g, c, -rem);
+        dacc += fx(-rem);
         atomicAdd(&stats[12], u32(rem * 100000.0));
       }
     }
@@ -928,14 +952,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
-      if (sig && aim * amt > 1e-6) { put(g, c, aim * amt); }
+      if (sig && aim * amt > 1e-6) { dacc += fx(aim * amt); }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else {
       var amt = min(wamt * p.write_max, max(e, 0.0));
       if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
       e -= amt;
       let dep = aim * amt * p.write_eff;
-      if (dep > 1e-6) { put(g, c, dep); wdep = dep; }
+      if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
   }
@@ -1004,14 +1028,15 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wdir = wx / s_red[0].x;
   }
   let waste = wdir * cost * p.excrete;
-  if (waste > 1e-7) { put(g, c, waste); }
+  if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
   if (AGE_DEATH && g_dk < AGE_DEATH_AT) { old = true; }
   if (e <= 0.0 || old) {
     // What a dying cell still holds spills into the field along its aim.
     let spill = wdir * max(e, 0.0) * p.write_eff;
-    if (spill > 1e-6) { put(g, c, spill); }
+    if (spill > 1e-6) { dacc += fx(spill); }
+    flush_delta(g, c, dacc);
     if (l != 0u) { return; }
     pt.alive = 0u;
     pt.age = 0u;
@@ -1020,6 +1045,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     atomicAdd(&stats[2], 1u);
     return;
   }
+  flush_delta(g, c, dacc);
   if (l != 0u) { return; }
   if (NO_ECAP) { pt.energy = e; } else { pt.energy = min(e, p.div_min * 8.0); }
   pt.pos = pos;
