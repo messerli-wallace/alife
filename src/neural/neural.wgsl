@@ -734,6 +734,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
     // now: its 32 absorb gates, centred and projected by fixed random signs onto a hue.
     var behc = vec3f(0.5);
+    var intake = 0.0;
     if (p.colour_mode == 4u || p.colour_mode == 5u) {
       let sb = vec2f(f32(pcg(c * 0x27D4EB2Fu + 5u) & 1u), f32(pcg(c * 0x165667B1u + 7u) & 1u)) * 2.0 - 1.0;
       var gv = act[i * ACT + 36u + c] - 0.5;
@@ -743,6 +744,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         workgroupBarrier(); s_red[l] = vec4f(take, 0.0, 0.0, 0.0); workgroupBarrier();
         for (var s = 16u; s > 0u; s = s >> 1u) { if (l < s) { s_red[l] += s_red[l + s]; } workgroupBarrier(); }
         gv = take / max(s_red[0].x, 1e-9) - 1.0 / f32(F);
+        intake = s_red[0].x;
       }
       workgroupBarrier();
       s_red[l] = vec4f(sb * gv, abs(gv), 0.0);
@@ -782,7 +784,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         // With predation, biting is behaviour too: hard biters turn red.
         var bc = behc;
         if (PREDATION) { bc = mix(bc, vec3f(1.0, 0.08, 0.08), smoothstep(0.3, 0.9, act[i * ACT + 68u])); }
-        pt.colour = pack(bc * bright);
+        // mode 5: brightness = intake this tick (in units of 4x upkeep), not stored energy
+        var bb = bright;
+        if (p.colour_mode == 5u) { bb = 0.15 + 0.85 * clamp(intake / (4.0 * p.upkeep), 0.0, 1.0); }
+        pt.colour = pack(bc * bb);
       } else if (p.colour_mode == 3u) {
         // Chemistry colour, brightness strongly by energy: starving carpet dim, fed groups bright.
         let ef = clamp(e / p.div_min, 0.0, 1.0);
