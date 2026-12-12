@@ -129,6 +129,7 @@ struct Params {
   push_mode: u32, max_layers: u32, signals: u32, signal_cost: f32,
   signal_pull: f32, absorb_ctl: f32, age_rate: f32, gate_static: f32,
   signed_writes: f32, sense_ch: f32, season: f32, _q3: f32,
+  gnorm: array<vec4f, 2>,   // colour mode 6: population mean and 1/sd of the genome projection
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
@@ -807,6 +808,36 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       behc = mix(vec3f(0.6), vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094)), sat);
       workgroupBarrier();
     }
+    // Colour mode 6 (Fraser: "projection of genome ... normalised Vs the population"): the whole
+    // genome projected by fixed random signs onto 3 axes, then z-scored against the population
+    // (mean and sd from earlier ticks, kept by the CPU from stats 19..24).
+    var gz = vec3f(0.0);
+    if (p.colour_mode == 6u) {
+      var gp = vec3f(0.0);
+      for (var w = l; w < GW; w += 32u) {
+        let v = unpack2x16float(gw(i, w));
+        let h = pcg(w * 0x9E3779B9u + 0x51u);
+        let sa = vec3f(f32(h & 1u), f32((h >> 1u) & 1u), f32((h >> 2u) & 1u)) * 2.0 - 1.0;
+        let sb = vec3f(f32((h >> 3u) & 1u), f32((h >> 4u) & 1u), f32((h >> 5u) & 1u)) * 2.0 - 1.0;
+        gp += sa * v.x + sb * v.y;
+      }
+      workgroupBarrier();
+      s_red[l] = vec4f(gp, 0.0);
+      workgroupBarrier();
+      for (var s = 16u; s > 0u; s = s >> 1u) {
+        if (l < s) { s_red[l] += s_red[l + s]; }
+        workgroupBarrier();
+      }
+      let d = s_red[0].xyz * inverseSqrt(f32(2u * GW)) - p.gnorm[0].xyz;
+      gz = d * p.gnorm[1].xyz;
+      workgroupBarrier();
+      if (l == 0u) {
+        for (var k = 0u; k < 3u; k++) {
+          atomicAdd(&stats[19u + k], bitcast<u32>(i32(round(clamp(d[k], -1000.0, 1000.0) * 256.0))));
+          atomicAdd(&stats[22u + k], u32(min(d[k] * d[k] * 256.0, 1.0e6)));
+        }
+      }
+    }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
@@ -828,7 +859,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
-      if (p.colour_mode == 4u || p.colour_mode == 5u) {
+      if (p.colour_mode == 6u) {
+        pt.colour = pack(clamp(vec3f(0.5) + gz * 0.25, vec3f(0.0), vec3f(1.0)) * bright);
+      } else if (p.colour_mode == 4u || p.colour_mode == 5u) {
         // With predation, biting is behaviour too: hard biters turn red.
         var bc = behc;
         if (PREDATION) { bc = mix(bc, vec3f(1.0, 0.08, 0.08), smoothstep(0.3, 0.9, act[i * ACT + 68u])); }

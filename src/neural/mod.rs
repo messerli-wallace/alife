@@ -24,7 +24,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 19;
+const STATS: usize = 25; // 19..24: colour mode 6 genome-projection sums (centred, x256)
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -91,6 +91,7 @@ struct Params {
     sense_ch: f32,
     season: f32,
     _q: [f32; 1],
+    gnorm: [[f32; 4]; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
@@ -440,6 +441,12 @@ impl Cfg {
                     (self.push_absorb, self.e_cap, self.excrete) = (1.0, 0.0, 0.0);
                     (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.003);
                     (self.mut_rate, self.mut_scale, self.diff_min) = (0.2, 0.3, 0.001);
+                    // Audit 2026-12-12: heritable physics ("randomly evolved per particle"),
+                    // brains that can grow layers, and no brain cost (it prunes brains). Only
+                    // where earlier flags left the defaults, so explicit values win.
+                    self.brain_cost = 0.0;
+                    if self.phys == 0.0 { self.phys = 0.5; }
+                    if self.brain_layers == 1 { self.brain_layers = 3; }
                 }
             }
             "write_force" => self.write_force = f()?,
@@ -589,6 +596,8 @@ pub struct Engine {
     p_hgt_copy: wgpu::ComputePipeline,
     p_merge_pick: wgpu::ComputePipeline,
     p_merge_copy: wgpu::ComputePipeline,
+    /// colour mode 6: population mean (row 0) and 1/sd (row 1) of the genome projection
+    gnorm: [[f32; 4]; 2],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -784,6 +793,7 @@ impl Engine {
             p_hgt_copy,
             p_merge_pick,
             p_merge_copy,
+            gnorm: [[0.0; 4], [1.0, 1.0, 1.0, 0.0]],
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
@@ -892,6 +902,7 @@ impl Engine {
             sense_ch: c.sense_ch,
             season: c.season_at(tick),
             _q: [0.0; 1],
+            gnorm: self.gnorm,
             src,
             src_ch,
             diff,
@@ -1089,6 +1100,11 @@ impl Engine {
             let mut enc = device.create_command_encoder(&Default::default());
             self.encode_tick(&mut enc, None);
             let idx = queue.submit([enc.finish()]);
+            // Colour mode 6: re-centre and re-scale the genome projection against the population
+            // every 32 ticks (stats hold this tick's sums of d = proj - mean and d^2).
+            if self.cfg.colour_mode == 6 && (self.tick < 8 || self.tick % 32 == 0) {
+                self.gnorm = self.next_gnorm();
+            }
             if t % 16 == 15 {
                 if let Some(p) = pending.take() {
                     let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(p), timeout: None });
@@ -1128,6 +1144,21 @@ impl Engine {
             off += n;
         }
         out
+    }
+
+    fn next_gnorm(&self) -> [[f32; 4]; 2] {
+        let mut g = self.gnorm;
+        let raw = self.read(&self.stats);
+        let s: &[u32] = bytemuck::cast_slice(&raw);
+        let n = s[0].max(1) as f32;
+        for k in 0..3 {
+            let m1 = (s[19 + k] as i32) as f32 / 256.0 / n;
+            let m2 = s[22 + k] as f32 / 256.0 / n;
+            let sd = (m2 - m1 * m1).max(1e-8).sqrt();
+            g[0][k] += m1;
+            g[1][k] = 1.0 / sd;
+        }
+        g
     }
 
     pub fn stats(&self) -> Stats {
