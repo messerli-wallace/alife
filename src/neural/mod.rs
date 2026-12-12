@@ -179,6 +179,8 @@ pub struct Cfg {
     pub merge: f32,
     /// Evolved ageing death: die when the net has faded below this (needs --age-rate); 0 = off.
     pub age_death: f32,
+    /// Write recoil: writing channel c pushes the writer the opposite way to absorbing it; 0 = off.
+    pub recoil: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -336,6 +338,7 @@ impl Default for Cfg {
             hgt_len: 64,
             merge: 0.0,
             age_death: 0.0,
+            recoil: 0.0,
         }
     }
 }
@@ -438,6 +441,7 @@ impl Cfg {
             "hgt_len" => self.hgt_len = f()? as u32,
             "merge" => self.merge = f()?,
             "age_death" => self.age_death = f()?,
+            "recoil" => self.recoil = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -705,6 +709,8 @@ impl Engine {
             ("MERGE", if cfg.merge > 0.0 { 1.0 } else { 0.0 }),
             ("AGE_DEATH", if cfg.age_death > 0.0 { 1.0 } else { 0.0 }),
             ("AGE_DEATH_AT", if cfg.age_death > 0.0 { cfg.age_death as f64 } else { 0.05 }),
+            ("RECOIL", if cfg.recoil > 0.0 { 1.0 } else { 0.0 }),
+            ("RECOIL_K", if cfg.recoil > 0.0 { cfg.recoil as f64 } else { 1.0 }),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),

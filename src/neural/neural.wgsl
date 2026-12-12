@@ -82,6 +82,11 @@ const MAX_HGT: u32 = 16384u;
 // fades as exp(-rate * age) at a heritable rate; it dies once the net has faded below AGE_DEATH_AT.
 override AGE_DEATH: bool = false;
 override AGE_DEATH_AT: f32 = 0.05;
+// Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
+// (-push/pull gene × the channel's gradient direction × tanh(written × push_scale × 5 × K)). The
+// writer gets a steering lever of its own, separate from eating; nothing else changes.
+override RECOIL: bool = false;
+override RECOIL_K: f32 = 1.0;
 override MERGE: bool = false;
 override MERGE_P: f32 = 0.0;
 override MRG_JOBS: u32 = 0u;     // jobs-buffer offset of the merge jobs (2 words each)
@@ -786,6 +791,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   // Write: spend energy, deposit it into the field along the aim.
+  var wdep = 0.0;   // what lane c wrote this tick (for --recoil)
   if (wgate > 0.5 && p.signed_writes != 0.0 && p.signals == 0u) {
     let amt = min(wamt * p.write_max, max(e, 0.0));
     e -= amt;
@@ -812,9 +818,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
       e -= amt;
       let dep = aim * amt * p.write_eff;
-      if (dep > 1e-6) { put(g, c, dep); }
+      if (dep > 1e-6) { put(g, c, dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
+  }
+  if (RECOIL) {
+    var rp = vec2f(0.0);
+    let gl = length(vec2f(gx, gy));
+    if (wdep > 0.0 && gl > 1e-12) {
+      rp = -select(pv.x, pv.y, odd) * (vec2f(gx, gy) / gl) * tanh(wdep * p.push_scale * 5.0 * RECOIL_K);
+    }
+    workgroupBarrier();
+    s_red[l] = vec4f(rp, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    acc += s_red[0].xy;
+    workgroupBarrier();
   }
   // Move: only the field moves a particle. (Every lane computes the same
   // motion and energy; lane 0 alone stores them.)
