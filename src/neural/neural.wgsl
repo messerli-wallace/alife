@@ -734,9 +734,16 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
     // now: its 32 absorb gates, centred and projected by fixed random signs onto a hue.
     var behc = vec3f(0.5);
-    if (p.colour_mode == 4u) {
+    if (p.colour_mode == 4u || p.colour_mode == 5u) {
       let sb = vec2f(f32(pcg(c * 0x27D4EB2Fu + 5u) & 1u), f32(pcg(c * 0x165667B1u + 7u) & 1u)) * 2.0 - 1.0;
-      let gv = act[i * ACT + 36u + c] - 0.5;
+      var gv = act[i * ACT + 36u + c] - 0.5;
+      // Colour mode 5: colour = what the cell actually took in this tick (its diet in context),
+      // so two cells of one lineage look different if one sits where other food arrives.
+      if (p.colour_mode == 5u) {
+        workgroupBarrier(); s_red[l] = vec4f(take, 0.0, 0.0, 0.0); workgroupBarrier();
+        for (var s = 16u; s > 0u; s = s >> 1u) { if (l < s) { s_red[l] += s_red[l + s]; } workgroupBarrier(); }
+        gv = take / max(s_red[0].x, 1e-9) - 1.0 / f32(F);
+      }
       workgroupBarrier();
       s_red[l] = vec4f(sb * gv, abs(gv), 0.0);
       workgroupBarrier();
@@ -771,7 +778,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
-      if (p.colour_mode == 4u) {
+      if (p.colour_mode == 4u || p.colour_mode == 5u) {
         // With predation, biting is behaviour too: hard biters turn red.
         var bc = behc;
         if (PREDATION) { bc = mix(bc, vec3f(1.0, 0.08, 0.08), smoothstep(0.3, 0.9, act[i * ACT + 68u])); }

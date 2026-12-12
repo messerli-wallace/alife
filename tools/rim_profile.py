@@ -53,6 +53,7 @@ def main():
     ap.add_argument("--min", type=int, default=50)
     a = ap.parse_args()
     fr = list(frames(a.alr))[-a.last:]
+    acc = {"d": [], "null": [], "half": [], "ne": 0, "nc": 0}
     edges = np.array([0, 0.25, 0.5, 0.75, 1.0, 9.0])
     tot = np.zeros(len(edges) - 1)
     cnt = np.zeros(len(edges) - 1)
@@ -73,11 +74,53 @@ def main():
             tot += np.bincount(idx, red[m], len(tot))
             cnt += np.bincount(idx, None, len(tot))
             nb += 1
+        rim_vs_null(xy, c, lab, n, a.grid, a.min, acc)
     prof = tot / np.maximum(cnt, 1)
     names = ["0-.25", ".25-.5", ".5-.75", ".75-1", ">1"]
     print(f"{Path(a.alr).stem}: {nb} body-frames, redness by radius  " +
           "  ".join(f"{nm} {v:.3f}" for nm, v in zip(names, prof)) +
           f"   edge-core {prof[3] - prof[0]:+.3f}")
+    if acc["d"]:
+        d, nl = np.mean(acc["d"]), np.mean(acc["null"])
+        print(f"  rim colour: edge cells {acc['ne']}, core cells {acc['nc']}, "
+              f"edge-vs-core colour distance {d:.4f}, shuffled {nl:.4f}, half-vs-half {np.mean(acc['half'] or [0]):.4f}, "
+              f"rim index {d / max(np.mean(acc['half'] or [0]), 1e-9):.2f}")
+        print(f"  brightness (energy): edge {np.mean(acc['be']):.1f}, core {np.mean(acc['bc']):.1f}")
+
+
+def rim_vs_null(xy, col, lab, n, grid, mn, acc, rng=np.random.default_rng(0)):
+    """Edge cells (3+ of the 8 neighbouring squares empty) vs core cells (none empty), within each
+    body: distance between their mean chroma (colour with brightness divided out), against the
+    same distance with the edge/core labels shuffled. Ratio ~1 means no rim of its own colour."""
+    gx = np.clip(((xy[:, 0] + 1) / 2 * grid).astype(int), 0, grid - 1)
+    gy = np.clip(((xy[:, 1] + 1) / 2 * grid).astype(int), 0, grid - 1)
+    occ = np.zeros((grid + 2, grid + 2), bool)
+    occ[gy + 1, gx + 1] = True
+    empty = sum((~occ[1 + dy:grid + 1 + dy, 1 + dx:grid + 1 + dx]).astype(int)
+                for dy in (-1, 0, 1) for dx in (-1, 0, 1) if dy or dx)
+    ne = empty[gy, gx]
+    ch = col / np.maximum(col.sum(1, keepdims=True), 1.0)
+    for b in range(1, n + 1):
+        m = lab == b
+        if m.sum() < mn:
+            continue
+        e, k = m & (ne >= 3), m & (ne == 0)
+        if e.sum() < 10 or k.sum() < 10:
+            continue
+        acc["d"].append(np.linalg.norm(ch[e].mean(0) - ch[k].mean(0)))
+        br = col.max(1)
+        acc.setdefault("be", []).append(br[e].mean()); acc.setdefault("bc", []).append(br[k].mean())
+        idx = np.nonzero(e | k)[0]
+        lbl = e[idx].copy()
+        rng.shuffle(lbl)
+        acc["null"].append(np.linalg.norm(ch[idx[lbl]].mean(0) - ch[idx[~lbl]].mean(0)))
+        acc["ne"] += int(e.sum()); acc["nc"] += int(k.sum())
+        # patchiness control: two halves of the body split by a random line through its centre
+        p = xy[idx]
+        ang = rng.uniform(0, np.pi)
+        side = (p - p.mean(0)) @ np.array([np.cos(ang), np.sin(ang)]) > 0
+        if side.sum() >= 10 and (~side).sum() >= 10:
+            acc["half"].append(np.linalg.norm(ch[idx[side]].mean(0) - ch[idx[~side]].mean(0)))
 
 
 if __name__ == "__main__":

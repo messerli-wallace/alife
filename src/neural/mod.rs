@@ -137,6 +137,7 @@ pub struct Cfg {
     pub sun_amp: f32,
     pub sun_radius: f32,
     pub sun_speed: f32,
+    pub sun_jump: u32,
     pub sun_channels: u32,
     pub n_src: u32,
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
@@ -271,6 +272,7 @@ impl Default for Cfg {
             sun_amp: 0.025,
             sun_radius: 0.2,
             sun_speed: 0.002,
+            sun_jump: 0,
             sun_channels: 4,
             n_src: 8,
             lifespan: 3000,
@@ -407,6 +409,7 @@ impl Cfg {
             "sun_amp" => self.sun_amp = f()?,
             "sun_radius" => self.sun_radius = f()?,
             "sun_speed" => self.sun_speed = f()?,
+            "sun_jump" => self.sun_jump = u()?,
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
@@ -784,8 +787,25 @@ impl Engine {
         let t = tick as f32;
         for (s, (centre, d, ch)) in w.src.iter().enumerate() {
             let ph = w.phase[s];
-            let x = (centre[0] + d[0] * (d[2] * t + ph).sin()).clamp(-0.95, 0.95);
-            let y = (centre[1] + d[1] * (d[3] * t + ph * 1.7).cos()).clamp(-0.95, 0.95);
+            let mut x = (centre[0] + d[0] * (d[2] * t + ph).sin()).clamp(-0.95, 0.95);
+            let mut y = (centre[1] + d[1] * (d[3] * t + ph * 1.7).cos()).clamp(-0.95, 0.95);
+            // --sun-jump K: random injection (Fraser: "field injection is random"). Each source
+            // sits at a random spot for K ticks, then jumps; sources are staggered so the world
+            // gets a steady trickle of new drops that cells cannot settle on.
+            if c.sun_jump > 0 {
+                let off = (ph / std::f32::consts::TAU * c.sun_jump as f32) as u32;
+                let epoch = (tick + off) / c.sun_jump;
+                let mut h = (c.seed as u64) ^ ((s as u64) << 32) ^ ((epoch as u64) << 8) ^ 0x9E37_79B9_7F4A_7C15;
+                let mut nx = || {
+                    h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = h;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    ((z ^ (z >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+                };
+                x = nx() * 1.9 - 0.95;
+                y = nx() * 1.9 - 0.95;
+            }
             // Seasons: each source waxes and wanes on its own slow cycle.
             let amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin());
             src[s] = [x, y, c.sun_radius, amp];
