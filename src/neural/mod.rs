@@ -15,13 +15,15 @@ use std::time::Instant;
 
 const F: usize = 32;
 const H: usize = 32;
-const GW: usize = 5451; // brain v4 (per-channel sense ranges); older checkpoints are padded with zeros on load
+const GW: usize = 5468; // brain v5 (bite output row); older checkpoints are padded with zeros on load
+const GW_V4: usize = 5451;
 const GW_V3: usize = 5435;
 const GW_V1: usize = 2776;
 const GW_V2: usize = 4891;
 const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
-const ACT: usize = 68;
+const ACT: usize = 72;
+const ACT_V3: usize = 68;
 const STATS: usize = 16;
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
@@ -163,6 +165,11 @@ pub struct Cfg {
     /// Test world (period in ticks, 0 = off): channels 1 and 3 flip between food and poison every
     /// half period, and channel 31 shows the season (0.5 in the + half, 0 in the - half, never eaten).
     pub season_flip: f32,
+    /// Predation (0 = off): the most energy a cell can try to bite per tick (net output x this).
+    /// Cells eat each other through their grid square; see the shader's PREDATION.
+    pub predation: f32,
+    /// share of bitten energy a biter keeps
+    pub bite_eff: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -313,6 +320,8 @@ impl Default for Cfg {
             e_cap: 1.0,
             write_force: 0.0,
             season_flip: 0.0,
+            predation: 0.0,
+            bite_eff: 0.8,
         }
     }
 }
@@ -408,6 +417,8 @@ impl Cfg {
             }
             "write_force" => self.write_force = f()?,
             "season_flip" => self.season_flip = f()?,
+            "predation" => self.predation = f()?,
+            "bite_eff" => self.bite_eff = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -557,6 +568,8 @@ pub struct Stats {
     pub split: f32,
     /// field dug out per cell per tick (signed writes)
     pub dig: f32,
+    /// energy gained by biting, per cell per tick
+    pub eat: f32,
 }
 
 impl Engine {
@@ -590,6 +603,8 @@ impl Engine {
         }
         // F channels + head count per cell; crowd_share 2 adds last tick's demand per channel
         let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
+        // predation: per square, the energy held there and the bite demand
+        let extra = extra + if cfg.predation > 0.0 { 2 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * H) as u64 * 4);
@@ -643,6 +658,10 @@ impl Engine {
             ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
             ("FREEZE_ALL", if cfg.gate_static >= 2.0 { 1.0 } else { 0.0 }),
             ("SEASON_FLIP", if cfg.season_flip > 0.0 { 1.0 } else { 0.0 }),
+            ("PREDATION", if cfg.predation > 0.0 { 1.0 } else { 0.0 }),
+            ("BITE_MAX", cfg.predation as f64),
+            ("BITE_EFF", cfg.bite_eff as f64),
+            ("PRED_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 })) as f64),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
@@ -848,8 +867,8 @@ impl Engine {
             pass.dispatch_workgroups(self.cfg.spawn_n, 1, 1);
         }
         {
-            if self.cfg.crowd_share == 2 {
-                // field-only competition: register this tick's demand before anyone absorbs
+            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 {
+                // field-only competition / predation: register this tick's demand before anyone absorbs
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.set_pipeline(&self.p_demand);
@@ -1013,6 +1032,7 @@ impl Engine {
             fidelity: s[10] as f32 / 100.0 / a,
             split: s[11] as f32 / 100.0 / a,
             dig: s[12] as f32 / 100000.0 / a,
+            eat: s[13] as f32 / 100000.0 / a,
         }
     }
 
@@ -1029,7 +1049,7 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        f.write_all(b"NEUR0004")?;
+        f.write_all(b"NEUR0005")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -1069,6 +1089,7 @@ impl Engine {
             b"NEUR0002" => 2,
             b"NEUR0003" => 3,
             b"NEUR0004" => 4,
+            b"NEUR0005" => 5,
             _ => bail!("{path} is not a neural checkpoint"),
         };
         let v1 = ver == 1;
@@ -1104,13 +1125,15 @@ impl Engine {
         } else {
             take(&self.hidden, &mut f)?;
         }
-        if ver < 3 {
+        if ver < 5 {
+            // older checkpoints cached fewer outputs per particle: pad with zeros
             let n = self.cfg.n_max as usize;
-            let mut old = vec![0u8; n * ACT_V2 * 4];
+            let oa = if ver < 3 { ACT_V2 } else { ACT_V3 };
+            let mut old = vec![0u8; n * oa * 4];
             f.read_exact(&mut old)?;
             let mut new = vec![0u8; n * ACT * 4];
             for s in 0..n {
-                new[s * ACT * 4..(s * ACT + ACT_V2) * 4].copy_from_slice(&old[s * ACT_V2 * 4..(s + 1) * ACT_V2 * 4]);
+                new[s * ACT * 4..(s * ACT + oa) * 4].copy_from_slice(&old[s * oa * 4..(s + 1) * oa * 4]);
             }
             q.write_buffer(&self.act, 0, &new);
         } else {
@@ -1120,7 +1143,7 @@ impl Engine {
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let per = self.per_buf as usize;
         let mut row = vec![0u8; GW * 4];
-        let stored = [0, GW_V1, GW_V2, GW_V3, GW][ver];
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW][ver];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
@@ -1938,8 +1961,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
-            eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.speed, s.hidden, s.range, s.fidelity, s.split,
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
+            eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt
         );
         last = Instant::now();

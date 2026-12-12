@@ -47,16 +47,27 @@ override NO_ECAP: bool = false;
 // Test world (--season-flip P): channels 1 and 3 are food in one half of each period and poison in
 // the other (p.season = +1/-1); channel 31 shows the season to anyone who senses it.
 override SEASON_FLIP: bool = false;
+// Predation (--predation B): cells eat each other through their grid square. A net output 'bite'
+// (0..1) times BITE_MAX is what a cell tries to take per tick; biters in a square share up to
+// half of all the energy held there, every cell in the square loses the same fraction of its
+// energy, and biters keep BITE_EFF of what they take. PRED_OFF: where the per-square energy
+// pool and bite demand live in delta.
+override PREDATION: bool = false;
+override BITE_MAX: f32 = 0.0;
+override BITE_EFF: f32 = 0.8;
+override PRED_OFF: u32 = 0u;
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
 // writes, aim, absorb gates): does anything the net does in the moment matter?
 override FREEZE_ALL: bool = false;
-const GW: u32 = 5451u;       // words per genome (two f16 per word) = OFF_SENSE + F / 2
+// Bite output row (brain v5, --predation): one more output row, L2W words.
+const OFF_BITE: u32 = 5451u;
+const GW: u32 = 5468u;       // words per genome (two f16 per word) = OFF_BITE + L2W
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
-const ACT: u32 = 68u;        // cached net outputs per particle (36 + 32 absorb gates)
+const ACT: u32 = 72u;        // cached net outputs per particle (36 + 32 absorb gates + bite + 3 spare)
 
 struct Params {
   n: u32, res: u32, tick: u32, seed: u32,
@@ -288,6 +299,10 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
+    } else if (w >= OFF_BITE) {
+      // bite output row: bias starts at -1 +- 1.5, so a few cells bite from the start
+      if (w - OFF_BITE == 16u) { a = -1.0 + a * 1.5; b = 0.0; }
+      else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else if (w >= OFF_SENSE) {
       a = a * 2.0; b = b * 2.0;          // per-channel sense range logits, like the global one
     } else if (w >= OFF_ABS) {
@@ -351,9 +366,15 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var take = min(rate * p.absorb_max * val, val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
-  if (take > 1e-6) {
+  if (FIELD_COMPETE && take > 1e-6) {
     take = min(take, field[ci * F + c] * 0.25);
     atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
+  }
+  // Predation: the energy held in each square, and how hard its cells bite.
+  if (PREDATION && c == 0u) {
+    atomicAdd(&delta[PRED_OFF + ci], fx(max(pt.energy, 0.0)));
+    let bite = act[i * ACT + 68u] * BITE_MAX;
+    if (bite > 1e-7) { atomicAdd(&delta[PRED_OFF + p.res * p.res + ci], fx(bite)); }
   }
 }
 
@@ -542,6 +563,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var acc = tot.xy;
   let gain = tot.z;
   var e = pt.energy + gain;
+  if (PREDATION) {
+    // Biters here share up to half of the square's energy (by how hard each bites); every cell
+    // here, biters included, loses the same fraction of what it held.
+    let pool = f32(atomicLoad(&delta[PRED_OFF + ci])) * INV_FIX;
+    let bt = f32(atomicLoad(&delta[PRED_OFF + p.res * p.res + ci])) * INV_FIX;
+    if (pool > 1e-6 && bt > 1e-6) {
+      let eaten = min(bt, pool * 0.5);
+      let lost = max(pt.energy, 0.0) * eaten / pool;
+      let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
+      e += got - lost;
+      if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
+    }
+  }
 
   // Colour mode 2: colour = chemistry (diet and push response), via fixed random
   // projections, so particles that behave alike look alike.
@@ -627,6 +661,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
+      if (PREDATION) { act[i * ACT + 68u] = sigm(out_row(i, OFF_BITE)); }
       act[i * ACT + 2u] = wgate;
       act[i * ACT + 3u] = wamt;
       // Colour = behaviour: lineage hue, tinted by what it writes.
