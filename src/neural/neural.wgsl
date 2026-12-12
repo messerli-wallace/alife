@@ -731,6 +731,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (p.absorb_ctl != 0.0 && (p.gate_static == 0.0 || pt.age < 4u)) {
       act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W));
     }
+    // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
+    // now: its 32 absorb gates, centred and projected by fixed random signs onto a hue.
+    var behc = vec3f(0.5);
+    if (p.colour_mode == 4u) {
+      let sb = vec2f(f32(pcg(c * 0x27D4EB2Fu + 5u) & 1u), f32(pcg(c * 0x165667B1u + 7u) & 1u)) * 2.0 - 1.0;
+      let gv = act[i * ACT + 36u + c] - 0.5;
+      workgroupBarrier();
+      s_red[l] = vec4f(sb * gv, abs(gv), 0.0);
+      workgroupBarrier();
+      for (var s = 16u; s > 0u; s = s >> 1u) {
+        if (l < s) { s_red[l] += s_red[l + s]; }
+        workgroupBarrier();
+      }
+      let pr = s_red[0].xy;
+      let hue = atan2(pr.y, pr.x);
+      let sat = clamp(length(pr) / max(s_red[0].z, 1e-6) * 2.5, 0.15, 1.0);
+      behc = mix(vec3f(0.6), vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094)), sat);
+      workgroupBarrier();
+    }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
@@ -752,7 +771,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
-      if (p.colour_mode == 3u) {
+      if (p.colour_mode == 4u) {
+        pt.colour = pack(behc * bright);
+      } else if (p.colour_mode == 3u) {
         // Chemistry colour, brightness strongly by energy: starving carpet dim, fed groups bright.
         let ef = clamp(e / p.div_min, 0.0, 1.0);
         pt.colour = pack(chemc * (0.06 + 0.94 * ef * ef));
