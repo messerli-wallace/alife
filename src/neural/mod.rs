@@ -1370,6 +1370,10 @@ impl Engine {
         let mut tw = vec![0f32; nt];
         // 2. Bodies -> kinds: the set of chemistry types making up >= 25% of the body.
         let mut kinds: std::collections::HashMap<Vec<usize>, (f32, usize, usize)> = Default::default();
+        // Layering (Fraser's bodies have a distinct membrane): in a body of 2+ chemistry types, the
+        // gap between the outermost and innermost type's mean distance from the centre (0..1, as a
+        // share of the body's radius). Layered = gap >= 0.25.
+        let (mut lay_cells, mut lay_n, mut multi_cells, mut gap_sum) = (0f32, 0usize, 0f32, 0f32);
         let mut j = 0;
         for (b, list) in per_body.iter().enumerate() {
             let k = list.len();
@@ -1388,6 +1392,29 @@ impl Engine {
             }
             let mut sig: Vec<usize> = (0..nt).filter(|&t| share[t] * 4 >= k).collect();
             sig.sort();
+            if sig.len() >= 2 && k >= 20 {
+                let ps: Vec<[f32; 2]> = (j - k..j).map(|i| parts[slots[i]].pos).collect();
+                let cx = ps.iter().map(|p| p[0]).sum::<f32>() / k as f32;
+                let cy = ps.iter().map(|p| p[1]).sum::<f32>() / k as f32;
+                let r: Vec<f32> = ps.iter().map(|p| ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()).collect();
+                let rmax = r.iter().cloned().fold(1e-9f32, f32::max);
+                let mut mr: Vec<f32> = sig
+                    .iter()
+                    .map(|&t| {
+                        let v: Vec<f32> = (j - k..j).filter(|&i| ty[i] == t).map(|i| r[i - (j - k)] / rmax).collect();
+                        v.iter().sum::<f32>() / v.len().max(1) as f32
+                    })
+                    .collect();
+                mr.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                let gap = mr[mr.len() - 1] - mr[0];
+                let cells = g.bodies[b].0 as f32;
+                multi_cells += cells;
+                gap_sum += gap * cells;
+                if gap >= 0.25 {
+                    lay_cells += cells;
+                    lay_n += 1;
+                }
+            }
             let e = kinds.entry(sig).or_default();
             e.0 += g.bodies[b].0 as f32;
             e.1 += 1;
@@ -1413,7 +1440,7 @@ impl Engine {
             })
             .collect();
         let multi: f32 = kl.iter().filter(|(sig, _)| sig.len() >= 2).map(|(_, v)| v.0).sum();
-        format!("types: chem {} (eff {:.1})  kinds {} (eff {:.1})  mixed {:.0}%  top [{}]", ct, ce, kt, ke, 100.0 * multi / ktot, top.join("  "))
+        format!("types: chem {} (eff {:.1})  kinds {} (eff {:.1})  mixed {:.0}%  layered {} ({:.0}% of bodied, gap {:.2})  top [{}]", ct, ce, kt, ke, (100.0 * multi / ktot).max(0.0), lay_n, 100.0 * lay_cells / ktot, gap_sum / multi_cells.max(1.0), top.join("  "))
     }
 
     pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
