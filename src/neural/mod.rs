@@ -1268,7 +1268,7 @@ impl Engine {
     /// holding >= 5% of the cells in bodies, the effective number exp(entropy), and the largest types.
     pub fn types_line(&self, parts: &[Particle], g: &Groups) -> String {
         const D: usize = 64;
-        const PER: usize = 40;
+        const PER: usize = 80;
         let nb = g.bodies.len();
         if nb == 0 {
             return "types 0".into();
@@ -1377,6 +1377,10 @@ impl Engine {
         // gap between the outermost and innermost type's mean distance from the centre (0..1, as a
         // share of the body's radius). Layered = gap >= 0.25.
         let (mut lay_cells, mut lay_n, mut multi_cells, mut gap_sum) = (0f32, 0usize, 0f32, 0f32);
+        // Rim contrast (his bodies have a rim of a different genome colour, even within one lineage):
+        // distance between the mean chemistry of rim cells (r >= 0.7 of the body radius) and core
+        // cells (r <= 0.5), over the pooled spread inside each. >= 1 = a distinct rim.
+        let (mut rim_cells, mut rim_sum, mut rim_hi) = (0f32, 0f32, 0f32);
         let mut j = 0;
         for (b, list) in per_body.iter().enumerate() {
             let k = list.len();
@@ -1395,6 +1399,36 @@ impl Engine {
             }
             let mut sig: Vec<usize> = (0..nt).filter(|&t| share[t] * 4 >= k).collect();
             sig.sort();
+            if k >= 20 {
+                let ps: Vec<[f32; 2]> = (j - k..j).map(|i| parts[slots[i]].pos).collect();
+                let cx = ps.iter().map(|p| p[0]).sum::<f32>() / k as f32;
+                let cy = ps.iter().map(|p| p[1]).sum::<f32>() / k as f32;
+                let r: Vec<f32> = ps.iter().map(|p| ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt()).collect();
+                let rmax = r.iter().cloned().fold(1e-9f32, f32::max);
+                let rim: Vec<usize> = (0..k).filter(|&q| r[q] / rmax >= 0.7).map(|q| j - k + q).collect();
+                let core: Vec<usize> = (0..k).filter(|&q| r[q] / rmax <= 0.5).map(|q| j - k + q).collect();
+                if rim.len() >= 4 && core.len() >= 4 {
+                    let mean = |s: &[usize]| -> [f32; D] {
+                        let mut m = [0f32; D];
+                        for &i in s {
+                            for d in 0..D {
+                                m[d] += fs[i][d] / s.len() as f32;
+                            }
+                        }
+                        m
+                    };
+                    let (mr_, mc_) = (mean(&rim), mean(&core));
+                    let spread = |s: &[usize], m: &[f32; D]| s.iter().map(|&i| dist(&fs[i], m).powi(2)).sum::<f32>() / s.len() as f32;
+                    let pooled = ((spread(&rim, &mr_) + spread(&core, &mc_)) / 2.0).sqrt().max(1e-6);
+                    let c = dist(&mr_, &mc_) / pooled;
+                    let cells = g.bodies[b].0 as f32;
+                    rim_cells += cells;
+                    rim_sum += c * cells;
+                    if c >= 1.0 {
+                        rim_hi += cells;
+                    }
+                }
+            }
             if sig.len() >= 2 && k >= 20 {
                 let ps: Vec<[f32; 2]> = (j - k..j).map(|i| parts[slots[i]].pos).collect();
                 let cx = ps.iter().map(|p| p[0]).sum::<f32>() / k as f32;
@@ -1443,7 +1477,7 @@ impl Engine {
             })
             .collect();
         let multi: f32 = kl.iter().filter(|(sig, _)| sig.len() >= 2).map(|(_, v)| v.0).sum();
-        format!("types: chem {} (eff {:.1})  kinds {} (eff {:.1})  mixed {:.0}%  layered {} ({:.0}% of bodied, gap {:.2})  top [{}]", ct, ce, kt, ke, (100.0 * multi / ktot).max(0.0), lay_n, 100.0 * lay_cells / ktot, gap_sum / multi_cells.max(1.0), top.join("  "))
+        format!("types: chem {} (eff {:.1})  kinds {} (eff {:.1})  mixed {:.0}%  layered {} ({:.0}% of bodied, gap {:.2})  rim {:.2} ({:.0}% >= 1)  top [{}]", ct, ce, kt, ke, (100.0 * multi / ktot).max(0.0), lay_n, 100.0 * lay_cells / ktot, gap_sum / multi_cells.max(1.0), rim_sum / rim_cells.max(1.0), 100.0 * rim_hi / ktot, top.join("  "))
     }
 
     pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
