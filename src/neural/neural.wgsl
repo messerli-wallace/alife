@@ -61,6 +61,18 @@ override PRED_OFF: u32 = 0u;
 // (sum over channels of the positive part of each channel's ungated push along u, capped at 1
 // like the real push), 'now' = its actual push. Measures only; changes nothing.
 override STEER_PROBE: bool = false;
+// Gene swap (--hgt P, Agüera y Arcas's 'computational life': programs change by rewriting each
+// other on contact, not only by mutation). Each tick a random half of the cells may donate; each
+// cell of the other half, with probability HGT_P, has HGT_LEN genome words overwritten by a
+// donor's in its grid square (one donor per square, picked by hash). Donors are never receivers in
+// the same tick, so the result is deterministic. Donor keys and swap jobs live in the jobs buffer.
+override HGT: bool = false;
+override HGT_P: f32 = 0.0;
+override HGT_LEN: u32 = 64u;
+override HGT_DON: u32 = 0u;      // jobs-buffer offset of the per-square donor keys
+const HGT_JOBS: u32 = 65540u;     // 4 + MAX_JOBS * 4: swap jobs, 3 words each
+const MAX_HGT: u32 = 16384u;
+fn hgt_role(i: u32) -> u32 { return pcg(i * 0x9E3779B1u ^ p.tick * 0x85EBCA77u ^ p.seed * 0xC2B2AE3Du); }
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
@@ -374,6 +386,10 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (FIELD_COMPETE && take > 1e-6) {
     take = min(take, field[ci * F + c] * 0.25);
     atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
+  }
+  // Gene swap: the would-be donors of this tick each bid for their square (highest hash wins).
+  if (HGT && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 0u) {
+    atomicMax(&jobs[HGT_DON + ci], ((pcg(hgt_role(i)) >> 22u) << 22u) | (i + 1u));
   }
   // Predation: the energy held in each square, and how hard its cells bite.
   if (PREDATION && c == 0u) {
@@ -929,6 +945,42 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = 0.0; }
     if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
+  }
+}
+
+// Gene swap, after this tick's divisions: receivers pick their square's donor and queue a job.
+@compute @workgroup_size(64)
+fn hgt_pick(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.n) { return; }
+  let pt = particles[i];
+  if (pt.alive == 0u || pt.age == 0u) { return; }
+  let h = hgt_role(i);
+  if ((h & 1u) == 0u || rnd(pcg(h ^ 0x5bd1e995u)) >= HGT_P) { return; }
+  let gi = vec2i(round(grid_of(pt.pos)));
+  let key = atomicLoad(&jobs[HGT_DON + cidx(gi.x, gi.y)]);
+  if (key == 0u) { return; }
+  let d = (key & 0x3FFFFFu) - 1u;
+  if (particles[d].alive == 0u || particles[d].age == 0u) { return; }
+  let jn = atomicAdd(&jobs[1], 1u);
+  if (jn >= MAX_HGT) { return; }
+  let jb = HGT_JOBS + jn * 3u;
+  atomicStore(&jobs[jb], i);
+  atomicStore(&jobs[jb + 1u], d);
+  atomicStore(&jobs[jb + 2u], u32(rnd(pcg(h ^ 0x27d4eb2fu)) * f32(GW - HGT_LEN + 1u)) % (GW - HGT_LEN + 1u));
+  atomicAdd(&stats[16], 1u);
+}
+
+@compute @workgroup_size(256)
+fn hgt_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: vec3u,
+            @builtin(local_invocation_index) l: u32) {
+  let n = min(atomicLoad(&jobs[1]), MAX_HGT);
+  for (var j = wid.x; j < n; j += nw.x) {
+    let jb = HGT_JOBS + j * 3u;
+    let r = atomicLoad(&jobs[jb]);
+    let d = atomicLoad(&jobs[jb + 1u]);
+    let s0 = atomicLoad(&jobs[jb + 2u]);
+    for (var w = l; w < HGT_LEN; w += 256u) { gw_set(r, s0 + w, gw(d, s0 + w)); }
   }
 }
 
