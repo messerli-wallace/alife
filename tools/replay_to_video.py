@@ -97,8 +97,8 @@ def main():
             sp = np.hypot(vx, vy)
             if sp > vmax:
                 vx, vy = vx * vmax / sp, vy * vmax / sp
-            cx += vx
-            cy += vy
+            cx = float(np.clip(cx + vx, -lim, lim))   # momentum must not carry the view off the world
+            cy = float(np.clip(cy + vy, -lim, lim))
             if a.debug:
                 print(f"{tick} cam {cx:+.3f} {cy:+.3f} step {np.hypot(vx, vy) / (2 * half):.4f} of view")
         # background: the field, cropped to the view and scaled up smoothly

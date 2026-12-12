@@ -24,7 +24,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 17;
+const STATS: usize = 18;
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -175,6 +175,8 @@ pub struct Cfg {
     /// Gene swap: per tick, the chance a cell has --hgt-len genome words overwritten by a neighbour's.
     pub hgt: f32,
     pub hgt_len: u32,
+    /// Merging (symbiogenesis): per tick, the chance a cell bids to absorb a neighbour whole.
+    pub merge: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -330,6 +332,7 @@ impl Default for Cfg {
             steer_probe: 0.0,
             hgt: 0.0,
             hgt_len: 64,
+            merge: 0.0,
         }
     }
 }
@@ -430,6 +433,7 @@ impl Cfg {
             "steer_probe" => self.steer_probe = f()?,
             "hgt" => self.hgt = f()?,
             "hgt_len" => self.hgt_len = f()? as u32,
+            "merge" => self.merge = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -563,6 +567,8 @@ pub struct Engine {
     p_demand: wgpu::ComputePipeline,
     p_hgt_pick: wgpu::ComputePipeline,
     p_hgt_copy: wgpu::ComputePipeline,
+    p_merge_pick: wgpu::ComputePipeline,
+    p_merge_copy: wgpu::ComputePipeline,
 }
 
 #[derive(Debug, Default, Clone)]
@@ -588,6 +594,8 @@ pub struct Stats {
     pub steer_best: f32,
     /// --hgt: gene swaps per cell per tick
     pub swaps: f32,
+    /// --merge: merges per cell per tick
+    pub merges: f32,
 }
 
 impl Engine {
@@ -634,7 +642,9 @@ impl Engine {
         // division jobs: count + 3 pad, then 4 words per job (MAX_JOBS in the shader)
         // gene swap (--hgt): then 3 words per swap job, then a donor key per grid square
         let hgt_don = 4 + 16384 * 4 + 16384 * 3;
-        let jobs = storage_init(device, queue, "jobs", &[], (if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 }) * 4);
+        // merging (--merge): receiver keys after the donor keys, then 2 words per merge job
+        let mrg_jobs = hgt_don + 2 * cells;
+        let jobs = storage_init(device, queue, "jobs", &[], (if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 }) * 4);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("neural-params"),
             size: std::mem::size_of::<Params>() as u64,
@@ -686,6 +696,9 @@ impl Engine {
             ("HGT_P", cfg.hgt as f64),
             ("HGT_LEN", cfg.hgt_len.clamp(1, GW as u32) as f64),
             ("HGT_DON", hgt_don as f64),
+            ("MERGE", if cfg.merge > 0.0 { 1.0 } else { 0.0 }),
+            ("MERGE_P", cfg.merge as f64),
+            ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
@@ -709,6 +722,8 @@ impl Engine {
         let p_demand = mk("demand");
         let p_hgt_pick = mk("hgt_pick");
         let p_hgt_copy = mk("hgt_copy");
+        let p_merge_pick = mk("merge_pick");
+        let p_merge_copy = mk("merge_copy");
         let world = World::new(&cfg);
         let mut eng = Self {
             gpu,
@@ -736,6 +751,8 @@ impl Engine {
             p_demand,
             p_hgt_pick,
             p_hgt_copy,
+            p_merge_pick,
+            p_merge_copy,
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
@@ -880,9 +897,11 @@ impl Engine {
         };
         enc.clear_buffer(&self.stats, 0, None);
         enc.clear_buffer(&self.jobs, 0, Some(16));
-        if self.cfg.hgt > 0.0 {
-            // donor keys (one per grid square)
-            enc.clear_buffer(&self.jobs, (4 + 16384 * 4 + 16384 * 3) * 4, None);
+        if self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
+            // donor (and merge receiver) keys, one per grid square
+            let cells = self.cfg.res as u64 * self.cfg.res as u64;
+            let n = if self.cfg.merge > 0.0 { 2 * cells } else { cells };
+            enc.clear_buffer(&self.jobs, (4 + 16384 * 4 + 16384 * 3) * 4, Some(n * 4));
         }
         {
             let mut pass = enc.begin_compute_pass(&desc(0));
@@ -900,7 +919,7 @@ impl Engine {
             pass.dispatch_workgroups(self.cfg.spawn_n, 1, 1);
         }
         {
-            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 {
+            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
                 // field-only competition / predation: register this tick's demand before anyone absorbs
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
                 pass.set_bind_group(0, &self.bind, &[]);
@@ -934,6 +953,14 @@ impl Engine {
             pass.set_pipeline(&self.p_hgt_pick);
             pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
             pass.set_pipeline(&self.p_hgt_copy);
+            pass.dispatch_workgroups(256, 1, 1);
+        }
+        if self.cfg.merge > 0.0 {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("merge"), timestamp_writes: None });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_merge_pick);
+            pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
+            pass.set_pipeline(&self.p_merge_copy);
             pass.dispatch_workgroups(256, 1, 1);
         }
     }
@@ -1077,6 +1104,7 @@ impl Engine {
             steer_now: s[14] as f32 / 1000.0 / a,
             steer_best: s[15] as f32 / 1000.0 / a,
             swaps: s[16] as f32 / a,
+            merges: s[17] as f32 / a,
         }
     }
 
@@ -2009,7 +2037,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e}", s.merges) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;

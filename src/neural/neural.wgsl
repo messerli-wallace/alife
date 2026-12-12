@@ -72,6 +72,16 @@ override HGT_LEN: u32 = 64u;
 override HGT_DON: u32 = 0u;      // jobs-buffer offset of the per-square donor keys
 const HGT_JOBS: u32 = 65540u;     // 4 + MAX_JOBS * 4: swap jobs, 3 words each
 const MAX_HGT: u32 = 16384u;
+// Merging (--merge P, symbiogenesis): a cell absorbs a neighbour whole. Per grid square, one
+// would-be donor and one would-be receiver are picked by hash (as for gene swap). The receiver
+// keeps all its own net units and gains the donor's as extra units in every layer (up to H per
+// layer; the two halves start unconnected), sums both halves' outputs (biases averaged), keeps for
+// each channel whichever chemistry absorbs it faster, and takes the donor's energy; the donor
+// dies. Only brains of the same depth merge. Receiver keys follow the donor keys in jobs.
+override MERGE: bool = false;
+override MERGE_P: f32 = 0.0;
+override MRG_JOBS: u32 = 0u;     // jobs-buffer offset of the merge jobs (2 words each)
+const MAX_MRG: u32 = 16384u;
 fn hgt_role(i: u32) -> u32 { return pcg(i * 0x9E3779B1u ^ p.tick * 0x85EBCA77u ^ p.seed * 0xC2B2AE3Du); }
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
@@ -387,8 +397,12 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     take = min(take, field[ci * F + c] * 0.25);
     atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
   }
+  // Merging: would-be receivers bid for their square too (after the donor keys).
+  if (MERGE && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 1u && rnd(pcg(hgt_role(i) ^ 0x7f4a7c15u)) < MERGE_P) {
+    atomicMax(&jobs[HGT_DON + p.res * p.res + ci], ((pcg(hgt_role(i) ^ 0x2545f491u) >> 22u) << 22u) | (i + 1u));
+  }
   // Gene swap: the would-be donors of this tick each bid for their square (highest hash wins).
-  if (HGT && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 0u) {
+  if ((HGT || MERGE) && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 0u) {
     atomicMax(&jobs[HGT_DON + ci], ((pcg(hgt_role(i)) >> 22u) << 22u) | (i + 1u));
   }
   // Predation: the energy held in each square, and how hard its cells bite.
@@ -981,6 +995,175 @@ fn hgt_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: vec3
     let d = atomicLoad(&jobs[jb + 1u]);
     let s0 = atomicLoad(&jobs[jb + 2u]);
     for (var w = l; w < HGT_LEN; w += 256u) { gw_set(r, s0 + w, gw(d, s0 + w)); }
+  }
+}
+
+// Net layer sizes of a genome: (layer 1, layer 2, layer 3), as the agents kernel reads them.
+fn layer_sizes(s: u32) -> vec3u {
+  let n1 = u32(clamp(unpack2x16float(gw(s, OFF_TRAIT)).y, 1.0, f32(H)));
+  var n2 = 0u;
+  var n3 = 0u;
+  if (p.max_layers >= 2u) { n2 = u32(clamp(unpack2x16float(gw(s, OFF_T2)).x, 0.0, f32(H))); }
+  if (p.max_layers >= 3u && n2 > 0u) { n3 = u32(clamp(unpack2x16float(gw(s, OFF_T2 + 1u)).x, 0.0, f32(H))); }
+  return vec3u(n1, n2, n3);
+}
+
+// Merging, after this tick's divisions: the square's chosen receiver takes in the square's donor.
+@compute @workgroup_size(64)
+fn merge_pick(@builtin(global_invocation_id) gid: vec3u) {
+  let i = gid.x;
+  if (i >= p.n) { return; }
+  var pt = particles[i];
+  if (pt.alive == 0u || pt.age == 0u) { return; }
+  let gi = vec2i(round(grid_of(pt.pos)));
+  let ci = cidx(gi.x, gi.y);
+  let rk = atomicLoad(&jobs[HGT_DON + p.res * p.res + ci]);
+  if (rk == 0u || (rk & 0x3FFFFFu) - 1u != i) { return; }
+  let dk = atomicLoad(&jobs[HGT_DON + ci]);
+  if (dk == 0u) { return; }
+  let d = (dk & 0x3FFFFFu) - 1u;
+  if (particles[d].alive == 0u || particles[d].age == 0u) { return; }
+  let a = layer_sizes(i);
+  let b = layer_sizes(d);
+  if ((a.y > 0u) != (b.y > 0u) || (a.z > 0u) != (b.z > 0u)) { return; }
+  let jn = atomicAdd(&jobs[2], 1u);
+  if (jn >= MAX_MRG) { return; }
+  atomicStore(&jobs[MRG_JOBS + jn * 2u], i);
+  atomicStore(&jobs[MRG_JOBS + jn * 2u + 1u], d);
+  pt.energy += max(particles[d].energy, 0.0);
+  particles[i] = pt;
+  particles[d].alive = 0u;
+  atomicAdd(&stats[17], 1u);
+}
+
+var<workgroup> s_mn: u32;
+var<workgroup> s_nr: vec3u;     // receiver's layer sizes
+var<workgroup> s_k: vec3u;      // donor units appended per layer
+var<workgroup> s_cd: array<u32, 32>;  // 1 = channel c takes the donor's chemistry
+
+// Receiver half h (0..63) of a row: weight to unit j of a layer where the receiver has n units and
+// the donor's k units sit at n..n+k. Receiver rows get 0 from the donor's units.
+fn mix_in(rv: f32, dv_at: f32, own: bool, j: u32, n: u32, k: u32) -> f32 {
+  if (j >= n && j < n + k) { return select(0.0, dv_at, !own); }
+  return select(0.0, rv, own && j < n);
+}
+
+@compute @workgroup_size(256)
+fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: vec3u,
+              @builtin(local_invocation_index) l: u32) {
+  if (l == 0u) { s_mn = min(atomicLoad(&jobs[2]), MAX_MRG); }
+  let n = workgroupUniformLoad(&s_mn);
+  for (var j = wid.x; j < n; j += nw.x) {
+    let r = atomicLoad(&jobs[MRG_JOBS + j * 2u]);
+    let d = atomicLoad(&jobs[MRG_JOBS + j * 2u + 1u]);
+    if (l == 0u) {
+      let a = layer_sizes(r);
+      let b = layer_sizes(d);
+      s_nr = a;
+      s_k = min(b, vec3u(H) - a);
+    }
+    if (l < 32u) {
+      let hr = 64u + l;   // rate logit half of channel l
+      s_cd[l] = select(0u, 1u, gh(d, hr) > gh(r, hr));
+    }
+    workgroupBarrier();
+    let nr = s_nr;
+    let k = s_k;
+    // top layer (the one the output rows read)
+    var nt = nr.x;
+    var kt = k.x;
+    if (nr.y > 0u) { nt = nr.y; kt = k.y; }
+    if (nr.z > 0u) { nt = nr.z; kt = k.z; }
+    for (var w = l; w < GW; w += 256u) {
+      let rv = unpack2x16float(gw(r, w));
+      var o = rv;
+      if (w < OFF_W2) {
+        // layer 1 rows: 100 inputs then 32 recurrent halves
+        let u = w / L1W;
+        let q = w - u * L1W;
+        if (u < nr.x + k.x) {
+          let own = u < nr.x;
+          let du = u - select(nr.x, 0u, own);
+          let dv = unpack2x16float(gw(d, du * L1W + q));
+          var res = vec2f(0.0);
+          for (var e = 0u; e < 2u; e++) {
+            let x = 2u * q + e;
+            if (x < NIN) {
+              res[e] = select(dv[e], rv[e], own);
+            } else {
+              let jj = x - NIN;
+              var dvj = 0.0;
+              if (jj >= nr.x && jj < nr.x + k.x) { dvj = gh(d, 2u * (du * L1W) + NIN + jj - nr.x); }
+              res[e] = mix_in(rv[e], dvj, own, jj, nr.x, k.x);
+            }
+          }
+          o = res;
+        }
+      } else if (w < OFF_CHEM || (w >= OFF_ABS && w < OFF_SENSE) || w >= OFF_BITE) {
+        // output rows (split/share/writes/aim, absorb gates, bite): 32 top-layer weights + bias
+        var base = OFF_W2;
+        if (w >= OFF_ABS && w < OFF_SENSE) { base = OFF_ABS; }
+        if (w >= OFF_BITE) { base = OFF_BITE; }
+        let row = (w - base) / L2W;
+        let q = w - base - row * L2W;
+        let drow = base + row * L2W;
+        if (q < 16u) {
+          var res = vec2f(0.0);
+          for (var e = 0u; e < 2u; e++) {
+            let jj = 2u * q + e;
+            if (jj >= nt && jj < nt + kt) { res[e] = gh(d, 2u * drow + jj - nt); }
+            else { res[e] = select(0.0, rv[e], jj < nt); }
+          }
+          o = res;
+        } else if (q == 16u) {
+          o = vec2f(0.5 * (rv.x + unpack2x16float(gw(d, w)).x), rv.y);
+        }
+      } else if (w < OFF_TRAIT) {
+        // chemistry: per channel, the faster-absorbing partner's (ev, push, rate)
+        let dv = unpack2x16float(gw(d, w));
+        let h0 = 2u * (w - OFF_CHEM);
+        o = vec2f(select(rv.x, dv.x, s_cd[h0 % 32u] == 1u), select(rv.y, dv.y, s_cd[(h0 + 1u) % 32u] == 1u));
+      } else if (w == OFF_TRAIT) {
+        o = vec2f(rv.x, f32(nr.x + k.x) + 0.5);
+      } else if (w >= OFF_L2 && w < OFF_T2) {
+        // deeper layers: 32 halves from the layer below, 32 recurrent, bias
+        var lay = OFF_L2;
+        var nb = nr.x;
+        var kb = k.x;
+        var nl = nr.y;
+        var kl = k.y;
+        if (w >= OFF_L3) { lay = OFF_L3; nb = nr.y; kb = k.y; nl = nr.z; kl = k.z; }
+        let u = (w - lay) / L2RW;
+        let q = w - lay - u * L2RW;
+        if (nl > 0u && u < nl + kl) {
+          let own = u < nl;
+          let du = u - select(nl, 0u, own);
+          let drow = lay + du * L2RW;
+          if (q < 32u) {
+            var res = vec2f(0.0);
+            for (var e = 0u; e < 2u; e++) {
+              let x = 2u * q + e;
+              var jj = x;
+              var nn = nb;
+              var kk = kb;
+              if (x >= 32u) { jj = x - 32u; nn = nl; kk = kl; }
+              var dvj = 0.0;
+              if (jj >= nn && jj < nn + kk) { dvj = gh(d, 2u * drow + select(0u, 32u, x >= 32u) + jj - nn); }
+              res[e] = mix_in(rv[e], dvj, own, jj, nn, kk);
+            }
+            o = res;
+          } else if (q == 32u && !own) {
+            o = vec2f(unpack2x16float(gw(d, drow + 32u)).x, rv.y);
+          }
+        }
+      } else if (w == OFF_T2) {
+        if (nr.y > 0u) { o = vec2f(f32(nr.y + k.y) + 0.5, rv.y); }
+      } else if (w == OFF_T2 + 1u) {
+        if (nr.z > 0u) { o = vec2f(f32(nr.z + k.z) + 0.5, rv.y); }
+      }
+      gw_set(r, w, pack2x16float(o));
+    }
+    workgroupBarrier();
   }
 }
 
