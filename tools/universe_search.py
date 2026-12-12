@@ -49,6 +49,26 @@ SEEDS = [
      "div-min": 0.8, "div-cost": 0.1, "lifespan": 1000, "upkeep": 0.004, "write-max": 0.005, "waste-mode": 0},  # kk
 ]
 
+# --profile fraser: his rules (--fraser 1), turnover by evolved ageing death, predation ("or eat each
+# other"), and colour = behaviour (--colour-mode 4), as in his Dec 7 replies. Seeds are the best
+# hand-run figure worlds (TODO.md "Figure test").
+FRASER_EXE = ROOT / "target-exp12" / "release" / "alife.exe"
+FRASER_FIXED = ("neural --particles 80000 --n-init 20000 --res 128 --colour-mode 4 --spawn-n 4 --spawn-e 0.5 "
+                "--report-every 1000 --snap-zoom 2 --brain-layers 3 --brain-cost 0 --fraser 1")
+FRASER_PARAMS = [
+    ("n-src", 4, 48, True), ("sun-radius", 0.03, 0.3, True), ("sun-speed", 0.0, 0.01, False),
+    ("sun-amp", 0.08, 0.6, True), ("absorb-max", 0.02, 0.2, True), ("diff-min", 0.001, 0.08, True),
+    ("diff-max", 0.08, 0.24, False), ("decay-min", 0.0001, 0.002, True), ("decay-max", 0.002, 0.03, True),
+    ("phys", 0.0, 2.0, False), ("div-min", 0.5, 2.0, True), ("div-cost", 0.03, 0.3, True),
+    ("upkeep", 0.002, 0.008, True), ("excrete", 0.0, 0.9, False), ("mut-rate", 0.01, 0.2, True),
+    ("age-death", 0.01, 0.2, True), ("predation", 0.0005, 0.03, True), ("poison-gain", 1.0, 5.0, True),
+]
+_LXBA = {"n-src": 19, "sun-radius": 0.15, "sun-speed": 0.003, "sun-amp": 0.246, "absorb-max": 0.068588,
+         "diff-min": 0.001, "diff-max": 0.107378, "decay-min": 0.000591, "decay-max": 0.006345, "phys": 0.45575,
+         "div-min": 0.84828, "div-cost": 0.072206, "upkeep": 0.003735, "excrete": 0.6, "mut-rate": 0.03,
+         "age-death": 0.05, "predation": 0.005, "poison-gain": 1.0}
+FRASER_SEEDS = [_LXBA, {**_LXBA, "predation": 0.01}, {**_LXBA, "predation": 0.0005, "sun-radius": 0.3}]
+
 NICHES = {
     "fish": (["fish_magenta", "fish_comet", "comet_sparse"],
              ["a swimming fish-shaped microorganism with a tail on a dark background",
@@ -237,8 +257,9 @@ def sheet(s):
 
 
 def main():
-    global TICKS, OUT
+    global TICKS, OUT, EXE, FIXED, PARAMS, SEEDS, INTS
     ap = argparse.ArgumentParser()
+    ap.add_argument("--profile", choices=["old", "fraser"], default="old")
     ap.add_argument("--hours", type=float, default=8.0)
     ap.add_argument("--init", type=int, default=24, help="random worlds before mutating elites")
     ap.add_argument("--max", type=int, default=100000)
@@ -247,6 +268,8 @@ def main():
     ap.add_argument("--out", default=str(OUT))
     a = ap.parse_args()
     TICKS, OUT = a.ticks, Path(a.out)
+    if a.profile == "fraser":
+        EXE, FIXED, PARAMS, SEEDS, INTS = FRASER_EXE, FRASER_FIXED, FRASER_PARAMS, FRASER_SEEDS, {"n-src"}
     OUT.mkdir(parents=True, exist_ok=True)
     s = load_state()
     if a.sheet:
