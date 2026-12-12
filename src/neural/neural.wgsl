@@ -56,6 +56,11 @@ override PREDATION: bool = false;
 override BITE_MAX: f32 = 0.0;
 override BITE_EFF: f32 = 0.8;
 override PRED_OFF: u32 = 0u;
+// Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
+// direction u; 'best' = the largest push along u it could get by choosing its absorb gates
+// (sum over channels of the positive part of each channel's ungated push along u, capped at 1
+// like the real push), 'now' = its actual push. Measures only; changes nothing.
+override STEER_PROBE: bool = false;
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
@@ -524,6 +529,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
+  let take0 = take;   // before the gate (for --steer-probe)
   var ag = 1.0;
   if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c]; take *= ag; }
   // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
@@ -560,6 +566,30 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   let tot = s_red[0];
+  if (STEER_PROBE) {
+    var pf = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
+    if (PUSH_ABSORB) {
+      let gl = length(vec2f(gx, gy));
+      var dir = vec2f(0.0);
+      if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
+      pf = select(pv.x, pv.y, odd) * dir * tanh(take0 * p.push_scale * 5.0);
+    }
+    let ang = rnd(i * 7717u + p.tick * 31u + p.seed * 13u) * 6.2831853;
+    let u = vec2f(cos(ang), sin(ang));
+    workgroupBarrier();
+    s_red[l] = vec4f(max(dot(pf, u), 0.0), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let best = min(s_red[0].x, 1.0);
+    workgroupBarrier();
+    if (l == 0u) {
+      atomicAdd(&stats[14], u32(min(length(tot.xy), 1.0) * 1000.0));
+      atomicAdd(&stats[15], u32(best * 1000.0));
+    }
+  }
   var acc = tot.xy;
   let gain = tot.z;
   var e = pt.energy + gain;

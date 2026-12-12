@@ -170,6 +170,8 @@ pub struct Cfg {
     pub predation: f32,
     /// share of bitten energy a biter keeps
     pub bite_eff: f32,
+    /// Probe: 1 = report how far cells could steer by gating ('steer now / best' on the tick line).
+    pub steer_probe: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -322,6 +324,7 @@ impl Default for Cfg {
             season_flip: 0.0,
             predation: 0.0,
             bite_eff: 0.8,
+            steer_probe: 0.0,
         }
     }
 }
@@ -419,6 +422,7 @@ impl Cfg {
             "season_flip" => self.season_flip = f()?,
             "predation" => self.predation = f()?,
             "bite_eff" => self.bite_eff = f()?,
+            "steer_probe" => self.steer_probe = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -570,6 +574,9 @@ pub struct Stats {
     pub dig: f32,
     /// energy gained by biting, per cell per tick
     pub eat: f32,
+    /// --steer-probe: mean actual push, and mean best push along a random direction by gating
+    pub steer_now: f32,
+    pub steer_best: f32,
 }
 
 impl Engine {
@@ -662,6 +669,7 @@ impl Engine {
             ("BITE_MAX", cfg.predation as f64),
             ("BITE_EFF", cfg.bite_eff as f64),
             ("PRED_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 })) as f64),
+            ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
         ];
@@ -1033,6 +1041,8 @@ impl Engine {
             split: s[11] as f32 / 100.0 / a,
             dig: s[12] as f32 / 100000.0 / a,
             eat: s[13] as f32 / 100000.0 / a,
+            steer_now: s[14] as f32 / 1000.0 / a,
+            steer_best: s[15] as f32 / 1000.0 / a,
         }
     }
 
@@ -1961,9 +1971,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s",
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
-            (eng.tick - last_tick) as f32 / dt
+            (eng.tick - last_tick) as f32 / dt,
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;
