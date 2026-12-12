@@ -182,6 +182,11 @@ pub struct Cfg {
     pub age_death: f32,
     /// Write recoil: writing channel c pushes the writer the opposite way to absorbing it; 0 = off.
     pub recoil: f32,
+    /// Kin-aware predation (needs --predation): bites take only from strangers, and cost this
+    /// fraction of what they try to take. See the shader's KIN_PRED.
+    pub kin_bite: f32,
+    /// Satiety: food converts at 1/(1+(e/(H*div_min))^2), so eating while full wastes food.
+    pub satiety: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -341,6 +346,8 @@ impl Default for Cfg {
             merge: 0.0,
             age_death: 0.0,
             recoil: 0.0,
+            kin_bite: 0.0,
+            satiety: 0.0,
         }
     }
 }
@@ -445,6 +452,8 @@ impl Cfg {
             "merge" => self.merge = f()?,
             "age_death" => self.age_death = f()?,
             "recoil" => self.recoil = f()?,
+            "kin_bite" => self.kin_bite = f()?,
+            "satiety" => self.satiety = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -644,6 +653,8 @@ impl Engine {
         let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
         // predation: per square, the energy held there and the bite demand
         let extra = extra + if cfg.predation > 0.0 { 2 } else { 0 };
+        // kin-aware predation: biters' summed marker (2) and energy-weighted marker (2)
+        let extra = extra + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * H) as u64 * 4);
@@ -714,6 +725,9 @@ impl Engine {
             ("AGE_DEATH_AT", if cfg.age_death > 0.0 { cfg.age_death as f64 } else { 0.05 }),
             ("RECOIL", if cfg.recoil > 0.0 { 1.0 } else { 0.0 }),
             ("RECOIL_K", if cfg.recoil > 0.0 { cfg.recoil as f64 } else { 1.0 }),
+            ("KIN_PRED", if cfg.kin_bite > 0.0 && cfg.predation > 0.0 { 1.0 } else { 0.0 }),
+            ("KIN_BITE_COST", if cfg.kin_bite > 0.0 { cfg.kin_bite as f64 } else { 0.0 }),
+            ("SATIETY", cfg.satiety.max(0.0) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),

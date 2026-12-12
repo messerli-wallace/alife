@@ -56,6 +56,14 @@ override PREDATION: bool = false;
 override BITE_MAX: f32 = 0.0;
 override BITE_EFF: f32 = 0.8;
 override PRED_OFF: u32 = 0u;
+// --kin-bite C: kin-aware predation. A cell's kin marker is its heritable lineage hue (unit vector).
+// A bite takes energy only from cells unlike the square's biters, each in proportion to
+// (1 - marker . biters' mean marker) / 2, so biting your own kind yields nothing; every bite also
+// costs C times what it tries to take. Biting should then pay only where strangers are: body edges.
+override KIN_PRED: bool = false;
+override KIN_BITE_COST: f32 = 0.0;
+// --satiety H (>0): food converts at 1 / (1 + (energy / (H div_min))^2); see the absorb step.
+override SATIETY: f32 = 0.0;
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
 // direction u; 'best' = the largest push along u it could get by choosing its absorb gates
 // (sum over channels of the positive part of each channel's ungated push along u, capped at 1
@@ -386,6 +394,11 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
 // Runs before `agents` each tick, with the same position, rates and gates, so the absorbing
 // cells all see this tick's full demand (a one-tick lag let a crowd moving into fresh field
 // overdraw it many times, and the zero clamp turned that into free energy).
+fn kin_tag(i: u32) -> vec2f {
+  let h = unpack2x16float(gw(i, OFF_TRAIT + 1u)).y * 6.2831853;
+  return vec2f(cos(h), sin(h));
+}
+
 @compute @workgroup_size(32)
 fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
   let i = wid.y * 65535u + wid.x;
@@ -423,6 +436,17 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     atomicAdd(&delta[PRED_OFF + ci], fx(max(pt.energy, 0.0)));
     let bite = act[i * ACT + 68u] * BITE_MAX;
     if (bite > 1e-7) { atomicAdd(&delta[PRED_OFF + p.res * p.res + ci], fx(bite)); }
+    if (KIN_PRED) {
+      let cells = p.res * p.res;
+      let u = kin_tag(i);
+      let e0 = max(pt.energy, 0.0);
+      if (bite > 1e-7) {
+        atomicAdd(&delta[PRED_OFF + 2u * cells + ci], fx(bite * u.x));
+        atomicAdd(&delta[PRED_OFF + 3u * cells + ci], fx(bite * u.y));
+      }
+      atomicAdd(&delta[PRED_OFF + 4u * cells + ci], fx(e0 * u.x));
+      atomicAdd(&delta[PRED_OFF + 5u * cells + ci], fx(e0 * u.y));
+    }
   }
 }
 
@@ -588,6 +612,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (take > 1e-6) {
     put(g, c, -take);
     de = evc * take * p.absorb_eff;
+    // --satiety H: a full cell gets less from food (poison still hurts in full); the food it takes
+    // is used up either way, so eating while full wastes what hungry neighbours could have had.
+    if (SATIETY > 0.0 && de > 0.0) {
+      let fr = max(pt.energy, 0.0) / (SATIETY * p.div_min);
+      de /= 1.0 + fr * fr;
+    }
   }
   // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
   // rich field moves a cell hard and an empty one barely at all.
@@ -641,7 +671,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // here, biters included, loses the same fraction of what it held.
     let pool = f32(atomicLoad(&delta[PRED_OFF + ci])) * INV_FIX;
     let bt = f32(atomicLoad(&delta[PRED_OFF + p.res * p.res + ci])) * INV_FIX;
-    if (pool > 1e-6 && bt > 1e-6) {
+    if (KIN_PRED) {
+      // Only strangers can be eaten: the pool is the square's energy weighted by unlikeness to
+      // the biters, and each cell loses in proportion to its own unlikeness.
+      let cells = p.res * p.res;
+      if (bt > 1e-6) {
+        let m = vec2f(f32(atomicLoad(&delta[PRED_OFF + 2u * cells + ci])), f32(atomicLoad(&delta[PRED_OFF + 3u * cells + ci]))) * INV_FIX / bt;
+        let eu = vec2f(f32(atomicLoad(&delta[PRED_OFF + 4u * cells + ci])), f32(atomicLoad(&delta[PRED_OFF + 5u * cells + ci]))) * INV_FIX;
+        let pk = max(0.5 * (pool - dot(eu, m)), 0.0);
+        let vi = clamp(0.5 * (1.0 - dot(kin_tag(i), m)), 0.0, 1.0);
+        if (pk > 1e-5) {
+          let eaten = min(bt, pk * 0.5);
+          let lost = max(pt.energy, 0.0) * vi * eaten / pk;
+          let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
+          e += got - lost;
+          if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
+        }
+      }
+      e -= act[i * ACT + 68u] * BITE_MAX * KIN_BITE_COST;
+    } else if (pool > 1e-6 && bt > 1e-6) {
       let eaten = min(bt, pool * 0.5);
       let lost = max(pt.energy, 0.0) * eaten / pool;
       let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
