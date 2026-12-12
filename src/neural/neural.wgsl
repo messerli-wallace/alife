@@ -772,7 +772,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
       if (p.colour_mode == 4u) {
-        pt.colour = pack(behc * bright);
+        // With predation, biting is behaviour too: hard biters turn red.
+        var bc = behc;
+        if (PREDATION) { bc = mix(bc, vec3f(1.0, 0.08, 0.08), smoothstep(0.3, 0.9, act[i * ACT + 68u])); }
+        pt.colour = pack(bc * bright);
       } else if (p.colour_mode == 3u) {
         // Chemistry colour, brightness strongly by energy: starving carpet dim, fed groups bright.
         let ef = clamp(e / p.div_min, 0.0, 1.0);
