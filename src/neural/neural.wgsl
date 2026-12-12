@@ -398,7 +398,11 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
   }
   // Merging: would-be receivers bid for their square too (after the donor keys).
-  if (MERGE && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 1u && rnd(pcg(hgt_role(i) ^ 0x7f4a7c15u)) < MERGE_P) {
+  // The bid chance is heritable: MERGE_P * sigm(4 w - 2), w = genome half OFF_TRAIT+3 .y (0 at
+  // birth of the random founders, so 12% of MERGE_P), so selection decides whether engulfing pays.
+  var mw = 0.0;
+  if (MERGE && c == 0u) { mw = sigm(4.0 * unpack2x16float(gw(i, OFF_TRAIT + 3u)).y - 2.0); atomicAdd(&stats[18], u32(mw * 1000.0)); }
+  if (MERGE && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 1u && rnd(pcg(hgt_role(i) ^ 0x7f4a7c15u)) < MERGE_P * mw) {
     atomicMax(&jobs[HGT_DON + p.res * p.res + ci], ((pcg(hgt_role(i) ^ 0x2545f491u) >> 22u) << 22u) | (i + 1u));
   }
   // Gene swap: the would-be donors of this tick each bid for their square (highest hash wins).
