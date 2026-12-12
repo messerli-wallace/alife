@@ -177,6 +177,8 @@ pub struct Cfg {
     pub hgt_len: u32,
     /// Merging (symbiogenesis): per tick, the chance a cell bids to absorb a neighbour whole.
     pub merge: f32,
+    /// Evolved ageing death: die when the net has faded below this (needs --age-rate); 0 = off.
+    pub age_death: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -333,6 +335,7 @@ impl Default for Cfg {
             hgt: 0.0,
             hgt_len: 64,
             merge: 0.0,
+            age_death: 0.0,
         }
     }
 }
@@ -434,6 +437,7 @@ impl Cfg {
             "hgt" => self.hgt = f()?,
             "hgt_len" => self.hgt_len = f()? as u32,
             "merge" => self.merge = f()?,
+            "age_death" => self.age_death = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
             "spawn_e" => self.spawn_e = f()?,
@@ -699,6 +703,8 @@ impl Engine {
             ("HGT_LEN", cfg.hgt_len.clamp(1, GW as u32) as f64),
             ("HGT_DON", hgt_don as f64),
             ("MERGE", if cfg.merge > 0.0 { 1.0 } else { 0.0 }),
+            ("AGE_DEATH", if cfg.age_death > 0.0 { 1.0 } else { 0.0 }),
+            ("AGE_DEATH_AT", if cfg.age_death > 0.0 { cfg.age_death as f64 } else { 0.05 }),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),

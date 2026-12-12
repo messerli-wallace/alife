@@ -78,6 +78,10 @@ const MAX_HGT: u32 = 16384u;
 // layer; the two halves start unconnected), sums both halves' outputs (biases averaged), keeps for
 // each channel whichever chemistry absorbs it faster, and takes the donor's energy; the donor
 // dies. Only brains of the same depth merge. Receiver keys follow the donor keys in jobs.
+// Evolved ageing death (--age-death 1, Fraser's 'evolved aging'): with --age-rate, a cell's net
+// fades as exp(-rate * age) at a heritable rate; it dies once the net has faded below AGE_DEATH_AT.
+override AGE_DEATH: bool = false;
+override AGE_DEATH_AT: f32 = 0.05;
 override MERGE: bool = false;
 override MERGE_P: f32 = 0.0;
 override MRG_JOBS: u32 = 0u;     // jobs-buffer offset of the merge jobs (2 words each)
@@ -863,7 +867,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let waste = wdir * cost * p.excrete;
   if (waste > 1e-7) { put(g, c, waste); }
   pt.age += 1u;
-  if (e <= 0.0 || (p.lifespan > 0u && pt.age > p.lifespan)) {
+  var old = p.lifespan > 0u && pt.age > p.lifespan;
+  if (AGE_DEATH && g_dk < AGE_DEATH_AT) { old = true; }
+  if (e <= 0.0 || old) {
     // What a dying cell still holds spills into the field along its aim.
     let spill = wdir * max(e, 0.0) * p.write_eff;
     if (spill > 1e-6) { put(g, c, spill); }
