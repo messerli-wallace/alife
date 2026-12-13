@@ -153,11 +153,11 @@ def prep(a):
     nt = len(cen)
     share = np.bincount(ty[ty >= 0], minlength=nt) / len(ty)
     print(f"  {nt} chemistry types; shares {np.round(np.sort(share)[::-1][:8], 3)}; {nb} bodies")
-    # shared bodies: >= 100 cells, two types each >= 10%
+    # shared bodies: >= min_body cells, two types each >= 10%
     pairs = {}
     for b in range(1, nb + 1):
         m = cb == b
-        if m.sum() < 100:
+        if m.sum() < a.min_body:
             continue
         c = np.bincount(ty[m & (ty >= 0)], minlength=nt) / m.sum()
         big = np.where(c >= 0.10)[0]
@@ -200,14 +200,16 @@ def measure(a):
         eA = e[ty == A].mean() if (ty == A).any() else float("nan")
         eB = e[ty == B].mean() if (ty == B).any() else float("nan")
         eO = e[(ty != A) & (ty != B)].mean()
-        # structure: share of each type's cells sitting in bodies of >= 100 cells
+        # structure: share of each type's cells sitting in bodies of >= min_body cells, and mean body size per cell
         lab, nb = bodies(gi, G)
         bl = lab[gi[:, 0], gi[:, 1]]
         size = np.bincount(bl, minlength=nb + 1)
-        big = size[bl] >= 100
+        big = size[bl] >= a.min_body
         bA = big[ty == A].mean() if (ty == A).any() else float("nan")
         bB = big[ty == B].mean() if (ty == B).any() else float("nan")
-        print(f"{os.path.basename(p):28s} region cells {inr.sum():6d}  A {nA:6d}  B {nB:6d}  other {(inr & (ty != A) & (ty != B)).sum():6d}  | world A {(ty == A).sum()} B {(ty == B).sum()} total {len(ty)}  | E A {eA:.3f} B {eB:.3f} other {eO:.3f}  | in big bodies A {bA:.0%} B {bB:.0%} all {big.mean():.0%}")
+        sA = size[bl][ty == A].mean() if (ty == A).any() else float("nan")
+        sB = size[bl][ty == B].mean() if (ty == B).any() else float("nan")
+        print(f"{os.path.basename(p):28s} region cells {inr.sum():6d}  A {nA:6d}  B {nB:6d}  other {(inr & (ty != A) & (ty != B)).sum():6d}  | world A {(ty == A).sum()} B {(ty == B).sum()} total {len(ty)}  | E A {eA:.3f} B {eB:.3f} other {eO:.3f}  | in big bodies A {bA:.0%} B {bB:.0%} all {big.mean():.0%}  body size A {sA:.0f} B {sB:.0f}")
 
 
 def main():
@@ -219,10 +221,12 @@ def main():
     p.add_argument("--pair-rank", type=int, default=0)
     p.add_argument("--reps", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--min-body", type=int, default=100)
     m = sub.add_parser("measure")
     m.add_argument("outdir")
     m.add_argument("ckpts", nargs="+")
     m.add_argument("--dilate", type=int, default=3)
+    m.add_argument("--min-body", type=int, default=100)
     a = ap.parse_args()
     prep(a) if a.cmd == "prep" else measure(a)
 
