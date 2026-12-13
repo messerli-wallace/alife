@@ -18,28 +18,42 @@ import argparse
 import os
 import numpy as np
 
-GW, ACT, NL, H, F = 5468, 72, 3, 32, 32
+GW, ACT, NL, H, F = 5468, 72, 3, 32, 32  # v5 (brain width 32)
 OFF_CHEM = 2724
 T = 1.0
+
+
+def layout(h):
+    """(genome words, OFF_CHEM) for brain width h, as in neural.wgsl / Lay::new."""
+    l1w, l2w, l2rw = (100 + h) // 2, h // 2 + 1, h + 1
+    off_chem = h * l1w + 36 * l2w
+    off_t2 = off_chem + 48 + 4 + 2 * h * l2rw
+    return off_t2 + 3 + F * l2w + 16 + l2w, off_chem
 
 
 class Ckpt:
     def __init__(self, path):
         raw = np.fromfile(path, dtype=np.uint8)
-        assert raw[:8].tobytes() == b"NEUR0005", "not a NEUR0005 checkpoint"
-        hdr = np.frombuffer(raw[8:24], dtype=np.uint32)
+        magic = raw[:8].tobytes()
+        assert magic in (b"NEUR0005", b"NEUR0006"), "not a NEUR0005/6 checkpoint"
+        # v6: one more header word, the brain width
+        self.hl = 28 if magic == b"NEUR0006" else 24
+        hdr = np.frombuffer(raw[8:self.hl], dtype=np.uint32)
         self.n, self.res = int(hdr[0]), int(hdr[1])
+        self.h = int(hdr[4]) if self.hl == 28 else H
+        self.gw, self.off_chem = layout(self.h)
         self.raw = raw
-        self.parts = np.frombuffer(raw[24:24 + self.n * 32], dtype=np.float32).reshape(self.n, 8).copy()
+        hl = self.hl
+        self.parts = np.frombuffer(raw[hl:hl + self.n * 32], dtype=np.float32).reshape(self.n, 8).copy()
         self.alive = np.where(self.parts[:, 6].view(np.uint32) != 0)[0]
-        self.o_gen = raw.size - len(self.alive) * GW * 4
-        self.gen = np.frombuffer(raw[self.o_gen:], dtype=np.uint32).reshape(-1, GW)  # rows = alive slots in order
+        self.o_gen = raw.size - len(self.alive) * self.gw * 4
+        self.gen = np.frombuffer(raw[self.o_gen:], dtype=np.uint32).reshape(-1, self.gw)  # rows = alive slots in order
 
     def pos(self):
         return self.parts[self.alive, :2]
 
     def chem(self):
-        w = self.gen[:, OFF_CHEM:OFF_CHEM + 48]
+        w = self.gen[:, self.off_chem:self.off_chem + 48]
         h = np.empty((w.shape[0], 96), np.float32)
         h[:, 0::2] = (w & 0xFFFF).astype(np.uint16).view(np.float16)
         h[:, 1::2] = (w >> 16).astype(np.uint16).view(np.float16)
@@ -58,9 +72,9 @@ class Ckpt:
         keep = np.ones(len(self.alive), bool)
         keep[kill_rows] = False
         with open(path, "wb") as f:
-            f.write(self.raw[:24].tobytes())
+            f.write(self.raw[:self.hl].tobytes())
             f.write(parts.tobytes())
-            f.write(self.raw[24 + self.n * 32:self.o_gen].tobytes())
+            f.write(self.raw[self.hl + self.n * 32:self.o_gen].tobytes())
             f.write(self.gen[keep].tobytes())
 
 

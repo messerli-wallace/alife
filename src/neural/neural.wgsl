@@ -10,28 +10,31 @@
 // no roles for channels, no cohesion, no fitness -- only death.
 
 const F: u32 = 32u;          // field channels
+// Brain width: max hidden units per layer (--brain-width; Rust rewrites this line). Every genome offset below follows
+// from it; at the default 32 they are the v5 layout (OFF_CHEM 2724 ... GW 5468). Each lane runs units l, l+32, ...
 const H: u32 = 32u;          // max hidden units
+const HU: u32 = H / 32u;     // hidden units per lane
 const NIN: u32 = 100u;       // inputs: 32 values, 64 grads, energy, noise, bias, age
-const L1: u32 = 132u;        // NIN + H, halves per W1 row
-const L1W: u32 = 66u;        // words per W1 row
+const L1: u32 = NIN + H;     // halves per W1 row (132 at H 32)
+const L1W: u32 = L1 / 2u;    // words per W1 row
 const NOUT: u32 = 36u;       // split, share, write gate, write amount, 32 aim logits
-const L2W: u32 = 17u;        // words per W2 row: 32 weights + bias + pad
-const OFF_W2: u32 = 2112u;   // = H * L1W
-const OFF_CHEM: u32 = 2724u; // = OFF_W2 + NOUT * L2W
-const OFF_TRAIT: u32 = 2772u;// = OFF_CHEM + 48
+const L2W: u32 = H / 2u + 1u; // words per W2 row: H weights + bias + pad (17)
+const OFF_W2: u32 = H * L1W; // 2112
+const OFF_CHEM: u32 = OFF_W2 + NOUT * L2W; // 2724
+const OFF_TRAIT: u32 = OFF_CHEM + 48u;     // 2772
 // Deeper layers (brain v2): each row = 32 weights from the layer below, 32 recurrent
 // weights, bias -> 33 words. All-zero = absent, so v1 genomes behave exactly as before.
-const L2RW: u32 = 33u;
-const OFF_L2: u32 = 2776u;   // layer 2: 32 rows
-const OFF_L3: u32 = 3832u;   // layer 3: 32 rows
-const OFF_T2: u32 = 4888u;   // x: layer-2 units, y: layer-1 recurrence gate
+const L2RW: u32 = H + 1u;    // H/2 words from below, H/2 recurrent, bias (33)
+const OFF_L2: u32 = OFF_TRAIT + 4u;       // layer 2: H rows (2776)
+const OFF_L3: u32 = OFF_L2 + H * L2RW;    // layer 3: H rows (3832)
+const OFF_T2: u32 = OFF_L3 + H * L2RW;   // x: layer-2 units, y: layer-1 recurrence gate
                              // +1 x: layer-3 units, y: layer-2 recurrence gate
                              // +2 x: layer-3 recurrence gate
 // Absorb gates (brain v3): 32 more output rows (L2W words each), one per channel. With
 // --absorb-ctl the net decides how much of each channel to take in (and so be pushed by).
-const OFF_ABS: u32 = 4891u;
+const OFF_ABS: u32 = OFF_T2 + 3u;          // 4891
 // Per-channel sense ranges (brain v4): one range logit per channel, used with --sense-ch.
-const OFF_SENSE: u32 = 5435u;
+const OFF_SENSE: u32 = OFF_ABS + F * L2W;  // 5435
 // A pipeline constant, not a uniform: without --sense-ch the branch is compiled out, so old runs
 // keep exactly their old arithmetic (a uniform branch here changed the compiler's float code).
 override SENSE_CH: bool = false;
@@ -114,8 +117,8 @@ override WRITE_FORCE: bool = false;
 // writes, aim, absorb gates): does anything the net does in the moment matter?
 override FREEZE_ALL: bool = false;
 // Bite output row (brain v5, --predation): one more output row, L2W words.
-const OFF_BITE: u32 = 5451u;
-const GW: u32 = 5468u;       // words per genome (two f16 per word) = OFF_BITE + L2W
+const OFF_BITE: u32 = OFF_SENSE + 16u;     // 5451
+const GW: u32 = OFF_BITE + L2W;   // words per genome (two f16 per word): 5468 at H 32
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
@@ -343,7 +346,7 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a = a * 2.5 - 1.5; b = b * 2.5 - 1.5;
     } else if (w == OFF_TRAIT) {
       a = a * 2.0;                       // sense range logit
-      b = 4.0 + rnd(k ^ 77u) * 28.0;     // active hidden units, 4..32
+      b = 4.0 + rnd(k ^ 77u) * f32(H - 4u);  // active hidden units, 4..H
     } else if (w == OFF_TRAIT + 1u) {
       a = rnd(k) * 2.0;                  // copy fidelity q (mutation scale 2^-q)
       b = rnd(k ^ 99u);                  // lineage hue
@@ -352,19 +355,19 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_TRAIT + 3u) {
       b = 0.0;                           // x: cohesion (pull up the head-count gradient)
     } else if (w >= OFF_L2 && w < OFF_T2) {
-      a *= p.init_w / sqrt(32.0); b *= p.init_w / sqrt(32.0);   // deeper layers
+      a *= p.init_w / sqrt(f32(H)); b *= p.init_w / sqrt(f32(H));   // deeper layers
     } else if (w == OFF_T2) {
-      a = rnd(k ^ 31u) * 32.0;           // layer-2 units, 0..32
+      a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
       b = rnd(k ^ 32u) * 1.5 - 1.0;      // layer-1 recurrence gate: clamp(1 + b, 0, 1)
     } else if (w == OFF_T2 + 1u) {
-      a = rnd(k ^ 33u) * 32.0;           // layer-3 units, 0..32
+      a = rnd(k ^ 33u) * f32(H);         // layer-3 units, 0..H
       b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
     } else if (w >= OFF_BITE) {
       // bite output row: bias starts at -1 +- 1.5, so a few cells bite from the start
-      if (w - OFF_BITE == 16u) { a = -1.0 + a * 1.5; b = 0.0; }
+      if (w - OFF_BITE == H / 2u) { a = -1.0 + a * 1.5; b = 0.0; }
       else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else if (w >= OFF_SENSE) {
       a = a * 2.0; b = b * 2.0;          // per-channel sense range logits, like the global one
@@ -372,7 +375,7 @@ fn random_word(slot: u32, key: u32, w: u32) {
       // absorb-gate output rows: wide enough that a random net opens and shuts channels
       // differently and with state (logit sd ~2 from the hidden units); the bias starts
       // at 1.5 +- 1.5 so most channels start mostly open.
-      if ((w - OFF_ABS) % L2W == 16u) { a = 1.5 + a * 1.5; b = 0.0; }
+      if ((w - OFF_ABS) % L2W == H / 2u) { a = 1.5 + a * 1.5; b = 0.0; }
       else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else {
       a = 0.0; b = 0.0;
@@ -474,9 +477,9 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
 // and computes hidden unit c and output c of the net.
 var<workgroup> s_flag: u32;
 var<workgroup> s_red: array<vec4f, 32>;
-var<workgroup> s_x: array<f32, 132>;
-var<workgroup> s_h: array<f32, 32>;
-var<workgroup> s_r: array<f32, 32>;
+var<workgroup> s_x: array<f32, L1>;
+var<workgroup> s_h: array<f32, H>;
+var<workgroup> s_r: array<f32, H>;
 var<workgroup> s_n2: u32;
 var<workgroup> s_n3: u32;
 
@@ -487,22 +490,26 @@ var<workgroup> s_n3: u32;
 var<private> g_dk: f32 = 1.0;
 
 fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
-  s_r[c] = hidden[hbase + c] * gate;
+  for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_r[u] = hidden[hbase + u] * gate; }
   workgroupBarrier();
-  var hv = 0.0;
-  if (c < n) {
-    let row = off + c * L2RW;
-    var s = unpack2x16float(gw(i, row + 32u)).x;
-    for (var k = 0u; k < 16u; k++) {
-      let a = unpack2x16float(gw(i, row + k));
-      let b = unpack2x16float(gw(i, row + 16u + k));
-      s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u] + b.x * s_r[2u * k] + b.y * s_r[2u * k + 1u];
+  var hv: array<f32, HU>;
+  for (var t = 0u; t < HU; t++) {
+    let u = c + 32u * t;
+    hv[t] = 0.0;
+    if (u < n) {
+      let row = off + u * L2RW;
+      var s = unpack2x16float(gw(i, row + H)).x;
+      for (var k = 0u; k < H / 2u; k++) {
+        let a = unpack2x16float(gw(i, row + k));
+        let b = unpack2x16float(gw(i, row + H / 2u + k));
+        s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u] + b.x * s_r[2u * k] + b.y * s_r[2u * k + 1u];
+      }
+      hv[t] = tanh(s * g_dk);
     }
-    hv = tanh(s * g_dk);
+    hidden[hbase + u] = hv[t];
   }
-  hidden[hbase + c] = hv;
   workgroupBarrier();
-  s_h[c] = hv;
+  for (var t = 0u; t < HU; t++) { s_h[c + 32u * t] = hv[t]; }
   workgroupBarrier();
 }
 var<workgroup> s_o: array<f32, 36>;
@@ -511,11 +518,11 @@ fn out_unit(i: u32, q: u32) -> f32 { return out_row(i, OFF_W2 + q * L2W); }
 
 fn out_row(i: u32, row: u32) -> f32 {
   var s = 0.0;
-  for (var k = 0u; k < 16u; k++) {
+  for (var k = 0u; k < H / 2u; k++) {
     let wv = unpack2x16float(gw(i, row + k));
     s += wv.x * s_h[2u * k] + wv.y * s_h[2u * k + 1u];
   }
-  return (s + unpack2x16float(gw(i, row + 16u)).x) * g_dk;
+  return (s + unpack2x16float(gw(i, row + H / 2u)).x) * g_dk;
 }
 
 @compute @workgroup_size(32)
@@ -766,22 +773,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       s_x[98] = 1.0;
       s_x[99] = tanh(f32(pt.age) / 1000.0);
     }
-    s_x[NIN + c] = hidden[i * NL * H + c] * g1;
+    for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_x[NIN + u] = hidden[i * NL * H + u] * g1; }
     workgroupBarrier();
-    var hv = 0.0;
-    if (c < h_act) {
-      var s = 0.0;
-      let row = c * L1W;
-      // inputs past NIN + h_act are recurrent copies of inactive units (always 0): skip them
-      let kn = (NIN + h_act + 1u) / 2u;
-      for (var k = 0u; k < kn; k++) {
-        let wv = unpack2x16float(gw(i, row + k));
-        s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
+    for (var t = 0u; t < HU; t++) {
+      let u = c + 32u * t;
+      var hv = 0.0;
+      if (u < h_act) {
+        var s = 0.0;
+        let row = u * L1W;
+        // inputs past NIN + h_act are recurrent copies of inactive units (always 0): skip them
+        let kn = (NIN + h_act + 1u) / 2u;
+        for (var k = 0u; k < kn; k++) {
+          let wv = unpack2x16float(gw(i, row + k));
+          s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
+        }
+        hv = tanh(s * g_dk);
       }
-      hv = tanh(s * g_dk);
+      hidden[i * NL * H + u] = hv;
+      s_h[u] = hv;
     }
-    hidden[i * NL * H + c] = hv;
-    s_h[c] = hv;
     workgroupBarrier();
     if (n2 > 0u) { deep_layer(i, c, OFF_L2, n2, g2, i * NL * H + H); }
     if (n3 > 0u) { deep_layer(i, c, OFF_L3, n3, g3, i * NL * H + 2u * H); }
@@ -1271,7 +1281,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
       let rv = unpack2x16float(gw(r, w));
       var o = rv;
       if (w < OFF_W2) {
-        // layer 1 rows: 100 inputs then 32 recurrent halves
+        // layer 1 rows: 100 inputs then H recurrent halves
         let u = w / L1W;
         let q = w - u * L1W;
         if (u < nr.x + k.x) {
@@ -1293,14 +1303,14 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
           o = res;
         }
       } else if (w < OFF_CHEM || (w >= OFF_ABS && w < OFF_SENSE) || w >= OFF_BITE) {
-        // output rows (split/share/writes/aim, absorb gates, bite): 32 top-layer weights + bias
+        // output rows (split/share/writes/aim, absorb gates, bite): H top-layer weights + bias
         var base = OFF_W2;
         if (w >= OFF_ABS && w < OFF_SENSE) { base = OFF_ABS; }
         if (w >= OFF_BITE) { base = OFF_BITE; }
         let row = (w - base) / L2W;
         let q = w - base - row * L2W;
         let drow = base + row * L2W;
-        if (q < 16u) {
+        if (q < H / 2u) {
           var res = vec2f(0.0);
           for (var e = 0u; e < 2u; e++) {
             let jj = 2u * q + e;
@@ -1308,7 +1318,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
             else { res[e] = select(0.0, rv[e], jj < nt); }
           }
           o = res;
-        } else if (q == 16u) {
+        } else if (q == H / 2u) {
           o = vec2f(0.5 * (rv.x + unpack2x16float(gw(d, w)).x), rv.y);
         }
       } else if (w < OFF_TRAIT) {
@@ -1319,7 +1329,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
       } else if (w == OFF_TRAIT) {
         o = vec2f(rv.x, f32(nr.x + k.x) + 0.5);
       } else if (w >= OFF_L2 && w < OFF_T2) {
-        // deeper layers: 32 halves from the layer below, 32 recurrent, bias
+        // deeper layers: H halves from the layer below, H recurrent, bias
         var lay = OFF_L2;
         var nb = nr.x;
         var kb = k.x;
@@ -1332,21 +1342,21 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
           let own = u < nl;
           let du = u - select(nl, 0u, own);
           let drow = lay + du * L2RW;
-          if (q < 32u) {
+          if (q < H) {
             var res = vec2f(0.0);
             for (var e = 0u; e < 2u; e++) {
               let x = 2u * q + e;
               var jj = x;
               var nn = nb;
               var kk = kb;
-              if (x >= 32u) { jj = x - 32u; nn = nl; kk = kl; }
+              if (x >= H) { jj = x - H; nn = nl; kk = kl; }
               var dvj = 0.0;
-              if (jj >= nn && jj < nn + kk) { dvj = gh(d, 2u * drow + select(0u, 32u, x >= 32u) + jj - nn); }
+              if (jj >= nn && jj < nn + kk) { dvj = gh(d, 2u * drow + select(0u, H, x >= H) + jj - nn); }
               res[e] = mix_in(rv[e], dvj, own, jj, nn, kk);
             }
             o = res;
-          } else if (q == 32u && !own) {
-            o = vec2f(unpack2x16float(gw(d, drow + 32u)).x, rv.y);
+          } else if (q == H && !own) {
+            o = vec2f(unpack2x16float(gw(d, drow + H)).x, rv.y);
           }
         }
       } else if (w == OFF_T2) {

@@ -14,8 +14,35 @@ use std::process::{Command, Stdio};
 use std::time::Instant;
 
 const F: usize = 32;
-const H: usize = 32;
+const H: usize = 32; // the default (and v1-v5 checkpoint) brain width; see Lay for others
 const GW: usize = 5468; // brain v5 (bite output row); older checkpoints are padded with zeros on load
+
+/// Genome layout for brain width h (max hidden units per layer), as in the shader. h = 32 gives v5.
+#[derive(Clone, Copy, Debug)]
+pub struct Lay {
+    pub h: usize,
+    pub gw: usize,
+    pub off_chem: usize,
+    pub off_trait: usize,
+    pub off_t2: usize,
+    pub off_sense: usize,
+}
+
+impl Lay {
+    pub fn new(h: usize) -> Self {
+        let (nin, nout) = (100, 36);
+        let l1w = (nin + h) / 2;
+        let l2w = h / 2 + 1;
+        let l2rw = h + 1;
+        let off_chem = h * l1w + nout * l2w;
+        let off_trait = off_chem + 48;
+        let off_t2 = off_trait + 4 + 2 * h * l2rw;
+        let off_abs = off_t2 + 3;
+        let off_sense = off_abs + F * l2w;
+        let gw = off_sense + 16 + l2w;
+        Self { h, gw, off_chem, off_trait, off_t2, off_sense }
+    }
+}
 const GW_V4: usize = 5451;
 const GW_V3: usize = 5435;
 const GW_V1: usize = 2776;
@@ -245,6 +272,8 @@ pub struct Cfg {
     pub push_mode: u32,
     /// hidden layers the brain may grow (1 = the v1 brain; 2-3 = deeper, mutable layers)
     pub brain_layers: u32,
+    /// max hidden units per layer (32 = the v5 brain, ~10.8k parameters; 64 = ~31.8k; multiples of 32)
+    pub brain_width: u32,
     /// the last `signals` channels are signals: sensed and pushed by, never eaten; writes go
     /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
     pub signals: u32,
@@ -330,6 +359,7 @@ impl Default for Cfg {
             follow: 0,
             push_mode: 0,
             brain_layers: 1,
+            brain_width: 32,
             signals: 0,
             signal_cost: 0.05,
             signal_pull: 0.0,
@@ -514,6 +544,7 @@ impl Cfg {
             "follow" => self.follow = f()? as u32,
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
+            "brain_width" => self.brain_width = ((f()? as u32).clamp(32, 128) + 31) / 32 * 32,
             "signals" => self.signals = u()?.min(16),
             "signal_cost" => self.signal_cost = f()?,
             "signal_pull" => self.signal_pull = f()?,
@@ -583,6 +614,7 @@ pub struct Engine {
     world: World,
     pub tick: u32,
     per_buf: u32,
+    lay: Lay,
     params: wgpu::Buffer,
     particles: wgpu::Buffer,
     hidden: wgpu::Buffer,
@@ -648,7 +680,9 @@ impl Engine {
         let cells = (cfg.res as u64) * (cfg.res as u64);
         let lim = device.limits();
         let cap = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size);
-        let per_buf = (cap / (GW as u64 * 4)).min(n).max(1);
+        let lay = Lay::new(cfg.brain_width as usize);
+        let gwl = lay.gw;
+        let per_buf = (cap / (gwl as u64 * 4)).min(n).max(1);
         let nbuf = n.div_ceil(per_buf);
         if nbuf > NBUF as u64 {
             bail!("{} slots need {} genome buffers (max {NBUF}); lower --particles", n, nbuf);
@@ -656,8 +690,8 @@ impl Engine {
         println!(
             "genomes: {} slots x {} B = {:.1} GB in {} buffers; field {}x{}x{}",
             n,
-            GW * 4,
-            (n * GW as u64 * 4) as f64 / 1e9,
+            gwl * 4,
+            (n * gwl as u64 * 4) as f64 / 1e9,
             nbuf,
             cfg.res,
             cfg.res,
@@ -666,7 +700,7 @@ impl Engine {
         let mut genomes = Vec::new();
         for b in 0..NBUF as u64 {
             let slots = if b < nbuf { per_buf.min(n - b * per_buf) } else { 1 };
-            genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * GW as u64 * 4));
+            genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * gwl as u64 * 4));
         }
         // F channels + head count per cell; crowd_share 2 adds last tick's demand per channel
         let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
@@ -676,7 +710,7 @@ impl Engine {
         let extra = extra + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
-        let hidden = storage_init(device, queue, "hidden", &[], n * (NL * H) as u64 * 4);
+        let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
         let act = storage_init(device, queue, "act", &[], n * ACT as u64 * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
@@ -721,7 +755,9 @@ impl Engine {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let module = gpu.shader("neural", include_str!("neural.wgsl"));
+        // brain width: the shader derives every genome offset from H
+        let src = include_str!("neural.wgsl").replacen("const H: u32 = 32u;", &format!("const H: u32 = {}u;", lay.h), 1);
+        let module = gpu.shader("neural", &src);
         // Pipeline constants: features compiled in only when on, so runs without them keep their
         // exact old arithmetic.
         let consts: Vec<(&str, f64)> = vec![
@@ -737,7 +773,7 @@ impl Engine {
             ("PRED_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 })) as f64),
             ("HGT", if cfg.hgt > 0.0 { 1.0 } else { 0.0 }),
             ("HGT_P", cfg.hgt as f64),
-            ("HGT_LEN", cfg.hgt_len.clamp(1, GW as u32) as f64),
+            ("HGT_LEN", cfg.hgt_len.clamp(1, gwl as u32) as f64),
             ("HGT_DON", hgt_don as f64),
             ("MERGE", if cfg.merge > 0.0 { 1.0 } else { 0.0 }),
             ("AGE_DEATH", if cfg.age_death > 0.0 { 1.0 } else { 0.0 }),
@@ -785,6 +821,7 @@ impl Engine {
             world,
             tick: 0,
             per_buf: per_buf as u32,
+            lay,
             params,
             particles,
             hidden,
@@ -1216,10 +1253,16 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        f.write_all(b"NEUR0005")?;
+        // v6 = a brain width other than 32: one more header word, the width
+        let wide = self.lay.h != H;
+        f.write_all(if wide { b"NEUR0006" } else { b"NEUR0005" })?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
+        if wide {
+            f.write_all(&(self.lay.h as u32).to_le_bytes())?;
+        }
+        let gwl = self.lay.gw;
         f.write_all(bytemuck::cast_slice(&parts))?;
         f.write_all(&self.read(&self.hidden))?;
         f.write_all(&self.read(&self.act))?;
@@ -1234,10 +1277,10 @@ impl Engine {
             if !parts[lo..hi].iter().any(|p| p.alive != 0) {
                 continue;
             }
-            let raw = self.read_at(g, 0, ((hi - lo) * GW * 4) as u64);
+            let raw = self.read_at(g, 0, ((hi - lo) * gwl * 4) as u64);
             for s in lo..hi {
                 if parts[s].alive != 0 {
-                    f.write_all(&raw[(s - lo) * GW * 4..(s - lo + 1) * GW * 4])?;
+                    f.write_all(&raw[(s - lo) * gwl * 4..(s - lo + 1) * gwl * 4])?;
                 }
             }
         }
@@ -1257,6 +1300,7 @@ impl Engine {
             b"NEUR0003" => 3,
             b"NEUR0004" => 4,
             b"NEUR0005" => 5,
+            b"NEUR0006" => 6,
             _ => bail!("{path} is not a neural checkpoint"),
         };
         let v1 = ver == 1;
@@ -1271,6 +1315,17 @@ impl Engine {
         if hdr[0] != self.cfg.n_max || hdr[1] != self.cfg.res {
             bail!("checkpoint is n {} res {}; run with the same --particles/--res", hdr[0], hdr[1]);
         }
+        let width = if ver == 6 {
+            let mut b = [0u8; 4];
+            f.read_exact(&mut b)?;
+            u32::from_le_bytes(b) as usize
+        } else {
+            H
+        };
+        if width != self.lay.h {
+            bail!("checkpoint has brain width {width}; run with --brain-width {width}");
+        }
+        let gwl = self.lay.gw;
         self.tick = hdr[2];
         let q = &self.gpu.queue;
         let take = |buf: &wgpu::Buffer, f: &mut dyn std::io::Read| -> Result<Vec<u8>> {
@@ -1309,12 +1364,12 @@ impl Engine {
         take(&self.field, &mut f)?;
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let per = self.per_buf as usize;
-        let mut row = vec![0u8; GW * 4];
-        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW][ver];
+        let mut row = vec![0u8; gwl * 4];
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW, gwl][ver];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
-                q.write_buffer(&self.genomes[s / per], ((s % per) * GW * 4) as u64, &row);
+                q.write_buffer(&self.genomes[s / per], ((s % per) * gwl * 4) as u64, &row);
             }
         }
         Ok(())
@@ -1342,7 +1397,7 @@ impl Engine {
         let per = self.per_buf as usize;
         let mut enc = device.create_command_encoder(&Default::default());
         for (j, &s) in slots.iter().enumerate() {
-            let src = ((s % per) * GW + 2724) as u64 * 4;
+            let src = ((s % per) * self.lay.gw + self.lay.off_chem) as u64 * 4;
             enc.copy_buffer_to_buffer(&self.genomes[s / per], src, &staging, (j * CW * 4) as u64, (CW * 4) as u64);
         }
         self.gpu.queue.submit([enc.finish()]);
@@ -1575,15 +1630,15 @@ impl Engine {
     pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
         let per = self.per_buf as usize;
         let k = sample.min(per).min(parts.len());
-        let raw = self.read_at(&self.genomes[0], 0, (k * GW * 4) as u64);
+        let raw = self.read_at(&self.genomes[0], 0, (k * self.lay.gw * 4) as u64);
         let words: &[u32] = bytemuck::cast_slice(&raw);
         let actraw = self.read_at(&self.act, 0, (k * ACT * 4) as u64);
         let act: &[f32] = bytemuck::cast_slice(&actraw);
         let half = |s: usize, h: usize| -> f32 {
-            let w = words[s * GW + h / 2];
+            let w = words[s * self.lay.gw + h / 2];
             half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
         };
-        let off = 2724usize * 2; // OFF_CHEM in halves
+        let off = self.lay.off_chem * 2; // OFF_CHEM in halves
         let rmin = self.cfg.rate_min;
         let evn = self.cfg.ev_norm != 0;
         let pg = self.cfg.poison_gain;
@@ -1702,9 +1757,9 @@ impl Engine {
         let (mut dsum, mut dsq, mut gsum, mut gsq, mut pn) = (0f32, 0f32, 0f32, 0f32, 0f32);
         let mut csum = 0f32;
         for &s in &alive {
-            csum += self.cfg.cohere_bias + half(s, (2772 + 3) * 2).clamp(-2.0, 2.0);
-            let d = half(s, (2772 + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
-            let g = half(s, (2772 + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
+            csum += self.cfg.cohere_bias + half(s, (self.lay.off_trait + 3) * 2).clamp(-2.0, 2.0);
+            let d = half(s, (self.lay.off_trait + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
+            let g = half(s, (self.lay.off_trait + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
             dsum += d;
             dsq += d * d;
             gsum += g;
@@ -1800,7 +1855,7 @@ impl Engine {
                     if rate < 0.3 {
                         continue;
                     }
-                    let r = 0.5 + self.cfg.range_max / (1.0 + (-half(s, 5435 * 2 + ch)).exp());
+                    let r = 0.5 + self.cfg.range_max / (1.0 + (-half(s, self.lay.off_sense * 2 + ch)).exp());
                     m += r;
                     m2 += r * r;
                     c += 1.0;
@@ -1831,7 +1886,7 @@ impl Engine {
             // Evolved ageing: mean rate, its half-life, mean age, and how faded the average net is.
             let (mut rs, mut ages, mut fade, mut an) = (0f32, 0f32, 0f32, 0f32);
             for &s in &alive {
-                let r = self.cfg.age_rate / (1.0 + (-half(s, (4888 + 2) * 2 + 1)).exp());
+                let r = self.cfg.age_rate / (1.0 + (-half(s, (self.lay.off_t2 + 2) * 2 + 1)).exp());
                 let age = parts[s].age as f32;
                 rs += r;
                 ages += age;
