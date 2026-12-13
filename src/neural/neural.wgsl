@@ -79,6 +79,12 @@ override BAL_PASS: f32 = 0.0;
 // words, so the reads coalesce) and summed with one subgroup add, instead of each lane walking its own row. Same
 // weights and inputs, same function; only the order of the additions differs (results agree to float rounding).
 override COOP: bool = false;
+// --spawn-replace 1: random spawning goes on at the cap, overwriting whichever cell holds the drawn slot
+// (a steady rain of fresh random particles; off = spawn only into empty slots).
+override SPAWN_REPLACE: bool = false;
+// --spawn-reserve R: the last R slots belong to the random rain. Spawns only land there (topping up the band as
+// its cells die); births only land below it. Life is never overwritten; the rain's share is at most R / n.
+override SPAWN_RESERVE: u32 = 0u;
 // LANE_SUM: replaced by Rust with a subgroupAdd when the device has subgroups.
 fn lane_sum(v: f32) -> f32 { return v; }
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
@@ -405,9 +411,13 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   if (j >= p.spawn_n) { return; }
   // Distinct slots within a tick: base + j * stride, stride * spawn_n < n.
   let stride = max(p.n / max(p.spawn_n, 1u), 1u);
-  let slot = (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * stride) % p.n;
+  var slot = (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * stride) % p.n;
+  if (SPAWN_RESERVE > 0u) {
+    let r = min(SPAWN_RESERVE, p.n);
+    slot = p.n - r + (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * max(r / max(p.spawn_n, 1u), 1u)) % r;
+  }
   if (l == 0u) { s_alive = particles[slot].alive; }
-  if (workgroupUniformLoad(&s_alive) != 0u) { return; }
+  if (workgroupUniformLoad(&s_alive) != 0u && !SPAWN_REPLACE) { return; }
   let key = pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed);
   for (var w = l; w < GW; w += 64u) { random_word(slot, key, w); }
   for (var k = l; k < NL * H; k += 64u) { hidden[slot * NL * H + k] = 0.0; }
@@ -1181,6 +1191,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   if (k == 0u) { k = 1u; }
   let child = (i + k) % p.n;
   if (particles[child].alive != 0u) { return; }
+  if (SPAWN_RESERVE > 0u && child >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
 
   // Copy fidelity: mutation scale 2^-q, and q costs energy at every division.
   let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
