@@ -274,6 +274,9 @@ pub struct Cfg {
     pub brain_layers: u32,
     /// max hidden units per layer (32 = the v5 brain, ~10.8k parameters; 64 = ~31.8k; multiples of 32)
     pub brain_width: u32,
+    /// brain read by all 32 lanes together (coalesced, subgroup sum; same results to float rounding):
+    /// 2 = auto (on for --brain-width > 32, where it is 1.8-2.6x faster; off at 32, where it is slower), 1 = on, 0 = off
+    pub coop: u32,
     /// the last `signals` channels are signals: sensed and pushed by, never eaten; writes go
     /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
     pub signals: u32,
@@ -360,6 +363,7 @@ impl Default for Cfg {
             push_mode: 0,
             brain_layers: 1,
             brain_width: 32,
+            coop: 2,
             signals: 0,
             signal_cost: 0.05,
             signal_pull: 0.0,
@@ -545,6 +549,7 @@ impl Cfg {
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
             "brain_width" => self.brain_width = ((f()? as u32).clamp(32, 128) + 31) / 32 * 32,
+            "coop" => self.coop = u()?.min(2),
             "signals" => self.signals = u()?.min(16),
             "signal_cost" => self.signal_cost = f()?,
             "signal_pull" => self.signal_pull = f()?,
@@ -757,6 +762,16 @@ impl Engine {
         });
         // brain width: the shader derives every genome offset from H
         let src = include_str!("neural.wgsl").replacen("const H: u32 = 32u;", &format!("const H: u32 = {}u;", lay.h), 1);
+        let want = cfg.coop == 1 || (cfg.coop == 2 && lay.h > 32);
+        let coop = want && gpu.subgroup32;
+        if want && !coop {
+            eprintln!("--coop: this GPU has no 32-wide subgroups; using the per-lane brain");
+        }
+        let src = if coop {
+            src.replacen("fn lane_sum(v: f32) -> f32 { return v; }", "fn lane_sum(v: f32) -> f32 { return subgroupAdd(v); }", 1)
+        } else {
+            src
+        };
         let module = gpu.shader("neural", &src);
         // Pipeline constants: features compiled in only when on, so runs without them keep their
         // exact old arithmetic.
@@ -785,6 +800,7 @@ impl Engine {
             ("SATIETY", cfg.satiety.max(0.0) as f64),
             ("BALANCE", cfg.balance as f64),
             ("BAL_PASS", cfg.balance_pass as f64),
+            ("COOP", coop as u32 as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),

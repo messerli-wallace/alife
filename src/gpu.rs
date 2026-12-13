@@ -11,6 +11,8 @@ pub struct Gpu {
     pub info: String,
     /// Whether genome storage can be f16 (halves pool size and brain bandwidth).
     pub use_f16: bool,
+    /// Subgroup ops with every subgroup at least 32 lanes wide (a 32-lane workgroup is one subgroup).
+    pub subgroup32: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +88,11 @@ impl Gpu {
             features |= wgpu::Features::SHADER_F16;
         }
         log::info!("shader-f16: {use_f16}");
+        let subgroup32 = available.contains(wgpu::Features::SUBGROUP) && info.subgroup_min_size >= 32;
+        if subgroup32 {
+            features |= wgpu::Features::SUBGROUP;
+        }
+        log::info!("subgroups: {} (sizes {}-{})", subgroup32, info.subgroup_min_size, info.subgroup_max_size);
         // GPU timestamps, for profiling kernels (alife neural --profile).
         if available.contains(wgpu::Features::TIMESTAMP_QUERY) {
             features |= wgpu::Features::TIMESTAMP_QUERY;
@@ -116,6 +123,7 @@ impl Gpu {
             queue,
             info: desc,
             use_f16,
+            subgroup32,
         })
     }
 

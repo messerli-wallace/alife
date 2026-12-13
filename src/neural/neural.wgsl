@@ -75,6 +75,12 @@ override BALANCE: f32 = 0.0;
 // --balance-pass P: that share of the surplus is not lost but excreted along the waste direction (with waste_mode 1:
 // the maker's worst channels), so a sun-eater's surplus becomes the second nutrient for others (syntrophy).
 override BAL_PASS: f32 = 0.0;
+// --coop 1 (default where the GPU has subgroups): every weight row is read by all 32 lanes at once (consecutive
+// words, so the reads coalesce) and summed with one subgroup add, instead of each lane walking its own row. Same
+// weights and inputs, same function; only the order of the additions differs (results agree to float rounding).
+override COOP: bool = false;
+// LANE_SUM: replaced by Rust with a subgroupAdd when the device has subgroups.
+fn lane_sum(v: f32) -> f32 { return v; }
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
 // direction u; 'best' = the largest push along u it could get by choosing its absorb gates
 // (sum over channels of the positive part of each channel's ungated push along u, capped at 1
@@ -493,6 +499,25 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
   for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_r[u] = hidden[hbase + u] * gate; }
   workgroupBarrier();
   var hv: array<f32, HU>;
+  if (COOP) {
+    for (var t = 0u; t < HU; t++) { hv[t] = 0.0; }
+    for (var u = 0u; u < n; u++) {
+      let row = off + u * L2RW;
+      var s = 0.0;
+      for (var k = c; k < H; k += 32u) {
+        let a = unpack2x16float(gw(i, row + k));
+        if (k < H / 2u) { s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u]; }
+        else { let kk = k - H / 2u; s += a.x * s_r[2u * kk] + a.y * s_r[2u * kk + 1u]; }
+      }
+      s = lane_sum(s) + unpack2x16float(gw(i, row + H)).x;
+      if (c == u % 32u) { hv[u / 32u] = tanh(s * g_dk); }
+    }
+    for (var t = 0u; t < HU; t++) { hidden[hbase + c + 32u * t] = hv[t]; }
+    workgroupBarrier();
+    for (var t = 0u; t < HU; t++) { s_h[c + 32u * t] = hv[t]; }
+    workgroupBarrier();
+    return;
+  }
   for (var t = 0u; t < HU; t++) {
     let u = c + 32u * t;
     hv[t] = 0.0;
@@ -515,6 +540,16 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
 var<workgroup> s_o: array<f32, 36>;
 
 fn out_unit(i: u32, q: u32) -> f32 { return out_row(i, OFF_W2 + q * L2W); }
+
+// --coop: one output row, read by all lanes together; every lane gets the result. Call in uniform control flow.
+fn coop_row(i: u32, l: u32, row: u32) -> f32 {
+  var s = 0.0;
+  for (var k = l; k < H / 2u; k += 32u) {
+    let wv = unpack2x16float(gw(i, row + k));
+    s += wv.x * s_h[2u * k] + wv.y * s_h[2u * k + 1u];
+  }
+  return (lane_sum(s) + unpack2x16float(gw(i, row + H / 2u)).x) * g_dk;
+}
 
 fn out_row(i: u32, row: u32) -> f32 {
   var s = 0.0;
@@ -775,7 +810,23 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_x[NIN + u] = hidden[i * NL * H + u] * g1; }
     workgroupBarrier();
-    for (var t = 0u; t < HU; t++) {
+    if (COOP) {
+      var hv1: array<f32, HU>;
+      for (var t = 0u; t < HU; t++) { hv1[t] = 0.0; }
+      let kn = (NIN + h_act + 1u) / 2u;
+      for (var u = 0u; u < h_act; u++) {
+        let row = u * L1W;
+        var s = 0.0;
+        for (var k = c; k < kn; k += 32u) {
+          let wv = unpack2x16float(gw(i, row + k));
+          s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
+        }
+        s = lane_sum(s);
+        if (c == u % 32u) { hv1[u / 32u] = tanh(s * g_dk); }
+      }
+      for (var t = 0u; t < HU; t++) { let u = c + 32u * t; hidden[i * NL * H + u] = hv1[t]; s_h[u] = hv1[t]; }
+    }
+    for (var t = 0u; t < HU && !COOP; t++) {
       let u = c + 32u * t;
       var hv = 0.0;
       if (u < h_act) {
@@ -796,8 +847,15 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (n2 > 0u) { deep_layer(i, c, OFF_L2, n2, g2, i * NL * H + H); }
     if (n3 > 0u) { deep_layer(i, c, OFF_L3, n3, g3, i * NL * H + 2u * H); }
     // Aim logits (outputs 4-35) are sharpened by aim_gain so a write goes somewhere.
-    s_o[c] = out_unit(i, c) * select(1.0, p.aim_gain, c >= 4u);
-    if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c) * p.aim_gain; }
+    if (COOP) {
+      for (var q = 0u; q < NOUT; q++) {
+        let v = coop_row(i, c, OFF_W2 + q * L2W) * select(1.0, p.aim_gain, q >= 4u);
+        if (c == q % 32u) { s_o[q] = v; }
+      }
+    } else {
+      s_o[c] = out_unit(i, c) * select(1.0, p.aim_gain, c >= 4u);
+      if (c < 4u) { s_o[32u + c] = out_unit(i, 32u + c) * p.aim_gain; }
+    }
     workgroupBarrier();
     // Outputs 0-3 are gates; 4-35 are the aim logits (softmax: an L1 unit vector,
     // so a write moves energy without creating it).
@@ -821,7 +879,13 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
     // lineages keep their own gate values but nothing responds to the moment.
     if (p.absorb_ctl != 0.0 && (p.gate_static == 0.0 || pt.age < 4u)) {
-      act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W));
+      if (COOP) {
+        var gq = 0.0;
+        for (var q = 0u; q < F; q++) { let v = coop_row(i, c, OFF_ABS + q * L2W); if (c == q) { gq = v; } }
+        act[i * ACT + 36u + c] = sigm(gq);
+      } else {
+        act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W));
+      }
     }
     // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
     // now: its 32 absorb gates, centred and projected by fixed random signs onto a hue.
@@ -890,10 +954,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         }
       }
     }
+    var bite_c = 0.0;
+    if (COOP && PREDATION) { bite_c = sigm(coop_row(i, c, OFF_BITE)); }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
-      if (PREDATION) { act[i * ACT + 68u] = sigm(out_row(i, OFF_BITE)); }
+      if (PREDATION) { act[i * ACT + 68u] = select(sigm(out_row(i, OFF_BITE)), bite_c, COOP); }
       act[i * ACT + 2u] = wgate;
       act[i * ACT + 3u] = wamt;
       // Colour = behaviour: lineage hue, tinted by what it writes.
