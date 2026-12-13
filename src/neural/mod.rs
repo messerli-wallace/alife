@@ -1397,11 +1397,29 @@ impl Engine {
         } else {
             take(&self.act, &mut f)?;
         }
-        take(&self.field, &mut f)?;
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW, gwl][ver];
+        // The field's extra planes (demand, predation) depend on the run's options and are rebuilt every tick:
+        // a checkpoint written with fewer planes loads into the leading planes, the rest start at zero.
+        {
+            use std::io::Seek;
+            let alive = parts.iter().filter(|p| p.alive != 0).count() as u64;
+            let left = std::fs::metadata(path)?.len() - f.stream_position()?;
+            let fbytes = left.saturating_sub(alive * stored as u64 * 4);
+            let want = self.field.size();
+            if fbytes > want || fbytes % ((self.cfg.res as u64) * (self.cfg.res as u64) * 4) != 0 {
+                bail!("{path}: field of {fbytes} bytes does not fit this run's {want}");
+            }
+            let mut v = vec![0u8; want as usize];
+            f.read_exact(&mut v[..fbytes as usize])?;
+            if fbytes < want {
+                eprintln!("load: field has {} of {} planes (the rest are rebuilt each tick)",
+                    fbytes / (self.cfg.res as u64 * self.cfg.res as u64 * 4), want / (self.cfg.res as u64 * self.cfg.res as u64 * 4));
+            }
+            q.write_buffer(&self.field, 0, &v);
+        }
         let per = self.per_buf as usize;
         let mut row = vec![0u8; gwl * 4];
-        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW, gwl][ver];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
