@@ -24,7 +24,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 25; // 19..24: colour mode 6 genome-projection sums (centred, x256)
+const STATS: usize = 26; // 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -188,6 +188,9 @@ pub struct Cfg {
     pub kin_bite: f32,
     /// Satiety: food converts at 1/(1+(e/(H*div_min))^2), so eating while full wastes food.
     pub satiety: f32,
+    /// Two essential nutrients (0 = off): food from the two halves of the channels must be eaten in
+    /// balance; gain = f0 + f1 - B |f0 - f1|. See the shader's BALANCE.
+    pub balance: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -348,6 +351,7 @@ impl Default for Cfg {
             age_death: 0.0,
             recoil: 0.0,
             kin_bite: 0.0,
+            balance: 0.0,
             satiety: 0.0,
         }
     }
@@ -460,6 +464,7 @@ impl Cfg {
             "age_death" => self.age_death = f()?,
             "recoil" => self.recoil = f()?,
             "kin_bite" => self.kin_bite = f()?,
+            "balance" => self.balance = f()?.clamp(0.0, 1.0),
             "satiety" => self.satiety = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
@@ -627,6 +632,7 @@ pub struct Stats {
     pub merges: f32,
     /// --merge: mean heritable merge willingness (0..1)
     pub merge_will: f32,
+    pub lost: f32,
 }
 
 impl Engine {
@@ -737,6 +743,7 @@ impl Engine {
             ("KIN_PRED", if cfg.kin_bite > 0.0 && cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("KIN_BITE_COST", if cfg.kin_bite > 0.0 { cfg.kin_bite as f64 } else { 0.0 }),
             ("SATIETY", cfg.satiety.max(0.0) as f64),
+            ("BALANCE", cfg.balance as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
@@ -1187,6 +1194,7 @@ impl Engine {
             swaps: s[16] as f32 / a,
             merges: s[17] as f32 / a,
             merge_will: s[18] as f32 / 1000.0 / a,
+            lost: s[25] as f32 / 100000.0 / a,
         }
     }
 
@@ -2180,7 +2188,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;

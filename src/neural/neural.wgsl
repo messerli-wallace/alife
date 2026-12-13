@@ -64,6 +64,11 @@ override KIN_PRED: bool = false;
 override KIN_BITE_COST: f32 = 0.0;
 // --satiety H (>0): food converts at 1 / (1 + (energy / (H div_min))^2); see the absorb step.
 override SATIETY: f32 = 0.0;
+// --balance B (0..1, 0 = off): two essential nutrients. Food from channels 0..F/2-1 (where the sun
+// shines) and from F/2..F-1 must be eaten in balance: gain = food0 + food1 - B |food0 - food1|.
+// B = 1 is Liebig's law (only 2 min(food0, food1) counts); the surplus is lost. With waste_mode 1 the
+// second half is filled only by other chemistries' waste, so no lineage can live well on its own.
+override BALANCE: f32 = 0.0;
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
 // direction u; 'best' = the largest push along u it could get by choosing its absorb gates
 // (sum over channels of the positive part of each channel's ungated push along u, capped at 1
@@ -646,7 +651,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
     push = select(pv.x, pv.y, odd) * dir * tanh(take * p.push_scale * 5.0);
   }
-  s_red[l] = vec4f(push, de, 0.0);
+  // w: food from the first half minus food from the second (only with --balance)
+  var dw = 0.0;
+  if (BALANCE > 0.0 && de > 0.0) { dw = select(de, -de, c >= F / 2u); }
+  s_red[l] = vec4f(push, de, dw);
   workgroupBarrier();
   for (var s = 16u; s > 0u; s = s >> 1u) {
     if (l < s) { s_red[l] += s_red[l + s]; }
@@ -678,7 +686,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
   }
   var acc = tot.xy;
-  let gain = tot.z;
+  var gain = tot.z;
+  if (BALANCE > 0.0) {
+    let lost = BALANCE * abs(tot.w);
+    gain -= lost;
+    if (l == 0u) { atomicAdd(&stats[25], u32(clamp(lost, 0.0, 1.0) * 100000.0)); }
+  }
   var e = pt.energy + gain;
   if (PREDATION) {
     // Biters here share up to half of the square's energy (by how hard each bites); every cell
