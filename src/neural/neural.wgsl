@@ -88,6 +88,10 @@ override SPAWN_RESERVE: u32 = 0u;
 // --spawn-push k: random particles (start and spawns) get push/pull genes x k. Mutation keeps its own scale,
 // so lineages can evolve stronger pushes; k < 1 makes the random soup sluggish.
 override SPAWN_PUSH: f32 = 1.0;
+// --field-force k: chemistry pushes by presence too, not only by what a cell absorbs: every channel pushes
+// the cell along its gradient by its push/pull gene (k x pv x direction x tanh(|gradient| x push_scale)),
+// eaten or not. What a lineage writes then moves its neighbours (kin drawn in, rivals shoved away).
+override FIELD_FORCE: f32 = 0.0;
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
 override SPAWN_SPREAD: f32 = 0.0;
@@ -715,6 +719,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     var dir = vec2f(0.0);
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
     push = select(pv.x, pv.y, odd) * dir * tanh(take * p.push_scale * 5.0);
+  }
+  if (FIELD_FORCE != 0.0) {
+    let fl = length(vec2f(gx, gy));
+    if (fl > 1e-12) {
+      push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * tanh(fl / (2.0 * rr) * p.push_scale);
+    }
   }
   // w: food from the first half minus food from the second (only with --balance)
   var dw = 0.0;

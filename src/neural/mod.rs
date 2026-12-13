@@ -230,6 +230,9 @@ pub struct Cfg {
     pub spawn_push: f32,
     /// each random particle's push scale also x 2^(s*u), u uniform in [-1,1]: a weak soup with rare strong pushers
     pub spawn_push_spread: f32,
+    /// --field-force k: chemistry also pushes by presence (k x push gene x gradient direction x tanh(gradient)),
+    /// whether or not the cell absorbs it, so what one cell writes moves its neighbours. 0 = off.
+    pub field_force: f32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -252,6 +255,8 @@ pub struct Cfg {
     /// apart, each ending at the end of one of `replay_bursts` equal parts of the run
     /// (0 = one frame every `frame_every` ticks over the whole run)
     pub replay_bursts: u32,
+    /// 1: replays store only the channels cells write (leave out the sun channels 0..sun_channels)
+    pub replay_life: u32,
     /// after the run: time N more ticks, per kernel (GPU timestamps) and wall clock
     pub profile: u32,
     pub frames: u32,
@@ -332,6 +337,7 @@ impl Default for Cfg {
             spawn_reserve: 0,
             spawn_push: 1.0,
             spawn_push_spread: 0.0,
+            field_force: 0.0,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -348,6 +354,7 @@ impl Default for Cfg {
             replay: None,
             replay_during: false,
             replay_bursts: 0,
+            replay_life: 0,
             profile: 0,
             frames: 600,
             frame_every: 4,
@@ -522,6 +529,7 @@ impl Cfg {
             "spawn_reserve" => self.spawn_reserve = u()?,
             "spawn_push" => self.spawn_push = f()?.max(0.0),
             "spawn_push_spread" => self.spawn_push_spread = f()?.clamp(0.0, 8.0),
+            "field_force" => self.field_force = f()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -538,6 +546,7 @@ impl Cfg {
             "replay" => self.replay = Some(v.to_string()),
             "replay_during" => self.replay_during = u()? != 0,
             "replay_bursts" => self.replay_bursts = u()?,
+            "replay_life" => self.replay_life = u()?,
             "profile" => self.profile = u()?,
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
@@ -821,6 +830,7 @@ impl Engine {
             ("SPAWN_RESERVE", cfg.spawn_reserve.min(cfg.n_max) as f64),
             ("SPAWN_PUSH", cfg.spawn_push as f64),
             ("SPAWN_SPREAD", cfg.spawn_push_spread as f64),
+            ("FIELD_FORCE", cfg.field_force as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
@@ -2384,6 +2394,7 @@ struct ReplayWriter {
     out: String,
     res: usize,
     fres: usize,
+    skip: usize,
     crgb: Vec<[f32; 3]>,
     frames: u32,
     bytes: usize,
@@ -2401,7 +2412,8 @@ impl ReplayWriter {
         for v in [1u32, cfg.res, cfg.cell_r.to_bits(), fres as u32] {
             f.write_all(&v.to_le_bytes())?;
         }
-        Ok(Self { f, out: out.to_string(), res, fres, crgb: (0..F).map(channel_rgb).collect(), frames: 0, bytes: 0 })
+        let skip = if cfg.replay_life != 0 { cfg.sun_channels as usize } else { 0 };
+        Ok(Self { f, out: out.to_string(), res, fres, skip, crgb: (0..F).map(channel_rgb).collect(), frames: 0, bytes: 0 })
     }
 
     fn frame(&mut self, eng: &Engine) -> Result<()> {
@@ -2421,7 +2433,7 @@ impl ReplayWriter {
                 for sy in 0..step {
                     for sx in 0..step {
                         let c = (gy * step + sy) * res + gx * step + sx;
-                        for (k, v) in fld[c * F..(c + 1) * F].iter().enumerate() {
+                        for (k, v) in fld[c * F..(c + 1) * F].iter().enumerate().skip(self.skip) {
                             let v = (v * 0.25).min(0.5);
                             for j in 0..3 {
                                 a[j] += self.crgb[k][j] * v;
