@@ -52,6 +52,10 @@ def main():
     ap.add_argument("--crf", type=int, default=30)
     ap.add_argument("--debug", action="store_true", help="print the camera path")
     ap.add_argument("--label", help="caption for the video site (written to <out>.json)")
+    ap.add_argument("--field-gain", type=float, default=1.0,
+                    help="brighten the chemistry field (scaled to its 99.5th percentile, then x gain)")
+    ap.add_argument("--dots", choices=["full", "small", "none"], default="full",
+                    help="cell dots: full size, one pixel, or hidden (chemistry only)")
     a = ap.parse_args()
     S = a.size
     ff = subprocess.Popen([FFMPEG, "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{S}x{S}",
@@ -105,13 +109,19 @@ def main():
         fres = field.shape[0]
         x0, y0 = (cx - half + 1) / 2 * fres, (cy - half + 1) / 2 * fres
         w = fres / z
+        if a.field_gain != 1.0:
+            f = field.astype(np.float32)
+            top = max(np.percentile(f, 99.5), 1.0)
+            field = np.clip(f / top * 255.0 * a.field_gain, 0, 255).astype(np.uint8)
         bg = Image.fromarray(field).resize((S, S), Image.BILINEAR, box=(x0, y0, x0 + w, y0 + w))
         img = np.asarray(bg).copy()
         # dots
         px = ((xy[:, 0] - (cx - half)) / (2 * half) * S).astype(np.int32)
         py = ((xy[:, 1] - (cy - half)) / (2 * half) * S).astype(np.int32)
         r = max(0.8, 0.5 * S / res * z)
-        for dx, dy in disc(r):
+        if a.dots == "small":
+            r = 0.4
+        for dx, dy in ([] if a.dots == "none" else disc(r)):
             X, Y = px + dx, py + dy
             m = (X >= 0) & (X < S) & (Y >= 0) & (Y < S)
             img[Y[m], X[m]] = col[m]

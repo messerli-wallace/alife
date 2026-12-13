@@ -2280,6 +2280,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             w.frame(&eng)?;
         }
     }
+    const STALL_TICKS: f32 = 50_000.0;
+    let mut slow = 0u32;
     while eng.tick < end {
         let n = cfg.report_every.min(end - eng.tick);
         if let Some(w) = rw.as_mut() {
@@ -2306,6 +2308,18 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         );
         last = Instant::now();
         last_tick = eng.tick;
+        // Turnover watchdog. born/died above are counts for the LAST TICK only; say it in units that cannot be
+        // misread, and shout when evolution has (nearly) stopped: too few births to replace the population.
+        {
+            let replace = if s.births > 0 { s.alive as f32 / s.births as f32 } else { f32::INFINITY };
+            slow = if replace > STALL_TICKS { slow + 1 } else { 0 };
+            if slow == 3 || (slow > 3 && slow % 10 == 0) {
+                println!(
+                    "  STALL: {} births/tick for {} cells = population replaced every {:.0} ticks (> {}) for {} reports; evolution has nearly stopped",
+                    s.births, s.alive, replace, STALL_TICKS, slow
+                );
+            }
+        }
         if s.alive == 0 && cfg.spawn_n == 0 {
             println!("extinct");
             break;
@@ -2379,7 +2393,9 @@ impl ReplayWriter {
     fn open(cfg: &Cfg, out: &str) -> Result<Self> {
         use std::io::Write;
         let res = cfg.res as usize;
-        let fres = (res / 2).clamp(64, 256);
+        // keep the field near full resolution (fine chemistry: membranes, trails), at most 512 across;
+        // step = res / fres must divide res exactly or the stored field is cropped
+        let fres = res / res.div_ceil(512);
         let mut f = std::io::BufWriter::new(std::fs::File::create(out)?);
         f.write_all(b"ALR1")?;
         for v in [1u32, cfg.res, cfg.cell_r.to_bits(), fres as u32] {
