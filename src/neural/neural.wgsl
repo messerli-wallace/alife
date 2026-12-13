@@ -99,6 +99,12 @@ override N_FOOD: u32 = 32u;
 // channels (what cells write and excrete) and bites, plus what bites took from it, after the act block.
 override SOURCES: bool = false;
 override SUN_CH: u32 = 4u;
+// --catalyst K (needs --signals S): the signal channels are enzymes. Enzyme j speeds up how fast every cell there
+// absorbs each food channel c with c % S == j, by up to 1 + K (Michaelis-Menten in the enzyme's level, half at
+// CAT_HALF). A write is then a multiplier, not a transfer: it lets cells take more of food that would otherwise
+// diffuse away, so it can pay the writer's body back more than it cost.
+override CATALYST: f32 = 0.0;
+override CAT_HALF: f32 = 0.05;
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
 override SPAWN_SPREAD: f32 = 0.0;
@@ -449,6 +455,12 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   }
 }
 
+fn cat_mult(g: vec2f, c: u32) -> f32 {
+  if (CATALYST == 0.0 || p.signals == 0u || c >= F - p.signals) { return 1.0; }
+  let e = max(sample(g, F - p.signals + c % p.signals), 0.0);
+  return 1.0 + CATALYST * e / (e + CAT_HALF);
+}
+
 // --- demand (--crowd-share 2 only): what every cell wants from each channel where it is ---
 // Runs before `agents` each tick, with the same position, rates and gates, so the absorbing
 // cells all see this tick's full demand (a one-tick lag let a crowd moving into fresh field
@@ -471,7 +483,7 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let val = sample(g, c);
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * val, val * 0.25);
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
   if (FIELD_COMPETE && take > 1e-6) {
@@ -686,7 +698,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (evc < 0.0) { evc *= p.poison_gain; }
   // Signal channels (the last p.signals): sensed and pushed by, never eaten.
   let sig = c >= F - p.signals;
-  var take = min(rate * p.absorb_max * val, val * 0.25 / crowd);
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c), val * 0.25 / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).

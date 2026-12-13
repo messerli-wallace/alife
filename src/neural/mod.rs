@@ -240,6 +240,10 @@ pub struct Cfg {
     /// --sources 1: track where each cell's energy comes from (sun channels, other channels = what cells write and
     /// excrete, bites) and report ways of life.
     pub sources: u32,
+    /// --catalyst K (needs --signals): the signal channels are enzymes that speed up absorbing their food channels
+    /// by up to 1 + K; --catalyst-half: the enzyme level that gives half of that.
+    pub catalyst: f32,
+    pub catalyst_half: f32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -349,6 +353,8 @@ impl Default for Cfg {
             field_force: 0.0,
             macro_p: 0.0,
             sources: 0,
+            catalyst: 0.0,
+            catalyst_half: 0.05,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -544,6 +550,8 @@ impl Cfg {
             "field_force" => self.field_force = f()?,
             "macro" => self.macro_p = f()?,
             "sources" => self.sources = u()?,
+            "catalyst" => self.catalyst = f()?,
+            "catalyst_half" => self.catalyst_half = f()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -855,6 +863,8 @@ impl Engine {
             ("MACRO_P", cfg.macro_p as f64),
             ("SOURCES", if cfg.sources != 0 { 1.0 } else { 0.0 }),
             ("SUN_CH", cfg.sun_channels as f64),
+            ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
+            ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
