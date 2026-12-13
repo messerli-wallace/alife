@@ -191,6 +191,8 @@ pub struct Cfg {
     /// Two essential nutrients (0 = off): food from the two halves of the channels must be eaten in
     /// balance; gain = f0 + f1 - B |f0 - f1|. See the shader's BALANCE.
     pub balance: f32,
+    /// Share of the --balance surplus excreted as waste instead of lost (syntrophy).
+    pub balance_pass: f32,
     pub lifespan: u32,
     pub spawn_n: u32,
     pub spawn_e: f32,
@@ -352,6 +354,7 @@ impl Default for Cfg {
             recoil: 0.0,
             kin_bite: 0.0,
             balance: 0.0,
+            balance_pass: 0.0,
             satiety: 0.0,
         }
     }
@@ -465,6 +468,7 @@ impl Cfg {
             "recoil" => self.recoil = f()?,
             "kin_bite" => self.kin_bite = f()?,
             "balance" => self.balance = f()?.clamp(0.0, 1.0),
+            "balance_pass" => self.balance_pass = f()?.clamp(0.0, 1.0),
             "satiety" => self.satiety = f()?,
             "lifespan" => self.lifespan = u()?,
             "spawn_n" => self.spawn_n = u()?,
@@ -744,6 +748,7 @@ impl Engine {
             ("KIN_BITE_COST", if cfg.kin_bite > 0.0 { cfg.kin_bite as f64 } else { 0.0 }),
             ("SATIETY", cfg.satiety.max(0.0) as f64),
             ("BALANCE", cfg.balance as f64),
+            ("BAL_PASS", cfg.balance_pass as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),

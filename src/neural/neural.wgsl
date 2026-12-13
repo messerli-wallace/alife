@@ -69,6 +69,9 @@ override SATIETY: f32 = 0.0;
 // B = 1 is Liebig's law (only 2 min(food0, food1) counts); the surplus is lost. With waste_mode 1 the
 // second half is filled only by other chemistries' waste, so no lineage can live well on its own.
 override BALANCE: f32 = 0.0;
+// --balance-pass P: that share of the surplus is not lost but excreted along the waste direction (with waste_mode 1:
+// the maker's worst channels), so a sun-eater's surplus becomes the second nutrient for others (syntrophy).
+override BAL_PASS: f32 = 0.0;
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
 // direction u; 'best' = the largest push along u it could get by choosing its absorb gates
 // (sum over channels of the positive part of each channel's ungated push along u, capped at 1
@@ -687,8 +690,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   var acc = tot.xy;
   var gain = tot.z;
+  var bal_lost = 0.0;
   if (BALANCE > 0.0) {
     let lost = BALANCE * abs(tot.w);
+    bal_lost = lost;
     gain -= lost;
     if (l == 0u) { atomicAdd(&stats[25], u32(clamp(lost, 0.0, 1.0) * 100000.0)); }
   }
@@ -1040,7 +1045,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     wdir = wx / s_red[0].x;
   }
-  let waste = wdir * cost * p.excrete;
+  let waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
   if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
