@@ -196,7 +196,18 @@ def measure(a):
         gi = grid_of(ck.pos())
         inr = near[gi[:, 0], gi[:, 1]]
         nA, nB = (inr & (ty == A)).sum(), (inr & (ty == B)).sum()
-        print(f"{os.path.basename(p):28s} region cells {inr.sum():6d}  A {nA:6d}  B {nB:6d}  other {(inr & (ty != A) & (ty != B)).sum():6d}  | world A {(ty == A).sum()} B {(ty == B).sum()} total {len(ty)}")
+        e = ck.parts[ck.alive, 4]
+        eA = e[ty == A].mean() if (ty == A).any() else float("nan")
+        eB = e[ty == B].mean() if (ty == B).any() else float("nan")
+        eO = e[(ty != A) & (ty != B)].mean()
+        # structure: share of each type's cells sitting in bodies of >= 100 cells
+        lab, nb = bodies(gi, G)
+        bl = lab[gi[:, 0], gi[:, 1]]
+        size = np.bincount(bl, minlength=nb + 1)
+        big = size[bl] >= 100
+        bA = big[ty == A].mean() if (ty == A).any() else float("nan")
+        bB = big[ty == B].mean() if (ty == B).any() else float("nan")
+        print(f"{os.path.basename(p):28s} region cells {inr.sum():6d}  A {nA:6d}  B {nB:6d}  other {(inr & (ty != A) & (ty != B)).sum():6d}  | world A {(ty == A).sum()} B {(ty == B).sum()} total {len(ty)}  | E A {eA:.3f} B {eB:.3f} other {eO:.3f}  | in big bodies A {bA:.0%} B {bB:.0%} all {big.mean():.0%}")
 
 
 def main():
