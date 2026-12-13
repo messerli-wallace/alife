@@ -153,6 +153,22 @@ def prep(a):
     nt = len(cen)
     share = np.bincount(ty[ty >= 0], minlength=nt) / len(ty)
     print(f"  {nt} chemistry types; shares {np.round(np.sort(share)[::-1][:8], 3)}; {nb} bodies")
+    if a.whole:
+        # world-wide: remove the biggest type (ko-A) or the second (ko-B) everywhere; controls remove as many
+        # random cells from the whole world
+        order = np.argsort(-share)
+        A, B = int(order[0]), int(order[1])
+        os.makedirs(a.outdir, exist_ok=True)
+        np.savez(os.path.join(a.outdir, "meta.npz"), cen=cen, A=A, B=B, region=np.ones((G, G), bool))
+        for name, t in (("ko-A", A), ("ko-B", B)):
+            kill = np.where(ty == t)[0]
+            ck.write(os.path.join(a.outdir, f"{name}.bin"), kill)
+            print(f"  {name}: removed type {t} world-wide ({len(kill)} cells)")
+        nk = (ty == A).sum()
+        for r in range(a.reps):
+            ck.write(os.path.join(a.outdir, f"ctl-{r}.bin"), rng.choice(len(ty), nk, replace=False))
+            print(f"  ctl-{r}: removed {nk} random cells world-wide")
+        return
     # shared bodies: >= min_body cells, two types each >= 10%
     pairs = {}
     for b in range(1, nb + 1):
@@ -222,6 +238,7 @@ def main():
     p.add_argument("--reps", type=int, default=2)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--min-body", type=int, default=100)
+    p.add_argument("--whole", action="store_true", help="remove the two biggest types world-wide")
     m = sub.add_parser("measure")
     m.add_argument("outdir")
     m.add_argument("ckpts", nargs="+")
