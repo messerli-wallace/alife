@@ -294,6 +294,8 @@ pub struct Cfg {
     /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
     pub signals: u32,
     pub signal_cost: f32,
+    /// --signal-decay d: decay per tick of the signal channels (overrides the random draw; 0 = keep it)
+    pub signal_decay: f32,
     /// newborns' push response to the signal channels (+ = attracted); heritable after that
     pub signal_pull: f32,
 }
@@ -385,6 +387,7 @@ impl Default for Cfg {
             coop: 2,
             signals: 0,
             signal_cost: 0.05,
+            signal_decay: 0.0,
             signal_pull: 0.0,
             world_scale: 1.0,
             absorb_ctl: 0.0,
@@ -577,6 +580,7 @@ impl Cfg {
             "coop" => self.coop = u()?.min(2),
             "signals" => self.signals = u()?.min(16),
             "signal_cost" => self.signal_cost = f()?,
+            "signal_decay" => self.signal_decay = f()?,
             "signal_pull" => self.signal_pull = f()?,
             _ => bail!("unknown option --{k}"),
         }
@@ -623,6 +627,9 @@ impl World {
         for k in 0..F {
             diff[k] = c.diff_min + r.f() * (c.diff_max - c.diff_min);
             decay[k] = c.decay_min + r.f() * (c.decay_max - c.decay_min);
+            if c.signal_decay > 0.0 && k >= F - c.signals as usize {
+                decay[k] = c.signal_decay;
+            }
         }
         let mut src = Vec::new();
         let mut phase = Vec::new();
