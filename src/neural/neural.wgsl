@@ -85,6 +85,12 @@ override SPAWN_REPLACE: bool = false;
 // --spawn-reserve R: the last R slots belong to the random rain. Spawns only land there (topping up the band as
 // its cells die); births only land below it. Life is never overwritten; the rain's share is at most R / n.
 override SPAWN_RESERVE: u32 = 0u;
+// --spawn-push k: random particles (start and spawns) get push/pull genes x k. Mutation keeps its own scale,
+// so lineages can evolve stronger pushes; k < 1 makes the random soup sluggish.
+override SPAWN_PUSH: f32 = 1.0;
+// --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
+// so most of the soup is weak and a rare few start strong.
+override SPAWN_SPREAD: f32 = 0.0;
 // LANE_SUM: replaced by Rust with a subgroupAdd when the device has subgroups.
 fn lane_sum(v: f32) -> f32 { return v; }
 // Probe (--steer-probe 1): how far can a cell steer by gating? Per cell per tick, a random
@@ -346,6 +352,10 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a *= p.init_w * 0.35; b *= p.init_w * 0.35;
     } else if (w < OFF_CHEM + 32u) {
       // energy value and push/pull per channel: uniform in [-1, 1]
+      if ((SPAWN_PUSH != 1.0 || SPAWN_SPREAD != 0.0) && w >= OFF_CHEM + 16u) {
+        let ks = SPAWN_PUSH * exp2(SPAWN_SPREAD * (rnd(key ^ 0x51ED2701u) * 2.0 - 1.0));
+        a *= ks; b *= ks;
+      }
       // Newborns can start attracted to the signal channels (push word, signal lanes),
       // so the first signals have someone to move; it is heritable from there.
       if (w >= OFF_CHEM + 16u && p.signals != 0u && p.signal_pull != 0.0) {
