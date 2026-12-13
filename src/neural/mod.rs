@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 26; // 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 27; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -233,6 +233,13 @@ pub struct Cfg {
     /// --field-force k: chemistry also pushes by presence (k x push gene x gradient direction x tanh(gradient)),
     /// whether or not the cell absorbs it, so what one cell writes moves its neighbours. 0 = off.
     pub field_force: f32,
+    /// --macro P: per division, the chance of one big jump in the child's genome: two food channels trade places
+    /// (chemistry, senses, absorb gates, aim and the brain's inputs, so the lineage moves to a new food whole) or one
+    /// channel's chemistry is redrawn at random. 0 = off.
+    pub macro_p: f32,
+    /// --sources 1: track where each cell's energy comes from (sun channels, other channels = what cells write and
+    /// excrete, bites) and report ways of life.
+    pub sources: u32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -340,6 +347,8 @@ impl Default for Cfg {
             spawn_push: 1.0,
             spawn_push_spread: 0.0,
             field_force: 0.0,
+            macro_p: 0.0,
+            sources: 0,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -533,6 +542,8 @@ impl Cfg {
             "spawn_push" => self.spawn_push = f()?.max(0.0),
             "spawn_push_spread" => self.spawn_push_spread = f()?.clamp(0.0, 8.0),
             "field_force" => self.field_force = f()?,
+            "macro" => self.macro_p = f()?,
+            "sources" => self.sources = u()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -706,6 +717,8 @@ pub struct Stats {
     /// --merge: mean heritable merge willingness (0..1)
     pub merge_will: f32,
     pub lost: f32,
+    /// --macro: big jumps per cell per tick
+    pub macros: f32,
 }
 
 impl Engine {
@@ -748,7 +761,8 @@ impl Engine {
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
-        let act = storage_init(device, queue, "act", &[], n * ACT as u64 * 4);
+        // cached outputs, then 4 energy-source averages per slot (--sources; not checkpointed)
+        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 4) * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
@@ -838,6 +852,10 @@ impl Engine {
             ("SPAWN_PUSH", cfg.spawn_push as f64),
             ("SPAWN_SPREAD", cfg.spawn_push_spread as f64),
             ("FIELD_FORCE", cfg.field_force as f64),
+            ("MACRO_P", cfg.macro_p as f64),
+            ("SOURCES", if cfg.sources != 0 { 1.0 } else { 0.0 }),
+            ("SUN_CH", cfg.sun_channels as f64),
+            ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
@@ -1290,6 +1308,7 @@ impl Engine {
             merges: s[17] as f32 / a,
             merge_will: s[18] as f32 / 1000.0 / a,
             lost: s[25] as f32 / 100000.0 / a,
+            macros: s[26] as f32 / a,
         }
     }
 
@@ -1318,7 +1337,7 @@ impl Engine {
         let gwl = self.lay.gw;
         f.write_all(bytemuck::cast_slice(&parts))?;
         f.write_all(&self.read(&self.hidden))?;
-        f.write_all(&self.read(&self.act))?;
+        f.write_all(&self.read_at(&self.act, 0, self.cfg.n_max as u64 * ACT as u64 * 4))?;
         f.write_all(&self.read(&self.field))?;
         let per = self.per_buf as usize;
         for (b, g) in self.genomes.iter().enumerate() {
@@ -1412,7 +1431,9 @@ impl Engine {
             }
             q.write_buffer(&self.act, 0, &new);
         } else {
-            take(&self.act, &mut f)?;
+            let mut v = vec![0u8; self.cfg.n_max as usize * ACT * 4];
+            f.read_exact(&mut v)?;
+            q.write_buffer(&self.act, 0, &v);
         }
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW, gwl][ver];
@@ -1480,6 +1501,57 @@ impl Engine {
         out
     }
 
+    /// Ways of life (--sources): each cell's recent energy income (moving averages kept by the shader) from the sun
+    /// channels, from the other channels (what cells write and excrete) and from bites. A cell lives one way when
+    /// that source gives >= 60% of its income, else it is mixed. Bodies with >= 20% of their cells in each of two
+    /// or more ways divide the work.
+    pub fn sources_line(&self, parts: &[Particle], g: &Groups) -> String {
+        let n = self.cfg.n_max as usize;
+        let raw = self.read_at(&self.act, n as u64 * ACT as u64 * 4, n as u64 * 16);
+        let src: &[f32] = bytemuck::cast_slice(&raw);
+        let mut cnt = [0usize; 4];
+        let mut inc = [0f64; 3];
+        let mut per_body = vec![[0u32; 4]; g.bodies.len()];
+        for (i, p) in parts.iter().enumerate() {
+            if p.alive == 0 || p.age < 300 {
+                continue;
+            }
+            let v = [src[i * 4].max(0.0), src[i * 4 + 1].max(0.0), src[i * 4 + 2].max(0.0)];
+            let t = v[0] + v[1] + v[2];
+            if t < 1e-7 {
+                continue;
+            }
+            for k in 0..3 {
+                inc[k] += v[k] as f64;
+            }
+            let way = (0..3).find(|&k| v[k] >= 0.6 * t).unwrap_or(3);
+            cnt[way] += 1;
+            let b = g.label[body_cell(p)];
+            if b != u32::MAX {
+                per_body[b as usize][way] += 1;
+            }
+        }
+        let tot = cnt.iter().sum::<usize>().max(1) as f32;
+        let sh: Vec<f32> = cnt.iter().map(|&c| c as f32 / tot).collect();
+        let eff = (-sh.iter().filter(|&&x| x > 0.0).map(|x| x * x.ln()).sum::<f32>()).exp();
+        let it = inc.iter().sum::<f64>().max(1e-12);
+        let (mut mixed_bodies, mut nb) = (0, 0);
+        for b in &per_body {
+            let t: u32 = b.iter().sum();
+            if t < 20 {
+                continue;
+            }
+            nb += 1;
+            if b.iter().filter(|&&c| c as f32 >= 0.2 * t as f32).count() >= 2 {
+                mixed_bodies += 1;
+            }
+        }
+        format!(
+            "ways of life: sun {:.0}%  waste {:.0}%  prey {:.0}%  mixed {:.0}% (eff {:.2})  income sun/waste/prey {:.0}/{:.0}/{:.0}%  bodies dividing work {}/{}",
+            sh[0] * 100.0, sh[1] * 100.0, sh[2] * 100.0, sh[3] * 100.0, eff,
+            inc[0] / it * 100.0, inc[1] / it * 100.0, inc[2] / it * 100.0, mixed_bodies, nb
+        )
+    }
     /// Creature types: bodies grouped by their cells' chemistry (what each channel is worth
     /// as food and how hard it pushes). Bodies whose mean chemistries are closer than twice the
     /// typical spread inside one body are merged (centroid linkage). Reports the number of types
@@ -2321,7 +2393,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;
@@ -2347,6 +2419,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets);
             println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
+            if cfg.sources != 0 {
+                println!("  {}", eng.sources_line(&parts, &g));
+            }
             let fld = eng.field();
             {
                 let cells = fld.len() / F;

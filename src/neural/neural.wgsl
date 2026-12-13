@@ -92,6 +92,13 @@ override SPAWN_PUSH: f32 = 1.0;
 // the cell along its gradient by its push/pull gene (k x pv x direction x tanh(|gradient| x push_scale)),
 // eaten or not. What a lineage writes then moves its neighbours (kin drawn in, rivals shoved away).
 override FIELD_FORCE: f32 = 0.0;
+// --macro P: per division, the chance of one big jump in the child (see macro_src). N_FOOD = channels that can be food.
+override MACRO_P: f32 = 0.0;
+override N_FOOD: u32 = 32u;
+// --sources 1: each cell keeps moving averages of its income from the sun channels (0..SUN_CH), the other food
+// channels (what cells write and excrete) and bites, plus what bites took from it, after the act block.
+override SOURCES: bool = false;
+override SUN_CH: u32 = 4u;
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
 override SPAWN_SPREAD: f32 = 0.0;
@@ -736,6 +743,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   let tot = s_red[0];
+  var srcv = vec2f(0.0);
+  if (SOURCES) {
+    workgroupBarrier();
+    let pos = max(de, 0.0);
+    s_red[l] = vec4f(select(0.0, pos, c < SUN_CH), select(pos, 0.0, c < SUN_CH), 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    srcv = s_red[0].xy;
+    workgroupBarrier();
+  }
   if (STEER_PROBE) {
     var pf = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, p.push_mode != 0u), vec2f(-1.0), vec2f(1.0));
     if (PUSH_ABSORB) {
@@ -770,6 +790,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (l == 0u) { atomicAdd(&stats[25], u32(clamp(lost, 0.0, 1.0) * 100000.0)); }
   }
   var e = pt.energy + gain;
+  var prey = 0.0;
+  var bitten = 0.0;
   if (PREDATION) {
     // Biters here share up to half of the square's energy (by how hard each bites); every cell
     // here, biters included, loses the same fraction of what it held.
@@ -789,6 +811,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
           let lost = max(pt.energy, 0.0) * vi * eaten / pk;
           let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
           e += got - lost;
+          prey = got;
+          bitten = lost;
           if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
         }
       }
@@ -798,8 +822,17 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lost = max(pt.energy, 0.0) * eaten / pool;
       let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
       e += got - lost;
+      prey = got;
+      bitten = lost;
       if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
     }
+  }
+  if (SOURCES && l == 0u) {
+    let sb = p.n * ACT + i * 4u;
+    act[sb] = mix(act[sb], srcv.x, 0.01);
+    act[sb + 1u] = mix(act[sb + 1u], srcv.y, 0.01);
+    act[sb + 2u] = mix(act[sb + 2u], prey, 0.01);
+    act[sb + 3u] = mix(act[sb + 3u], bitten, 0.01);
   }
 
   // Colour mode 2: colour = chemistry (diet and push response), via fixed random
@@ -1256,7 +1289,15 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     let child = atomicLoad(&jobs[jb + 1u]);
     let r0 = atomicLoad(&jobs[jb + 2u]);
     let sigma = bitcast<f32>(atomicLoad(&jobs[jb + 3u]));
-    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w); }
+    let mk = pcg(r0 ^ 0x6A09E667u);
+    var mac = vec3u(0u);
+    if (MACRO_P > 0.0 && rnd(mk) < MACRO_P) {
+      let a = pcg(mk ^ 0x3C6EF372u) % N_FOOD;
+      mac = vec3u(1u + (pcg(mk ^ 0xBB67AE85u) & 1u), a, (a + 1u + pcg(mk ^ 0xA54FF53Au) % (N_FOOD - 1u)) % N_FOOD);
+      if (l == 0u) { atomicAdd(&stats[26], 1u); }
+    }
+    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w, mac); }
+    if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = 0.0; }
     if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
   }
@@ -1467,10 +1508,71 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
   }
 }
 
-fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32) {
+fn swp(c: u32, a: u32, b: u32) -> u32 {
+  if (c == a) { return b; }
+  if (c == b) { return a; }
+  return c;
+}
+
+// A big jump (--macro), the parent's word w as the child should start from it. mac.x 1: food channels a and b trade
+// places everywhere the genome treats a channel on its own (the brain's value and gradient inputs, the aim rows,
+// chemistry, absorb gates, sense ranges), so the lineage keeps its whole way of life on a new food. mac.x 2: channel
+// a's chemistry (energy value, push, rate) is redrawn at random.
+fn macro_src(i: u32, w: u32, mac: vec3u, key: u32) -> vec2f {
+  let v = unpack2x16float(gw(i, w));
+  if (mac.x == 0u) { return v; }
+  let a = mac.y;
+  let b = mac.z;
+  if (mac.x == 2u) {
+    if (w < OFF_CHEM || w >= OFF_TRAIT) { return v; }
+    let blk = (w - OFF_CHEM) / 16u;
+    let k = (w - OFF_CHEM) % 16u;
+    var o = v;
+    for (var e = 0u; e < 2u; e++) {
+      if (2u * k + e == a) {
+        let r = rnd(pcg(key ^ (e + 7u))) * 2.0 - 1.0;
+        o[e] = select(r, r * 3.0, blk == 2u);
+      }
+    }
+    return o;
+  }
+  if (w < OFF_W2) {
+    let u = w / L1W;
+    let q = w - u * L1W;
+    var o = vec2f(0.0);
+    for (var e = 0u; e < 2u; e++) {
+      let x = 2u * q + e;
+      var xs = x;
+      if (x < F) { xs = swp(x, a, b); }
+      else if (x < 3u * F) { xs = F + 2u * swp((x - F) / 2u, a, b) + (x - F) % 2u; }
+      o[e] = gh(i, 2u * (u * L1W) + xs);
+    }
+    return o;
+  }
+  if (w < OFF_CHEM) {
+    let row = (w - OFF_W2) / L2W;
+    if (row < 4u) { return v; }
+    return unpack2x16float(gw(i, OFF_W2 + (4u + swp(row - 4u, a, b)) * L2W + (w - OFF_W2) % L2W));
+  }
+  if (w < OFF_TRAIT) {
+    let base = 2u * (OFF_CHEM + ((w - OFF_CHEM) / 16u) * 16u);
+    let k = (w - OFF_CHEM) % 16u;
+    return vec2f(gh(i, base + swp(2u * k, a, b)), gh(i, base + swp(2u * k + 1u, a, b)));
+  }
+  if (w >= OFF_ABS && w < OFF_SENSE) {
+    return unpack2x16float(gw(i, OFF_ABS + swp((w - OFF_ABS) / L2W, a, b) * L2W + (w - OFF_ABS) % L2W));
+  }
+  if (w >= OFF_SENSE && w < OFF_SENSE + 16u) {
+    let k = w - OFF_SENSE;
+    return vec2f(gh(i, 2u * OFF_SENSE + swp(2u * k, a, b)), gh(i, 2u * OFF_SENSE + swp(2u * k + 1u, a, b)));
+  }
+  return v;
+}
+
+fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32, mac: vec3u) {
   {
-    let v = unpack2x16float(gw(i, w));
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
+    let v = macro_src(i, w, mac, kw);
     var a = mutate(v.x, kw, sigma);
     var b = mutate(v.y, kw ^ 0x68E31DA4u, sigma);
     if (w == OFF_TRAIT) {
