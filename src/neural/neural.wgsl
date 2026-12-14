@@ -108,6 +108,16 @@ override CAT_HALF: f32 = 0.05;
 // --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
 override SUN_ELONG: f32 = 1.0;
 override INHERIT: bool = false;
+// --corpse X: every division costs the parent X more (the child's body); a dying cell gives that X back, plus what it
+// still held, in channel CORPSE_CH, a food no sun feeds. Energy is conserved: corpses are paid for at birth.
+// --bite-tax T: a cell biting at strength b takes (1 - T*b) of its sun, so hunting and grazing trade off.
+override CORPSE: f32 = 0.0;
+override CORPSE_CH: u32 = 0u;
+override BITE_TAX: f32 = 0.0;
+fn sun_tax(i: u32, c: u32) -> f32 {
+  if (BITE_TAX == 0.0 || !PREDATION || c >= SUN_CH) { return 1.0; }
+  return max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0);
+}
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
 override SPAWN_SPREAD: f32 = 0.0;
@@ -494,7 +504,7 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let val = sample(g, c);
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c), val * 0.25);
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
   if (FIELD_COMPETE && take > 1e-6) {
@@ -709,7 +719,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (evc < 0.0) { evc *= p.poison_gain; }
   // Signal channels (the last p.signals): sensed and pushed by, never eaten.
   let sig = c >= F - p.signals;
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c), val * 0.25 / crowd);
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * sun_tax(i, c), val * 0.25 / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
@@ -1227,6 +1237,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // What a dying cell still holds spills into the field along its aim.
     let spill = wdir * max(e, 0.0) * p.write_eff;
     if (spill > 1e-6) { dacc += fx(spill); }
+    if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + max(e, 0.0)); }
     flush_delta(g, c, dacc);
     if (l != 0u) { return; }
     pt.alive = 0u;
@@ -1283,7 +1294,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   // Copy fidelity: mutation scale 2^-q, and q costs energy at every division.
   let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
   let q = clamp(tr1.x, 0.0, 8.0);
-  let e = pt.energy - p.div_cost - p.fid_cost * q;
+  let e = pt.energy - p.div_cost - p.fid_cost * q - CORPSE;
   if (e <= 0.0) { return; }
   // Room in this tick's job list? (16k divisions per tick; beyond that, wait a tick.)
   let jn = atomicAdd(&jobs[0], 1u);

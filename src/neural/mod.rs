@@ -251,6 +251,11 @@ pub struct Cfg {
     /// --inherit 1: a child starts with a copy of its parent's net state instead of a blank one, so a cell's role
     /// can pass down through divisions (differentiation).
     pub inherit: u32,
+    /// --corpse X: a dying cell drops X + its leftover energy into channel --corpse-ch (default: the last food channel).
+    pub corpse: f32,
+    pub corpse_ch: i32,
+    /// --bite-tax T: biting at strength b cuts sun intake to (1 - T*b).
+    pub bite_tax: f32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -364,6 +369,9 @@ impl Default for Cfg {
             catalyst_half: 0.05,
             sun_elong: 1.0,
             inherit: 0,
+            corpse: 0.0,
+            corpse_ch: -1,
+            bite_tax: 0.0,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -563,6 +571,9 @@ impl Cfg {
             "catalyst_half" => self.catalyst_half = f()?,
             "sun_elong" => self.sun_elong = f()?.max(1.0),
             "inherit" => self.inherit = u()?,
+            "corpse" => self.corpse = f()?,
+            "corpse_ch" => self.corpse_ch = f()? as i32,
+            "bite_tax" => self.bite_tax = f()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -878,6 +889,9 @@ impl Engine {
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
             ("SUN_ELONG", cfg.sun_elong as f64),
             ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
+            ("CORPSE", cfg.corpse as f64),
+            ("CORPSE_CH", (if cfg.corpse_ch >= 0 { cfg.corpse_ch as usize } else { F - (cfg.signals as usize).min(F - 2) - 1 }) as f64),
+            ("BITE_TAX", cfg.bite_tax as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
