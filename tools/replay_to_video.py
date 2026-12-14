@@ -42,7 +42,16 @@ def disc(r):
     return [(dx, dy) for dy in range(-k, k + 1) for dx in range(-k, k + 1) if dx * dx + dy * dy <= r * r + 0.25]
 
 
+RUST = Path(__file__).resolve().parent.parent / "target" / "release" / "render.exe"
+
+
 def main():
+    # The Rust port (src/bin/render.rs, `cargo build --release --bin render`) is ~30x faster: use it when built.
+    import sys
+    if RUST.exists() and "--debug" not in sys.argv and "--python" not in sys.argv:
+        sys.exit(subprocess.call([str(RUST)] + sys.argv[1:]))
+    if "--python" in sys.argv:
+        sys.argv.remove("--python")
     ap = argparse.ArgumentParser()
     ap.add_argument("alr")
     ap.add_argument("out")
@@ -126,10 +135,24 @@ def main():
         k = int(np.ceil(r)) + 1
         v = (px >= -k) & (px < S + k) & (py >= -k) & (py < S + k)
         px, py, cv = px[v], py[v], col[v]
-        for dx, dy in ([] if a.dots == "none" else disc(r)):
-            X, Y = px + dx, py + dy
+        if a.dots != "none" and len(px):
+            # every stamp of every visible cell in one scatter, into a flat RGBA-packed buffer (one u32 per pixel),
+            # cells in order so a later cell covers an earlier one
+            off = np.array(disc(r), np.int32)
+            X = (px[:, None] + off[None, :, 0]).ravel()
+            Y = (py[:, None] + off[None, :, 1]).ravel()
+            pk = (cv[:, 0].astype(np.uint32) | (cv[:, 1].astype(np.uint32) << 8) | (cv[:, 2].astype(np.uint32) << 16))
+            pk = np.repeat(pk, len(off))
             m = (X >= 0) & (X < S) & (Y >= 0) & (Y < S)
-            img[Y[m], X[m]] = cv[m]
+            flat = Y[m] * S + X[m]
+            # keep the last write per pixel (np assignment with repeats is order-unspecified)
+            last = np.unique(flat[::-1], return_index=True)[1]
+            sel = len(flat) - 1 - last
+            ii, vv = flat[sel], pk[m][sel]
+            f2 = img.reshape(-1, 3)
+            f2[ii, 0] = vv & 255
+            f2[ii, 1] = (vv >> 8) & 255
+            f2[ii, 2] = (vv >> 16) & 255
         im = Image.fromarray(img)
         ImageDraw.Draw(im).text((10, 8), f"tick {tick:,}" + (f"   {z:g}x" if z > 1 else ""),
                                 fill=(230, 230, 230), font=FONT)
