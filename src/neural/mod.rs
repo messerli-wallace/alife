@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 27; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 29; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -284,6 +284,8 @@ pub struct Cfg {
     pub conserve: f32,
     /// fraction of a cell's stored energy it loses per tick (heat); 0 = off
     pub store_leak: f32,
+    /// absorption push also scales with tanh(relative gradient x S); 0 = off (unit-direction push)
+    pub push_grad: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -426,6 +428,7 @@ impl Default for Cfg {
             cull: 0.0,
             conserve: 0.0,
             store_leak: 0.0,
+            push_grad: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -659,6 +662,7 @@ impl Cfg {
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
             "store_leak" => self.store_leak = f()?,
+            "push_grad" => self.push_grad = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -844,6 +848,9 @@ pub struct Stats {
     pub lost: f32,
     /// --macro: big jumps per cell per tick
     pub macros: f32,
+    /// mean turning angle per tick of moving cells (degrees), and the share of cells moving
+    pub turn: f32,
+    pub moving: f32,
 }
 
 impl Engine {
@@ -1005,6 +1012,7 @@ impl Engine {
             ("CULL", cfg.cull as f64),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
             ("STORE_LEAK", cfg.store_leak as f64),
+            ("PUSH_GRAD", cfg.push_grad as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1479,6 +1487,8 @@ impl Engine {
             merge_will: s[18] as f32 / 1000.0 / a,
             lost: s[25] as f32 / 100000.0 / a,
             macros: s[26] as f32 / a,
+            turn: s[27] as f32 / 10.0 / s[28].max(1) as f32,
+            moving: s[28] as f32 / a,
         }
     }
 
@@ -2602,9 +2612,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving){}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
-            (eng.tick - last_tick) as f32 / dt,
+            (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0,
             if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
         );
         last = Instant::now();

@@ -208,6 +208,7 @@ override CULL: f32 = 0.0;
 // losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
 override CONSERVE: bool = false;
 override STORE_LEAK: f32 = 0.0;
+override PUSH_GRAD: f32 = 0.0;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
@@ -910,6 +911,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     var dir = vec2f(0.0);
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
     push = select(pv.x, pv.y, odd) * dir * tanh(take * p.push_scale * 5.0);
+    // --push-grad S: the push also scales with how steep the gradient is (relative to the value here), so a
+    // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
+    if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (val + p.floor) * PUSH_GRAD); }
   }
   if (FIELD_FORCE != 0.0) {
     let fl = length(vec2f(gx, gy));
@@ -1475,6 +1479,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   if (NO_ECAP) { pt.energy = e; } else { pt.energy = min(e, p.div_min * 8.0); }
   pt.pos = pos;
+  // jitter: turning angle between last tick's velocity and this one (moving cells only)
+  let s0 = length(pt.vel);
+  let s1 = length(v);
+  if (s0 > 0.02 && s1 > 0.02) {
+    let ct = clamp(dot(pt.vel, v) / (s0 * s1), -1.0, 1.0);
+    atomicAdd(&stats[27], u32(acos(ct) * 572.9578));
+    atomicAdd(&stats[28], 1u);
+  }
   pt.vel = v;
   particles[i] = pt;
 
