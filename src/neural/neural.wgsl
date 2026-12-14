@@ -360,7 +360,7 @@ fn sample(g: vec2f, c: u32) -> f32 {
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 
-fn fx(v: f32) -> i32 { return i32(round(v * FIX)); }
+fn fx(v: f32) -> i32 { if (abs(v) > 16384.0) { atomicAdd(&stats[29], 1u); } return i32(round(v * FIX)); }
 
 // Deposits/removals go to the nearest grid cell (one atomic per channel).
 fn put(g: vec2f, c: u32, amount: f32) {
@@ -602,7 +602,9 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
   if (FIELD_COMPETE && take > 1e-6) {
     take = min(take, field[ci * F + c] * 0.25);
-    atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take));
+    // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
+    // the share-out check passed, and every cell took a quarter of the square: energy from nothing). Identical when have <= 1.
+    atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take / max(field[ci * F + c], 1.0)));
   }
   // Merging: would-be receivers bid for their square too (after the donor keys).
   // The bid chance is heritable: MERGE_P * sigm(4 w - 2), w = genome half OFF_TRAIT+3 .y (0 at
@@ -883,7 +885,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
     let have = field[ci * F + c];
     take = min(take, have * 0.25);
-    let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX;
+    let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX * max(have, 1.0);
     take *= min(1.0, have * 0.5 / max(dem, 1e-9));
   }
   var de = 0.0;

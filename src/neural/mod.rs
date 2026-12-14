@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 29; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 30; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -859,6 +859,8 @@ pub struct Stats {
     /// mean turning angle per tick of moving cells (degrees), and the share of cells moving
     pub turn: f32,
     pub moving: f32,
+    /// fixed-point writes near the i32 limit this tick (energy accounting overflow)
+    pub ovf: u32,
 }
 
 impl Engine {
@@ -1499,6 +1501,7 @@ impl Engine {
             macros: s[26] as f32 / a,
             turn: s[27] as f32 / 10.0 / s[28].max(1) as f32,
             moving: s[28] as f32 / a,
+            ovf: s[29],
         }
     }
 
@@ -2622,9 +2625,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving){}",
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving) ovf {}{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
-            (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0,
+            (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf,
             if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
         );
         last = Instant::now();
