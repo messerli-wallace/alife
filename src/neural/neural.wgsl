@@ -117,7 +117,11 @@ override BITE_TAX: f32 = 0.0;
 // --focus K: a cell's food is worth n^-K, where n = how many foods its chemistry eats (participation ratio of its
 // positive energy values). Specialists digest well; a cell that eats everything gets little from each.
 override FOCUS: f32 = 0.0;
-override FOCUS_REF: f32 = 1.0;   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
+override FOCUS_REF: f32 = 1.0;
+override FOCUS_RAMP: f32 = 0.0;
+// --diet-k K: a cell digests only its K best foods (highest energy values); every other food channel gives it
+// nothing (poisons still hurt). Hard specialisation: nothing can eat everything.
+override DIET_K: u32 = 0u;  // --focus-ramp T: K grows from 0 to its value over the first T ticks   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
 fn sun_tax(i: u32, c: u32) -> f32 {
   if (BITE_TAX == 0.0 || !PREDATION || c >= SUN_CH) { return 1.0; }
   return max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0);
@@ -718,6 +722,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     evc = (evc - mean) / nrm;
     workgroupBarrier();
   }
+  if (DIET_K > 0u) {
+    let food_c = c < F - p.signals;
+    s_red[l] = vec4f(select(-1e9, evc, food_c), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    var above = 0u;
+    for (var k = 0u; k < F; k++) {
+      let o = s_red[k].x;
+      if (o > evc || (o == evc && k < c)) { above += 1u; }
+    }
+    workgroupBarrier();
+    if (food_c && above >= DIET_K && evc > 0.0) { evc = 0.0; }
+  }
   var focus_mult = 1.0;
   if (FOCUS > 0.0) {
     let ep = select(max(evc, 0.0), 0.0, c >= F - p.signals);
@@ -728,7 +744,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       workgroupBarrier();
     }
     let pr = s_red[0].x * s_red[0].x / max(s_red[0].y, 1e-12);
-    focus_mult = pow(max(pr, 1.0) / FOCUS_REF, -FOCUS);
+    var kf = FOCUS;
+    if (FOCUS_RAMP > 0.0) { kf *= min(f32(p.tick) / FOCUS_RAMP, 1.0); }
+    focus_mult = pow(max(pr, 1.0) / FOCUS_REF, -kf);
+    // A bonus above 1 would make energy from recycled food (waste, corpses): only sunlight-fed
+    // channels may be digested better than normal, and only when --focus-ref > 1.
+    if (c >= SUN_CH) { focus_mult = min(focus_mult, 1.0); }
     workgroupBarrier();
   }
   // Poisons can be potent (harm > the energy it took to write them); food cannot.
