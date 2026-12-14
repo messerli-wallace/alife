@@ -286,6 +286,8 @@ pub struct Cfg {
     pub store_leak: f32,
     /// absorption push also scales with tanh(relative gradient x S); 0 = off (unit-direction push)
     pub push_grad: f32,
+    /// absorb from a disc of this radius (grid squares) instead of the own square; 0 = off
+    pub absorb_r: u32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -429,6 +431,7 @@ impl Default for Cfg {
             conserve: 0.0,
             store_leak: 0.0,
             push_grad: 0.0,
+            absorb_r: 0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -663,6 +666,7 @@ impl Cfg {
             "conserve" => self.conserve = f()?,
             "store_leak" => self.store_leak = f()?,
             "push_grad" => self.push_grad = f()?,
+            "absorb_r" => self.absorb_r = f()? as u32,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1013,6 +1017,7 @@ impl Engine {
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
             ("STORE_LEAK", cfg.store_leak as f64),
             ("PUSH_GRAD", cfg.push_grad as f64),
+            ("ABSORB_R", cfg.absorb_r as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),

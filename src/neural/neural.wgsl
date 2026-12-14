@@ -209,6 +209,7 @@ override CULL: f32 = 0.0;
 override CONSERVE: bool = false;
 override STORE_LEAK: f32 = 0.0;
 override PUSH_GRAD: f32 = 0.0;
+override ABSORB_R: i32 = 0;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
@@ -861,7 +862,24 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
   // added up what every cell here wants from this channel this tick, so each gets its share of
   // at most half of what the grid cell holds: cells compete only through the field.
-  if (FIELD_COMPETE && take > 1e-6) {
+  // --absorb-r R: a cell takes from a disc of radius R squares around it (rate on the disc's mean value),
+  // shared with the cells on its own square, and the take is removed from each square in proportion to what it
+  // holds, so a cell carves a hole R squares wide instead of a one-square dent.
+  var ksum = 0.0;
+  if (ABSORB_R > 0 && take > 1e-6) {
+    var npts = 0.0;
+    for (var dy = -ABSORB_R; dy <= ABSORB_R; dy++) {
+      for (var dx = -ABSORB_R; dx <= ABSORB_R; dx++) {
+        if (dx * dx + dy * dy > ABSORB_R * ABSORB_R + ABSORB_R) { continue; }
+        ksum += max(field[cidx(gi.x + dx, gi.y + dy) * F + c], 0.0);
+        npts += 1.0;
+      }
+    }
+    let hcount = max(field[p.res * p.res * F + ci], 1.0);
+    let kmean = ksum / npts;
+    take = min(take / max(val, 1e-9) * kmean, ksum * 0.25 / hcount);
+  }
+  if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
     let have = field[ci * F + c];
     take = min(take, have * 0.25);
     let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX;
@@ -869,7 +887,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   var de = 0.0;
   if (take > 1e-6) {
-    dacc += fx(-take);
+    if (ABSORB_R > 0 && ksum > 1e-9) {
+      for (var dy = -ABSORB_R; dy <= ABSORB_R; dy++) {
+        for (var dx = -ABSORB_R; dx <= ABSORB_R; dx++) {
+          if (dx * dx + dy * dy > ABSORB_R * ABSORB_R + ABSORB_R) { continue; }
+          let q = cidx(gi.x + dx, gi.y + dy);
+          let fv = max(field[q * F + c], 0.0);
+          if (fv > 0.0) { atomicAdd(&delta[q * F + c], fx(-take * fv / ksum)); }
+        }
+      }
+    } else {
+      dacc += fx(-take);
+    }
     de = evc * take * p.absorb_eff;
     if (de > 0.0) { de *= focus_mult; }
     if (MINERAL && c == MIN_CH) { de = 0.0; }
