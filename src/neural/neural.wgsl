@@ -139,9 +139,22 @@ override KIN_SHARE: f32 = 0.0;
 // and a sky cell can get minerals only from kin (--kin-share) or by reaching down.
 override SKY_SINK: f32 = 0.0;
 override SHARE_OFF: u32 = 0u;
+// --share-bins B: lineage-hue bins for --kin-share (default 8). Hue drifts ~0.01 per division, so 64 bins = close family.
+override SHARE_BINS: u32 = 8u;
+// --share-evo 1: each cell's share is KIN_SHARE * sigm(2w), w = genome half OFF_TRAIT+3 .y (0 at founding, so half of
+// KIN_SHARE; mutates like the other traits). Unused by anything else unless --merge is on. Cheats keep more.
+override SHARE_EVO: bool = false;
+// --share-evo 2: a two-way pipe (gap junction) instead of a pool: cell i gives r_i of what it holds and gets
+// r_i * (sum r_j x_j) / (sum r_j), so it moves toward the openness-weighted mean at its own rate. Conserved;
+// a closed cell (r = 0) neither gives nor gets, so there is nothing to free-ride.
+override SHARE_PIPE: bool = false;
+fn share_rate(i: u32) -> f32 {
+  if (!SHARE_EVO) { return KIN_SHARE; }
+  return KIN_SHARE * sigm(2.0 * unpack2x16float(gw(i, OFF_TRAIT + 3u)).y);
+}
 fn share_slot(i: u32, ci: u32) -> u32 {
-  let b = min(u32(unpack2x16float(gw(i, OFF_TRAIT + 1u)).y * 8.0), 7u);
-  return SHARE_OFF + (ci * 8u + b) * 3u;
+  let b = min(u32(unpack2x16float(gw(i, OFF_TRAIT + 1u)).y * f32(SHARE_BINS)), SHARE_BINS - 1u);
+  return SHARE_OFF + (ci * SHARE_BINS + b) * 3u;
 }
 // --write-all 1 (with signals): Fraser's write. The aim spans every channel: the share aimed at food channels is energy
 // (it costs that much energy and lands as food), the share aimed at signal channels costs signal_cost per unit.
@@ -569,9 +582,11 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   if (KIN_SHARE > 0.0 && c == 0u) {
     let sb = share_slot(i, ci);
-    atomicAdd(&delta[sb], fx(KIN_SHARE * max(pt.energy, 0.0)));
-    if (MINERAL) { atomicAdd(&delta[sb + 1u], fx(KIN_SHARE * max(act[nslot(i)], 0.0))); }
-    atomicAdd(&delta[sb + 2u], fx(1.0));
+    let r = share_rate(i);
+    if (SHARE_EVO && !MERGE) { atomicAdd(&stats[18], u32(r / KIN_SHARE * 1000.0)); }
+    atomicAdd(&delta[sb], fx(r * max(pt.energy, 0.0)));
+    if (MINERAL) { atomicAdd(&delta[sb + 1u], fx(r * max(act[nslot(i)], 0.0))); }
+    atomicAdd(&delta[sb + 2u], fx(select(1.0, r, SHARE_PIPE)));
   }
   // Predation: the energy held in each square, and how hard its cells bite.
   if (PREDATION && c == 0u) {
@@ -842,9 +857,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var e_sh = 0.0;
   if (KIN_SHARE > 0.0) {
     let sb = share_slot(i, ci);
-    let cnt = max(f32(atomicLoad(&delta[sb + 2u])) * INV_FIX, 1.0);
-    e_sh = f32(atomicLoad(&delta[sb])) * INV_FIX / cnt - KIN_SHARE * max(pt.energy, 0.0);
-    if (MINERAL) { nut_sh = f32(atomicLoad(&delta[sb + 1u])) * INV_FIX / cnt - KIN_SHARE * max(act[nslot(i)], 0.0); }
+    let r = share_rate(i);
+    // pool scheme: split evenly by head count; pipe scheme: by openness, scaled by own openness
+    let wsum = f32(atomicLoad(&delta[sb + 2u])) * INV_FIX;
+    let cnt = select(max(wsum, 1.0), max(wsum, 1e-6) / r, SHARE_PIPE && r > 1e-6);
+    e_sh = f32(atomicLoad(&delta[sb])) * INV_FIX / cnt - r * max(pt.energy, 0.0);
+    if (MINERAL) { nut_sh = f32(atomicLoad(&delta[sb + 1u])) * INV_FIX / cnt - r * max(act[nslot(i)], 0.0); }
   }
   // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
   // rich field moves a cell hard and an empty one barely at all.

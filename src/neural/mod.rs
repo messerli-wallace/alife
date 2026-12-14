@@ -276,6 +276,8 @@ pub struct Cfg {
     pub write_all: u32,
     pub kin_share: f32,
     pub sky_sink: f32,
+    pub share_evo: u32,
+    pub share_bins: u32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -408,6 +410,8 @@ impl Default for Cfg {
             write_all: 0,
             kin_share: 0.0,
             sky_sink: 0.0,
+            share_evo: 0,
+            share_bins: 8,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -633,6 +637,8 @@ impl Cfg {
             "write_all" => self.write_all = u()?,
             "kin_share" => self.kin_share = f()?,
             "sky_sink" => self.sky_sink = f()?,
+            "share_evo" => self.share_evo = u()?,
+            "share_bins" => self.share_bins = u()?.max(1),
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -854,7 +860,7 @@ impl Engine {
         // kin-aware predation: biters' summed marker (2) and energy-weighted marker (2)
         let extra = extra + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 };
         // kin sharing: per square, 8 lineage buckets x (energy given, minerals given, head count)
-        let extra = extra + if cfg.kin_share > 0.0 { 24 } else { 0 };
+        let extra = extra + if cfg.kin_share > 0.0 { 3 * cfg.share_bins as u64 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
@@ -971,6 +977,9 @@ impl Engine {
             ("WRITE_ALL", if cfg.write_all != 0 { 1.0 } else { 0.0 }),
             ("KIN_SHARE", cfg.kin_share as f64),
             ("SKY_SINK", cfg.sky_sink as f64),
+            ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
+            ("SHARE_BINS", cfg.share_bins as f64),
+            ("SHARE_PIPE", if cfg.share_evo == 2 { 1.0 } else { 0.0 }),
             ("SHARE_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 } + if cfg.predation > 0.0 { 2 } else { 0 } + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 })) as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
@@ -2566,7 +2575,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;
