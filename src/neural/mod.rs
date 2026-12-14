@@ -288,6 +288,8 @@ pub struct Cfg {
     pub push_grad: f32,
     /// absorb from a disc of this radius (grid squares) instead of the own square; 0 = off
     pub absorb_r: u32,
+    /// emit/write into one channel only (argmax of the aim logits)
+    pub aim_hard: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -432,6 +434,7 @@ impl Default for Cfg {
             store_leak: 0.0,
             push_grad: 0.0,
             absorb_r: 0,
+            aim_hard: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -667,6 +670,7 @@ impl Cfg {
             "store_leak" => self.store_leak = f()?,
             "push_grad" => self.push_grad = f()?,
             "absorb_r" => self.absorb_r = f()? as u32,
+            "aim_hard" => self.aim_hard = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1018,6 +1022,7 @@ impl Engine {
             ("STORE_LEAK", cfg.store_leak as f64),
             ("PUSH_GRAD", cfg.push_grad as f64),
             ("ABSORB_R", cfg.absorb_r as f64),
+            ("AIM_HARD", if cfg.aim_hard != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),

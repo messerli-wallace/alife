@@ -210,6 +210,7 @@ override CONSERVE: bool = false;
 override STORE_LEAK: f32 = 0.0;
 override PUSH_GRAD: f32 = 0.0;
 override ABSORB_R: i32 = 0;
+override AIM_HARD: bool = false;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
@@ -1166,6 +1167,16 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         if ((k >= F - p.signals) == sig) { zz += exp(s_o[4u + k] - m); }
       }
       aim = exp(s_o[4u + c] - m) / zz;
+    }
+    // --aim-hard 1: the aim is one channel (argmax of the logits; food channels only when there are signal channels),
+    // so everything a cell emits goes into a single chemistry that its lineage can own.
+    if (AIM_HARD) {
+      var best = 0u; var bv = -1e30;
+      for (var k = 0u; k < F; k++) {
+        if (p.signals != 0u && k >= F - p.signals) { continue; }
+        if (s_o[4u + k] > bv) { bv = s_o[4u + k]; best = k; }
+      }
+      aim = select(0.0, 1.0, c == best);
     }
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
