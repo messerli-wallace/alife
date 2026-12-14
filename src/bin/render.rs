@@ -1,7 +1,7 @@
 //! Fast replay renderer: .alr -> mp4 (the Rust port of tools/replay_to_video.py; same camera, dots and options).
 //!
 //!     render <in.alr> <out.mp4> [--size 720] [--zoom 1] [--fps 20] [--crf 30] [--label TEXT]
-//!            [--field-gain 1] [--dots full|small|none] [--threads N] [--preset medium]
+//!            [--field-gain 1] [--dots full|small|none] [--dot-scale 1] [--threads N] [--preset medium]
 //!
 //! The camera path is computed in order (it is a spring that follows the densest body); the frames are then drawn
 //! on all cores and piped to ffmpeg as raw RGB.
@@ -107,12 +107,12 @@ fn json_str(s: &str) -> String {
     o
 }
 
-struct Opts { size: usize, zoom: f64, fps: u32, crf: u32, label: Option<String>, gain: f32, dots: String, threads: usize, preset: String }
+struct Opts { size: usize, zoom: f64, fps: u32, crf: u32, label: Option<String>, gain: f32, dots: String, dot_scale: f32, threads: usize, preset: String }
 
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut pos = Vec::new();
-    let mut o = Opts { size: 720, zoom: 1.0, fps: 20, crf: 30, label: None, gain: 1.0, dots: "full".into(),
+    let mut o = Opts { size: 720, zoom: 1.0, fps: 20, crf: 30, label: None, gain: 1.0, dots: "full".into(), dot_scale: 1.0,
         threads: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(8), preset: "medium".into() };
     let mut i = 0;
     while i < args.len() {
@@ -127,6 +127,7 @@ fn main() -> anyhow::Result<()> {
                 "label" => o.label = Some(v),
                 "field-gain" => o.gain = v.parse()?,
                 "dots" => o.dots = v,
+                "dot-scale" => o.dot_scale = v.parse()?,
                 "threads" => o.threads = v.parse()?,
                 "preset" => o.preset = v,
                 _ => anyhow::bail!("unknown option --{k}"),
@@ -236,6 +237,7 @@ fn main() -> anyhow::Result<()> {
     let s = o.size;
     let mut r = (0.5 * s as f64 / res * z).max(0.8) as f32;
     if o.dots == "small" { r = 0.4; }
+    r = (r * o.dot_scale).max(0.4);
     let stamp = if o.dots == "none" { Vec::new() } else { disc(r) };
     let kpad = r.ceil() as i32 + 1;
 
