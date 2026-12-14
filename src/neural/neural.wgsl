@@ -878,9 +878,17 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         npts += 1.0;
       }
     }
-    let hcount = max(field[p.res * p.res * F + ci], 1.0);
+    // Cap by the head count over the whole disc: neighbours' discs overlap, and capping by the own square's count
+    // let them take more than the squares held (negative field: energy from nothing under --conserve).
+    var hsum = 0.0;
+    for (var dy = -ABSORB_R; dy <= ABSORB_R; dy++) {
+      for (var dx = -ABSORB_R; dx <= ABSORB_R; dx++) {
+        if (dx * dx + dy * dy > ABSORB_R * ABSORB_R + ABSORB_R) { continue; }
+        hsum += field[p.res * p.res * F + cidx(gi.x + dx, gi.y + dy)];
+      }
+    }
     let kmean = ksum / npts;
-    take = min(take / max(val, 1e-9) * kmean, ksum * 0.25 / hcount);
+    take = min(take / max(val, 1e-9) * kmean, ksum * 0.25 / max(hsum, 1.0));
   }
   if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
     let have = field[ci * F + c];

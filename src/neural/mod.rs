@@ -2664,7 +2664,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let nf = F - cfg.signals as usize;
                 let fe: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].max(0.0) as f64).sum::<f64>()).sum();
                 let ce: f64 = parts.iter().filter(|p| p.alive != 0).map(|p| p.energy.max(0.0) as f64).sum();
-                println!("  ledger: cells {:.1}  field {:.1}  total {:.1}", ce, fe, ce + fe);
+                let neg: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].min(0.0) as f64).sum::<f64>()).sum();
+                println!("  ledger: cells {:.1}  field {:.1}  total {:.1}  negative field {:.1}", ce, fe, ce + fe, neg);
             }
             {
                 let cells = fld.len() / F;
