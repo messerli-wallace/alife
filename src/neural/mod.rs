@@ -274,6 +274,8 @@ pub struct Cfg {
     pub mineral_leak: f32,
     pub mineral_tax: f32,
     pub write_all: u32,
+    pub kin_share: f32,
+    pub sky_sink: f32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -404,6 +406,8 @@ impl Default for Cfg {
             mineral_leak: 0.0,
             mineral_tax: 0.0,
             write_all: 0,
+            kin_share: 0.0,
+            sky_sink: 0.0,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -627,6 +631,8 @@ impl Cfg {
             "mineral_leak" => self.mineral_leak = f()?,
             "mineral_tax" => self.mineral_tax = f()?,
             "write_all" => self.write_all = u()?,
+            "kin_share" => self.kin_share = f()?,
+            "sky_sink" => self.sky_sink = f()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -847,6 +853,8 @@ impl Engine {
         let extra = extra + if cfg.predation > 0.0 { 2 } else { 0 };
         // kin-aware predation: biters' summed marker (2) and energy-weighted marker (2)
         let extra = extra + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 };
+        // kin sharing: per square, 8 lineage buckets x (energy given, minerals given, head count)
+        let extra = extra + if cfg.kin_share > 0.0 { 24 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
@@ -961,6 +969,9 @@ impl Engine {
             ("N_LEAK", cfg.mineral_leak as f64),
             ("N_TAX", cfg.mineral_tax as f64),
             ("WRITE_ALL", if cfg.write_all != 0 { 1.0 } else { 0.0 }),
+            ("KIN_SHARE", cfg.kin_share as f64),
+            ("SKY_SINK", cfg.sky_sink as f64),
+            ("SHARE_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 } + if cfg.predation > 0.0 { 2 } else { 0 } + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 })) as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),

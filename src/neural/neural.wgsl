@@ -131,6 +131,18 @@ override MIN_CH: u32 = 0u;
 override N_DIV: f32 = 0.1;
 override N_LEAK: f32 = 0.0;
 override N_TAX: f32 = 0.0;
+// --kin-share R (DISHTINY-style resource sharing in kin groups): every tick each cell puts R of its energy (and of its
+// minerals) into a pool for its square and lineage bucket (lineage hue in 8 bins), and the pool is split evenly among
+// the bucket's cells there. Conserves both exactly; strangers in the same square share nothing.
+override KIN_SHARE: f32 = 0.0;
+// --sky-sink K (with --soil): minerals in the sky half (world y > 0) decay at K per tick, so only soil holds them
+// and a sky cell can get minerals only from kin (--kin-share) or by reaching down.
+override SKY_SINK: f32 = 0.0;
+override SHARE_OFF: u32 = 0u;
+fn share_slot(i: u32, ci: u32) -> u32 {
+  let b = min(u32(unpack2x16float(gw(i, OFF_TRAIT + 1u)).y * 8.0), 7u);
+  return SHARE_OFF + (ci * 8u + b) * 3u;
+}
 // --write-all 1 (with signals): Fraser's write. The aim spans every channel: the share aimed at food channels is energy
 // (it costs that much energy and lands as food), the share aimed at signal channels costs signal_cost per unit.
 override WRITE_ALL: bool = false;   // --mineral-leak L: a cell's stored minerals seep out at rate L per tick, where it stands
@@ -359,6 +371,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     let v = field[base + c];
     let lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
     var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
+    if (MINERAL && SKY_SINK > 0.0 && c == MIN_CH && wp.y > 0.0) { out *= 1.0 - SKY_SINK; }
     field_next[base + c] = out;
   }
   // Sunlight: drifting Gaussian sources, each feeding one channel, logistic.
@@ -553,6 +566,12 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Gene swap: the would-be donors of this tick each bid for their square (highest hash wins).
   if ((HGT || MERGE) && c == 0u && pt.age > 0u && (hgt_role(i) & 1u) == 0u) {
     atomicMax(&jobs[HGT_DON + ci], ((pcg(hgt_role(i)) >> 22u) << 22u) | (i + 1u));
+  }
+  if (KIN_SHARE > 0.0 && c == 0u) {
+    let sb = share_slot(i, ci);
+    atomicAdd(&delta[sb], fx(KIN_SHARE * max(pt.energy, 0.0)));
+    if (MINERAL) { atomicAdd(&delta[sb + 1u], fx(KIN_SHARE * max(act[nslot(i)], 0.0))); }
+    atomicAdd(&delta[sb + 2u], fx(1.0));
   }
   // Predation: the energy held in each square, and how hard its cells bite.
   if (PREDATION && c == 0u) {
@@ -819,6 +838,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     nut_in = s_nut;
     workgroupBarrier();
   }
+  var nut_sh = 0.0;
+  var e_sh = 0.0;
+  if (KIN_SHARE > 0.0) {
+    let sb = share_slot(i, ci);
+    let cnt = max(f32(atomicLoad(&delta[sb + 2u])) * INV_FIX, 1.0);
+    e_sh = f32(atomicLoad(&delta[sb])) * INV_FIX / cnt - KIN_SHARE * max(pt.energy, 0.0);
+    if (MINERAL) { nut_sh = f32(atomicLoad(&delta[sb + 1u])) * INV_FIX / cnt - KIN_SHARE * max(act[nslot(i)], 0.0); }
+  }
   // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
   // rich field moves a cell hard and an empty one barely at all.
   var pg = rgd;
@@ -894,7 +921,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     gain -= lost;
     if (l == 0u) { atomicAdd(&stats[25], u32(clamp(lost, 0.0, 1.0) * 100000.0)); }
   }
-  var e = pt.energy + gain;
+  var e = pt.energy + gain + e_sh;
   var prey = 0.0;
   var bitten = 0.0;
   if (PREDATION) {
@@ -1237,7 +1264,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       e -= amt * unit;
       var dep = aim * amt;
       if (!sig) { dep *= p.write_eff; }
-      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in, 0.0)); }
+      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
       if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * af * 100000.0)); }
     } else if (p.signals != 0u) {
@@ -1251,13 +1278,13 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
       e -= amt;
       var dep = aim * amt * p.write_eff;
-      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in, 0.0)); }
+      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
       if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
   }
   if (MINERAL && N_LEAK > 0.0 && c == MIN_CH) {
-    let lk = N_LEAK * max(act[nslot(i)] + nut_in - wdep, 0.0);
+    let lk = N_LEAK * max(act[nslot(i)] + nut_in + nut_sh - wdep, 0.0);
     if (lk > 1e-7) { dacc += fx(lk); wdep += lk; }
   }
   var nut_out = 0.0;
@@ -1343,7 +1370,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     let spill = wdir * max(e, 0.0) * p.write_eff;
     if (spill > 1e-6) { dacc += fx(spill); }
     if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + max(e, 0.0)); }
-    if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in - nut_out, 0.0)); }
+    if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in + nut_sh - nut_out, 0.0)); }
     flush_delta(g, c, dacc);
     if (l != 0u) { return; }
     pt.alive = 0u;
@@ -1357,7 +1384,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (l != 0u) { return; }
   if (MINERAL) {
     let ns = nslot(i);
-    act[ns] = max(act[ns] + nut_in - nut_out, 0.0);
+    act[ns] = max(act[ns] + nut_in + nut_sh - nut_out, 0.0);
     act[ns + 1u] = mix(act[ns + 1u], nut_in, 0.01);
   }
   if (NO_ECAP) { pt.energy = e; } else { pt.energy = min(e, p.div_min * 8.0); }
