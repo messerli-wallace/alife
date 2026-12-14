@@ -24,7 +24,10 @@
   .seg button { background: var(--panel); color: var(--dim); border: 0; padding: 7px 11px; font: inherit; cursor: pointer; }
   .seg button + button { border-left: 1px solid var(--line); }
   .seg button.on { color: var(--text); background: #16203a; }
-  #chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+  #expbox { margin-bottom: 10px; }
+  #expbox summary { cursor: pointer; color: var(--dim); font: 12px system-ui, sans-serif; padding: 4px 0; }
+  #expbox[open] summary { margin-bottom: 6px; }
+  #chips { display: flex; flex-wrap: wrap; gap: 6px; }
   #chips button { background: var(--panel); color: var(--dim); border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; font: 12px system-ui, sans-serif; cursor: pointer; }
   #chips button.on { color: var(--text); border-color: var(--accent); }
   #chips button span { opacity: .6; margin-left: 4px; }
@@ -67,7 +70,7 @@
     <span id="count"></span>
     <button id="reset">clear filters</button>
   </div>
-  <div id="chips"></div>
+  <details id="expbox"><summary id="expsum">experiments</summary><div id="chips"></div></details>
   <ul id="list"></ul>
 </main>
 <script>
@@ -103,6 +106,9 @@ function chips() {
     b.onclick = () => { st.exp.has(e) ? st.exp.delete(e) : st.exp.add(e); save(); chips(); show(); };
     $("chips").append(b);
   }
+  // collapsed by default; the summary says how many experiments there are and which are picked
+  const on = [...st.exp];
+  $("expsum").textContent = `experiments (${order.length})` + (on.length ? ` · showing: ${on.join(", ")}` : "");
 }
 
 function filtered() {
