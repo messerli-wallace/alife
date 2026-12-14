@@ -105,6 +105,9 @@ override SUN_CH: u32 = 4u;
 // diffuse away, so it can pay the writer's body back more than it cost.
 override CATALYST: f32 = 0.0;
 override CAT_HALF: f32 = 0.05;
+// --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
+override SUN_ELONG: f32 = 1.0;
+override INHERIT: bool = false;
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
 override SPAWN_SPREAD: f32 = 0.0;
@@ -180,6 +183,7 @@ struct Params {
   src_ch: array<vec4u, 64>,   // channel each source feeds
   diff: array<vec4f, 8>,
   decay: array<vec4f, 8>,
+  src_dir: array<vec4f, 128>,   // unit direction each source moves, two per vec4 (--sun-elong)
 };
 
 struct Particle {
@@ -322,7 +326,14 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
   for (var s = 0u; s < p.n_src; s++) {
     let src = p.src[s];
     let d = wp - src.xy;
-    let g = exp(-dot(d, d) / (src.z * src.z));
+    var g = exp(-dot(d, d) / (src.z * src.z));
+    if (SUN_ELONG != 1.0) {
+      let dv = p.src_dir[s / 2u];
+      let u = select(dv.xy, dv.zw, (s & 1u) == 1u);
+      let a = dot(d, u);
+      let b = d.x * u.y - d.y * u.x;
+      g = exp(-(a * a / (SUN_ELONG * SUN_ELONG) + b * b) / (src.z * src.z));
+    }
     if (g < 0.01) { continue; }
     let c = p.src_ch[s / 4u][s % 4u];
     let v = field_next[base + c];
@@ -1321,7 +1332,7 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     }
     for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w, mac); }
     if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
-    for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = 0.0; }
+    for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
     if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
   }
 }

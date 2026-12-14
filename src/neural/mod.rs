@@ -123,6 +123,7 @@ struct Params {
     src_ch: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
     decay: [[f32; 4]; 8],
+    src_dir: [[f32; 4]; N_SRC / 2], // unit direction each source moves (two per vec4), for --sun-elong
 }
 
 #[repr(C)]
@@ -244,6 +245,12 @@ pub struct Cfg {
     /// by up to 1 + K; --catalyst-half: the enzyme level that gives half of that.
     pub catalyst: f32,
     pub catalyst_half: f32,
+    /// --sun-elong L: each sun is L times longer along the way it moves than across (1 = round); its amplitude is
+    /// divided by L so the total food stays the same.
+    pub sun_elong: f32,
+    /// --inherit 1: a child starts with a copy of its parent's net state instead of a blank one, so a cell's role
+    /// can pass down through divisions (differentiation).
+    pub inherit: u32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -355,6 +362,8 @@ impl Default for Cfg {
             sources: 0,
             catalyst: 0.0,
             catalyst_half: 0.05,
+            sun_elong: 1.0,
+            inherit: 0,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -552,6 +561,8 @@ impl Cfg {
             "sources" => self.sources = u()?,
             "catalyst" => self.catalyst = f()?,
             "catalyst_half" => self.catalyst_half = f()?,
+            "sun_elong" => self.sun_elong = f()?.max(1.0),
+            "inherit" => self.inherit = u()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -865,6 +876,8 @@ impl Engine {
             ("SUN_CH", cfg.sun_channels as f64),
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
+            ("SUN_ELONG", cfg.sun_elong as f64),
+            ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
@@ -940,6 +953,7 @@ impl Engine {
         let w = &self.world;
         let mut src = [[0f32; 4]; N_SRC];
         let mut src_ch = [[0u32; 4]; N_SRC / 4];
+        let mut src_dir = [[0f32; 4]; N_SRC / 2];
         let t = tick as f32;
         for (s, (centre, d, ch)) in w.src.iter().enumerate() {
             let ph = w.phase[s];
@@ -963,8 +977,14 @@ impl Engine {
                 y = nx() * 1.9 - 0.95;
             }
             // Seasons: each source waxes and wanes on its own slow cycle.
-            let amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin());
+            let amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin()) / c.sun_elong;
             src[s] = [x, y, c.sun_radius, amp];
+            // direction of motion: the derivative of the drift above
+            let (vx, vy) = (d[0] * d[2] * (d[2] * t + ph).cos(), -d[1] * d[3] * (d[3] * t + ph * 1.7).sin());
+            let vl = (vx * vx + vy * vy).sqrt();
+            let (ux, uy) = if vl > 1e-12 { (vx / vl, vy / vl) } else { (1.0, 0.0) };
+            src_dir[s / 2][(s % 2) * 2] = ux;
+            src_dir[s / 2][(s % 2) * 2 + 1] = uy;
             src_ch[s / 4][s % 4] = *ch;
         }
         let mut diff = [[0f32; 4]; 8];
@@ -1039,6 +1059,7 @@ impl Engine {
             src_ch,
             diff,
             decay,
+            src_dir,
         }
     }
 
