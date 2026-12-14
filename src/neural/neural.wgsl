@@ -129,10 +129,23 @@ override DIET_K: u32 = 0u;
 override MINERAL: bool = false;
 override MIN_CH: u32 = 0u;
 override N_DIV: f32 = 0.1;
+override N_LEAK: f32 = 0.0;
+override N_TAX: f32 = 0.0;
+// --write-all 1 (with signals): Fraser's write. The aim spans every channel: the share aimed at food channels is energy
+// (it costs that much energy and lands as food), the share aimed at signal channels costs signal_cost per unit.
+override WRITE_ALL: bool = false;   // --mineral-leak L: a cell's stored minerals seep out at rate L per tick, where it stands
 fn nslot(i: u32) -> u32 { return p.n * (ACT + 4u) + i * 2u; }  // --focus-ramp T: K grows from 0 to its value over the first T ticks   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
 fn sun_tax(i: u32, c: u32) -> f32 {
-  if (BITE_TAX == 0.0 || !PREDATION || c >= SUN_CH) { return 1.0; }
-  return max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0);
+  if (c >= SUN_CH) { return 1.0; }
+  var t = 1.0;
+  if (BITE_TAX != 0.0 && PREDATION) { t = max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0); }
+  if (N_TAX != 0.0 && MINERAL) {
+    // --mineral-tax T: a cell's inherited mineral uptake rate r (0..1) cuts its sunlight to (1 - T*r): roots or leaves.
+    let av = unpack2x16float(gw(i, OFF_CHEM + 32u + MIN_CH / 2u));
+    let r = sigm(select(av.x, av.y, (MIN_CH & 1u) == 1u));
+    t *= max(1.0 - N_TAX * r, 0.0);
+  }
+  return t;
 }
 // --spawn-push-spread s: each random particle's push scale is also x 2^(s * u), u uniform in [-1, 1] per particle,
 // so most of the soup is weak and a rare few start strong.
@@ -1209,7 +1222,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
   } else if (wgate > 0.5 || WRITE_FORCE) {
-    if (p.signals != 0u) {
+    if (p.signals != 0u && WRITE_ALL) {
+      workgroupBarrier();
+      s_red[l] = vec4f(select(aim, 0.0, sig), 0.0, 0.0, 0.0);
+      workgroupBarrier();
+      for (var s = 16u; s > 0u; s = s >> 1u) {
+        if (l < s) { s_red[l] += s_red[l + s]; }
+        workgroupBarrier();
+      }
+      let af = s_red[0].x;
+      workgroupBarrier();
+      let unit = af + (1.0 - af) * p.signal_cost;
+      let amt = min(wamt * p.write_max, max(e, 0.0) / max(unit, 1e-6));
+      e -= amt * unit;
+      var dep = aim * amt;
+      if (!sig) { dep *= p.write_eff; }
+      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in, 0.0)); }
+      if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
+      if (l == 0u) { atomicAdd(&stats[6], u32(amt * af * 100000.0)); }
+    } else if (p.signals != 0u) {
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
@@ -1224,6 +1255,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
+  }
+  if (MINERAL && N_LEAK > 0.0 && c == MIN_CH) {
+    let lk = N_LEAK * max(act[nslot(i)] + nut_in - wdep, 0.0);
+    if (lk > 1e-7) { dacc += fx(lk); wdep += lk; }
   }
   var nut_out = 0.0;
   if (MINERAL) {
