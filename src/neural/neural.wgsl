@@ -114,6 +114,10 @@ override INHERIT: bool = false;
 override CORPSE: f32 = 0.0;
 override CORPSE_CH: u32 = 0u;
 override BITE_TAX: f32 = 0.0;
+// --focus K: a cell's food is worth n^-K, where n = how many foods its chemistry eats (participation ratio of its
+// positive energy values). Specialists digest well; a cell that eats everything gets little from each.
+override FOCUS: f32 = 0.0;
+override FOCUS_REF: f32 = 1.0;   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
 fn sun_tax(i: u32, c: u32) -> f32 {
   if (BITE_TAX == 0.0 || !PREDATION || c >= SUN_CH) { return 1.0; }
   return max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0);
@@ -714,6 +718,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     evc = (evc - mean) / nrm;
     workgroupBarrier();
   }
+  var focus_mult = 1.0;
+  if (FOCUS > 0.0) {
+    let ep = select(max(evc, 0.0), 0.0, c >= F - p.signals);
+    s_red[l] = vec4f(ep * ep, ep * ep * ep * ep, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let pr = s_red[0].x * s_red[0].x / max(s_red[0].y, 1e-12);
+    focus_mult = pow(max(pr, 1.0) / FOCUS_REF, -FOCUS);
+    workgroupBarrier();
+  }
   // Poisons can be potent (harm > the energy it took to write them); food cannot.
   if (SEASON_FLIP && (c == 1u || c == 3u)) { evc *= p.season; }
   if (evc < 0.0) { evc *= p.poison_gain; }
@@ -740,6 +757,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (take > 1e-6) {
     dacc += fx(-take);
     de = evc * take * p.absorb_eff;
+    if (de > 0.0) { de *= focus_mult; }
     // --satiety H: a full cell gets less from food (poison still hurts in full); the food it takes
     // is used up either way, so eating while full wastes what hungry neighbours could have had.
     if (SATIETY > 0.0 && de > 0.0) {
