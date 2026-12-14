@@ -262,6 +262,15 @@ pub struct Cfg {
     pub focus_ramp: f32,
     /// --diet-k K: a cell digests only its K best foods.
     pub diet_k: u32,
+    /// --mineral-frac f: that fraction of the sources feed a mineral (the last food channel) instead of sunlight.
+    /// Cells store minerals and need --mineral-div of them per division (see neural.wgsl MINERAL).
+    pub mineral_frac: f32,
+    pub mineral_div: f32,
+    pub mineral_amp: f32,
+    pub mineral_diff: f32,
+    pub mineral_decay: f32,
+    pub soil: u32,
+    pub soil_depth: f32,
     pub spawn_e: f32,
     pub think_every: u32,
     pub field_scale: f32,
@@ -382,6 +391,13 @@ impl Default for Cfg {
             focus_ref: 1.0,
             focus_ramp: 0.0,
             diet_k: 0,
+            mineral_frac: 0.0,
+            mineral_div: 0.1,
+            mineral_amp: 1.0,
+            mineral_diff: -1.0,
+            mineral_decay: -1.0,
+            soil: 0,
+            soil_depth: 0.5,
             spawn_e: 1.0,
             think_every: 2,
             field_scale: 2.0,
@@ -484,6 +500,13 @@ impl Cfg {
     }
 
     /// --season-flip: +1 or -1 by the half of the period (0 when off).
+    /// The mineral channel: the last food channel (must not be a sun channel: use --sun-channels below it).
+    pub fn min_ch(&self) -> u32 {
+        F as u32 - self.signals.min(F as u32 - 2) - 1
+    }
+    pub fn n_mineral(&self) -> usize {
+        if self.mineral_frac <= 0.0 { 0 } else { ((self.n_src as f32 * self.mineral_frac).round() as usize).clamp(1, self.n_src as usize) }
+    }
     pub fn season_at(&self, tick: u32) -> f32 {
         if self.season_flip <= 0.0 {
             return 0.0;
@@ -588,6 +611,13 @@ impl Cfg {
             "focus_ref" => self.focus_ref = f()?.max(0.01),
             "focus_ramp" => self.focus_ramp = f()?,
             "diet_k" => self.diet_k = u()?,
+            "mineral_frac" => self.mineral_frac = f()?,
+            "mineral_div" => self.mineral_div = f()?,
+            "mineral_amp" => self.mineral_amp = f()?,
+            "mineral_diff" => self.mineral_diff = f()?,
+            "mineral_decay" => self.mineral_decay = f()?,
+            "soil" => self.soil = u()?,
+            "soil_depth" => self.soil_depth = f()?,
             "spawn_e" => self.spawn_e = f()?,
             "think_every" => self.think_every = u()?.max(1),
             "field_scale" => self.field_scale = f()?,
@@ -686,6 +716,11 @@ impl World {
                 decay[k] = c.signal_decay;
             }
         }
+        if c.n_mineral() > 0 {
+            let m = c.min_ch() as usize;
+            if c.mineral_diff >= 0.0 { diff[m] = c.mineral_diff; }
+            if c.mineral_decay >= 0.0 { decay[m] = c.mineral_decay; }
+        }
         let mut src = Vec::new();
         let mut phase = Vec::new();
         for s in 0..c.n_src as usize {
@@ -693,7 +728,8 @@ impl World {
             let (ws, cr) = (c.world_scale, 1.0 - 0.3 / c.world_scale);
             let centre = [r.f() * (2.0 * cr) - cr, r.f() * (2.0 * cr) - cr];
             let drift = [(0.2 + r.f() * 0.4) / ws, (0.2 + r.f() * 0.4) / ws, (0.5 + r.f()) * c.sun_speed, (0.5 + r.f()) * c.sun_speed];
-            src.push((centre, drift, (s as u32) % c.sun_channels));
+            let ch = if s >= c.n_src as usize - c.n_mineral() { c.min_ch() } else { (s as u32) % c.sun_channels };
+            src.push((centre, drift, ch));
             phase.push(r.f() * std::f32::consts::TAU);
         }
         Self { diff, decay, src, phase }
@@ -806,7 +842,7 @@ impl Engine {
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
         // cached outputs, then 4 energy-source averages per slot (--sources; not checkpointed)
-        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 4) * 4);
+        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 6) * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
@@ -910,6 +946,9 @@ impl Engine {
             ("FOCUS_REF", cfg.focus_ref as f64),
             ("FOCUS_RAMP", cfg.focus_ramp as f64),
             ("DIET_K", cfg.diet_k as f64),
+            ("MINERAL", if cfg.mineral_frac > 0.0 { 1.0 } else { 0.0 }),
+            ("MIN_CH", cfg.min_ch() as f64),
+            ("N_DIV", cfg.mineral_div as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
@@ -1009,7 +1048,13 @@ impl Engine {
                 y = nx() * 1.9 - 0.95;
             }
             // Seasons: each source waxes and wanes on its own slow cycle.
-            let amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin()) / c.sun_elong;
+            let mut amp = c.sun_amp * (0.6 + 0.4 * (d[2] * 3.1 * t + ph * 2.3).sin()) / c.sun_elong;
+            if c.n_mineral() > 0 && *ch == c.min_ch() { amp *= c.mineral_amp; }
+            // --soil 1: sky and soil. Suns stay in the top half, mineral sources in the bottom half.
+            if c.soil != 0 {
+                let u = ((y + 0.95) / 1.9).clamp(0.0, 1.0) * c.soil_depth;
+                y = if c.n_mineral() > 0 && *ch == c.min_ch() { -u } else { u };
+            }
             src[s] = [x, y, c.sun_radius, amp];
             // direction of motion: the derivative of the drift above
             let (vx, vy) = (d[0] * d[2] * (d[2] * t + ph).cos(), -d[1] * d[3] * (d[3] * t + ph * 1.7).sin());
@@ -1609,10 +1654,52 @@ impl Engine {
                 mixed_bodies += 1;
             }
         }
+        let mut minl = String::new();
+        if self.cfg.n_mineral() > 0 {
+            // Roots: cells whose mineral uptake would pay a division every ~500 ticks. Leaves: sun-living cells with
+            // under a tenth of that. Bodies with both: roots and leaves each >= 10% of the body's cells.
+            let rawn = self.read_at(&self.act, n as u64 * (ACT as u64 + 4) * 4, n as u64 * 8);
+            let nv: &[f32] = bytemuck::cast_slice(&rawn);
+            let nd = self.cfg.mineral_div.max(1e-6);
+            let (mut roots, mut leaves, mut alive, mut ready) = (0usize, 0usize, 0usize, 0usize);
+            let mut rb = vec![[0u32; 3]; g.bodies.len()];
+            for (i, p) in parts.iter().enumerate() {
+                if p.alive == 0 || p.age < 300 {
+                    continue;
+                }
+                alive += 1;
+                if nv[i * 2] >= nd {
+                    ready += 1;
+                }
+                let r = nv[i * 2 + 1] * 500.0 / nd;
+                let k = if r >= 0.5 { roots += 1; 0 } else if r < 0.1 { leaves += 1; 1 } else { 2 };
+                let b = g.label[body_cell(p)];
+                if b != u32::MAX {
+                    rb[b as usize][k] += 1;
+                }
+            }
+            let (mut both, mut big) = (0, 0);
+            for b in &rb {
+                let t: u32 = b.iter().sum();
+                if t < 20 {
+                    continue;
+                }
+                big += 1;
+                if b[0] as f32 >= 0.1 * t as f32 && b[1] as f32 >= 0.1 * t as f32 {
+                    both += 1;
+                }
+            }
+            let a = alive.max(1) as f32;
+            minl = format!(
+                "
+  minerals: roots {:.0}%  leaves {:.0}%  ready to divide {:.0}%  bodies with roots+leaves {}/{}",
+                roots as f32 / a * 100.0, leaves as f32 / a * 100.0, ready as f32 / a * 100.0, both, big
+            );
+        }
         format!(
-            "ways of life: sun {:.0}%  waste {:.0}%  prey {:.0}%  mixed {:.0}% (eff {:.2})  income sun/waste/prey {:.0}/{:.0}/{:.0}%  bodies dividing work {}/{}",
+            "ways of life: sun {:.0}%  waste {:.0}%  prey {:.0}%  mixed {:.0}% (eff {:.2})  income sun/waste/prey {:.0}/{:.0}/{:.0}%  bodies dividing work {}/{}{}",
             sh[0] * 100.0, sh[1] * 100.0, sh[2] * 100.0, sh[3] * 100.0, eff,
-            inc[0] / it * 100.0, inc[1] / it * 100.0, inc[2] / it * 100.0, mixed_bodies, nb
+            inc[0] / it * 100.0, inc[1] / it * 100.0, inc[2] / it * 100.0, mixed_bodies, nb, minl
         )
     }
     /// Creature types: bodies grouped by their cells' chemistry (what each channel is worth

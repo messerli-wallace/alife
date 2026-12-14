@@ -121,7 +121,15 @@ override FOCUS_REF: f32 = 1.0;
 override FOCUS_RAMP: f32 = 0.0;
 // --diet-k K: a cell digests only its K best foods (highest energy values); every other food channel gives it
 // nothing (poisons still hurt). Hard specialisation: nothing can eat everything.
-override DIET_K: u32 = 0u;  // --focus-ramp T: K grows from 0 to its value over the first T ticks   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
+override DIET_K: u32 = 0u;
+// --mineral-src K: the last K sources feed a mineral (channel MIN_CH) instead of sunlight. Minerals are not food: a
+// cell stores what it absorbs (N, per cell) and a division costs N_DIV of it. Writing to MIN_CH spends N (not
+// energy), so cells can pass minerals on through the field; a dying cell returns its N there. Cells need two
+// resources found in different places (Liebig; Biomaker CA's roots and leaves), so no cell is self-sufficient.
+override MINERAL: bool = false;
+override MIN_CH: u32 = 0u;
+override N_DIV: f32 = 0.1;
+fn nslot(i: u32) -> u32 { return p.n * (ACT + 4u) + i * 2u; }  // --focus-ramp T: K grows from 0 to its value over the first T ticks   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
 fn sun_tax(i: u32, c: u32) -> f32 {
   if (BITE_TAX == 0.0 || !PREDATION || c >= SUN_CH) { return 1.0; }
   return max(1.0 - BITE_TAX * act[i * ACT + 68u], 0.0);
@@ -383,6 +391,7 @@ fn make_random(slot: u32, key: u32) {
   for (var j = 0u; j < NL * H; j++) { hidden[slot * NL * H + j] = 0.0; }
   for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
   particles[slot] = random_particle(key);
+  if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
 }
 
 // Genome word w of a random particle (depends only on key and w, so any thread can write it).
@@ -480,6 +489,7 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   for (var k = l; k < ACT; k += 64u) { act[slot * ACT + k] = 0.0; }
   if (l == 0u) {
     particles[slot] = random_particle(key);
+    if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
     atomicAdd(&stats[3], 1u);
   }
 }
@@ -560,6 +570,7 @@ var<workgroup> s_h: array<f32, H>;
 var<workgroup> s_r: array<f32, H>;
 var<workgroup> s_n2: u32;
 var<workgroup> s_n3: u32;
+var<workgroup> s_nut: f32;
 
 // One deeper layer: lane c computes unit c from the layer below (s_h) and the layer's
 // own previous state (gated). Leaves the layer's output in s_h.
@@ -779,12 +790,21 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     dacc += fx(-take);
     de = evc * take * p.absorb_eff;
     if (de > 0.0) { de *= focus_mult; }
+    if (MINERAL && c == MIN_CH) { de = 0.0; }
     // --satiety H: a full cell gets less from food (poison still hurts in full); the food it takes
     // is used up either way, so eating while full wastes what hungry neighbours could have had.
     if (SATIETY > 0.0 && de > 0.0) {
       let fr = max(pt.energy, 0.0) / (SATIETY * p.div_min);
       de /= 1.0 + fr * fr;
     }
+  }
+  var nut_in = 0.0;
+  if (MINERAL) {
+    workgroupBarrier();
+    if (c == MIN_CH) { s_nut = select(0.0, take, take > 1e-6); }
+    workgroupBarrier();
+    nut_in = s_nut;
+    workgroupBarrier();
   }
   // push_mode 1: the push scales with what is there to absorb (absolute gradient), so
   // rich field moves a cell hard and an empty one barely at all.
@@ -1122,6 +1142,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         if (it > 1e-7) { ac = (inc.z * vec3f(1.0, 0.1, 0.1) + inc.x * vec3f(0.15, 0.85, 0.2) + inc.y * vec3f(0.95, 0.85, 0.1)) / it; }
         let wr = select(0.0, clamp(wamt * 4.0, 0.0, 1.0), wgate > 0.5);
         ac = mix(ac, vec3f(0.2, 0.45, 1.0), wr);
+        if (MINERAL) { ac = mix(ac, vec3f(0.95, 0.25, 0.95), clamp(act[nslot(i) + 1u] * 500.0 / N_DIV, 0.0, 1.0)); }
         pt.colour = pack(ac * bright);
       } else if (p.colour_mode == 6u) {
         pt.colour = pack(clamp(vec3f(0.5) + gz * 0.25, vec3f(0.0), vec3f(1.0)) * bright);
@@ -1198,10 +1219,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       var amt = min(wamt * p.write_max, max(e, 0.0));
       if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
       e -= amt;
-      let dep = aim * amt * p.write_eff;
+      var dep = aim * amt * p.write_eff;
+      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in, 0.0)); }
       if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
+  }
+  var nut_out = 0.0;
+  if (MINERAL) {
+    workgroupBarrier();
+    if (c == MIN_CH) { s_nut = wdep; }
+    workgroupBarrier();
+    nut_out = s_nut;
+    workgroupBarrier();
   }
   if (RECOIL) {
     var rp = vec2f(0.0);
@@ -1267,6 +1297,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     wdir = wx / s_red[0].x;
   }
+  if (MINERAL && c == MIN_CH) { wdir = 0.0; }
   let waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
   if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
@@ -1277,6 +1308,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     let spill = wdir * max(e, 0.0) * p.write_eff;
     if (spill > 1e-6) { dacc += fx(spill); }
     if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + max(e, 0.0)); }
+    if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in - nut_out, 0.0)); }
     flush_delta(g, c, dacc);
     if (l != 0u) { return; }
     pt.alive = 0u;
@@ -1288,6 +1320,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   flush_delta(g, c, dacc);
   if (l != 0u) { return; }
+  if (MINERAL) {
+    let ns = nslot(i);
+    act[ns] = max(act[ns] + nut_in - nut_out, 0.0);
+    act[ns + 1u] = mix(act[ns + 1u], nut_in, 0.01);
+  }
   if (NO_ECAP) { pt.energy = e; } else { pt.energy = min(e, p.div_min * 8.0); }
   pt.pos = pos;
   pt.vel = v;
@@ -1319,6 +1356,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   if (pt.alive == 0u || pt.age == 0u) { return; }
   if (((p.tick + i) % max(p.think_every, 1u)) != 0u) { return; }
   if (act[i * ACT] < 0.5 || pt.energy < p.div_min) { return; }
+  if (MINERAL && act[nslot(i)] < N_DIV) { return; }
   // Space is local: no room to divide where the grid cell is already full.
   if (p.crowd_max > 0.0) {
     let gi = vec2i(round(grid_of(pt.pos)));
@@ -1348,6 +1386,12 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   c.pos = pt.pos + vec2f(cos(ang), sin(ang)) * p.cell * 0.5;
   c.vel = pt.vel;
   c.energy = e * share;
+  if (MINERAL) {
+    let nl = act[nslot(i)] - N_DIV;
+    act[nslot(i)] = nl * (1.0 - share);
+    act[nslot(child)] = nl * share;
+    act[nslot(child) + 1u] = act[nslot(i) + 1u];
+  }
   c.age = 0u;
   c.alive = 1u;
   c.colour = pt.colour;
