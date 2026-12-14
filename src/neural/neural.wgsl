@@ -203,6 +203,9 @@ const MAX_HGT: u32 = 16384u;
 // fades as exp(-rate * age) at a heritable rate; it dies once the net has faded below AGE_DEATH_AT.
 override AGE_DEATH: bool = false;
 override AGE_DEATH_AT: f32 = 0.05;
+override CULL: f32 = 0.0;
+override STERIC: f32 = 0.0;
+override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
 // (-push/pull gene × the channel's gradient direction × tanh(written × push_scale × 5 × K)). The
 // writer gets a steering lever of its own, separate from eating; nothing else changes.
@@ -1353,6 +1356,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     let k = p.cohere * (p.cohere_bias + clamp(tr3.x, -2.0, 2.0));
     acc += k * clamp(vec2f(hx, hy) / (crowd + 2.0), vec2f(-1.0), vec2f(1.0));
   }
+  // Steric repulsion (--steric): a fixed, non-heritable push down the gradient of last tick's head count,
+  // averaged over STERIC_R squares, saturating. Gives bodies a packing density and a length scale.
+  if (STERIC > 0.0) {
+    let hc0 = p.res * p.res * F;
+    var sg = vec2f(0.0);
+    for (var d = 1; d <= STERIC_R; d++) {
+      sg.x += field[hc0 + cidx(gi.x + d, gi.y)] - field[hc0 + cidx(gi.x - d, gi.y)];
+      sg.y += field[hc0 + cidx(gi.x, gi.y + d)] - field[hc0 + cidx(gi.x, gi.y - d)];
+    }
+    sg /= f32(2 * STERIC_R);
+    acc -= STERIC * sg / (1.0 + length(sg));
+  }
   let al = length(acc);
   if (al > 1.0) { acc /= al; }
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
@@ -1395,6 +1410,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
   if (AGE_DEATH && g_dk < AGE_DEATH_AT) { old = true; }
+  // Extrinsic mortality: a fixed per-tick death chance no genome can evolve away (keeps generations turning over).
+  if (CULL > 0.0 && rnd(i * 0x632BE5ABu ^ p.tick * 0x9E3779B9u ^ p.seed * 0x7FEB352Du) < CULL) { old = true; }
   if (e <= 0.0 || old) {
     // What a dying cell still holds spills into the field along its aim.
     let spill = wdir * max(e, 0.0) * p.write_eff;

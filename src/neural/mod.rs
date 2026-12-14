@@ -278,6 +278,12 @@ pub struct Cfg {
     pub sky_sink: f32,
     /// --write-trail D: writes land D grid squares behind the cell along its velocity (Physarum trails).
     pub write_trail: f32,
+    /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
+    pub cull: f32,
+    /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
+    pub steric: f32,
+    /// steric radius in grid squares
+    pub steric_r: u32,
     pub share_evo: u32,
     pub share_bins: u32,
     pub spawn_e: f32,
@@ -413,6 +419,9 @@ impl Default for Cfg {
             kin_share: 0.0,
             sky_sink: 0.0,
             write_trail: 0.0,
+            cull: 0.0,
+            steric: 0.0,
+            steric_r: 1,
             share_evo: 0,
             share_bins: 8,
             spawn_e: 1.0,
@@ -641,6 +650,9 @@ impl Cfg {
             "kin_share" => self.kin_share = f()?,
             "sky_sink" => self.sky_sink = f()?,
             "write_trail" => self.write_trail = f()?,
+            "cull" => self.cull = f()?,
+            "steric" => self.steric = f()?,
+            "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
             "share_bins" => self.share_bins = u()?.max(1),
             "spawn_e" => self.spawn_e = f()?,
@@ -982,6 +994,9 @@ impl Engine {
             ("KIN_SHARE", cfg.kin_share as f64),
             ("SKY_SINK", cfg.sky_sink as f64),
             ("WRITE_TRAIL", cfg.write_trail as f64),
+            ("CULL", cfg.cull as f64),
+            ("STERIC", cfg.steric as f64),
+            ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
             ("SHARE_BINS", cfg.share_bins as f64),
             ("SHARE_PIPE", if cfg.share_evo == 2 { 1.0 } else { 0.0 }),
