@@ -276,6 +276,8 @@ pub struct Cfg {
     pub write_all: u32,
     pub kin_share: f32,
     pub sky_sink: f32,
+    /// --write-trail D: writes land D grid squares behind the cell along its velocity (Physarum trails).
+    pub write_trail: f32,
     pub share_evo: u32,
     pub share_bins: u32,
     pub spawn_e: f32,
@@ -336,7 +338,7 @@ pub struct Cfg {
     /// 2 = auto (on for --brain-width > 32, where it is 1.8-2.6x faster; off at 32, where it is slower), 1 = on, 0 = off
     pub coop: u32,
     /// the last `signals` channels are signals: sensed and pushed by, never eaten; writes go
-    /// there and cost `signal_cost` × the amount written (0 = off: writes move energy)
+    /// there and cost `signal_cost` Ã— the amount written (0 = off: writes move energy)
     pub signals: u32,
     pub signal_cost: f32,
     /// --signal-decay d: decay per tick of the signal channels (overrides the random draw; 0 = keep it)
@@ -410,6 +412,7 @@ impl Default for Cfg {
             write_all: 0,
             kin_share: 0.0,
             sky_sink: 0.0,
+            write_trail: 0.0,
             share_evo: 0,
             share_bins: 8,
             spawn_e: 1.0,
@@ -637,6 +640,7 @@ impl Cfg {
             "write_all" => self.write_all = u()?,
             "kin_share" => self.kin_share = f()?,
             "sky_sink" => self.sky_sink = f()?,
+            "write_trail" => self.write_trail = f()?,
             "share_evo" => self.share_evo = u()?,
             "share_bins" => self.share_bins = u()?.max(1),
             "spawn_e" => self.spawn_e = f()?,
@@ -977,6 +981,7 @@ impl Engine {
             ("WRITE_ALL", if cfg.write_all != 0 { 1.0 } else { 0.0 }),
             ("KIN_SHARE", cfg.kin_share as f64),
             ("SKY_SINK", cfg.sky_sink as f64),
+            ("WRITE_TRAIL", cfg.write_trail as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
             ("SHARE_BINS", cfg.share_bins as f64),
             ("SHARE_PIPE", if cfg.share_evo == 2 { 1.0 } else { 0.0 }),
@@ -2692,7 +2697,7 @@ impl ReplayWriter {
         let step = res / fres;
         for gy in 0..fres {
             for gx in 0..fres {
-                // average the field over the step×step block, coloured like render()'s background
+                // average the field over the stepÃ—step block, coloured like render()'s background
                 let mut a = [0.0f32; 3];
                 for sy in 0..step {
                     for sx in 0..step {
@@ -2736,8 +2741,8 @@ impl ReplayWriter {
 
 /// Particle-level recording for `tools/replay.html`. Little-endian:
 ///   header: b"ALR1", u32 version (1), u32 res, f32 cell_r, u32 field_res
-///   frame:  u32 tick, u32 n, field_res² × RGB u8 (field background),
-///           n × { u16 x, u16 y (0..65535 over -1..1), u8 r, g, b, u8 energy (0..2 → 0..255) }
+///   frame:  u32 tick, u32 n, field_resÂ² Ã— RGB u8 (field background),
+///           n Ã— { u16 x, u16 y (0..65535 over -1..1), u8 r, g, b, u8 energy (0..2 â†’ 0..255) }
 fn record_replay(eng: &mut Engine, out: &str) -> Result<()> {
     let cfg = eng.cfg.clone();
     let mut w = ReplayWriter::open(&cfg, out)?;

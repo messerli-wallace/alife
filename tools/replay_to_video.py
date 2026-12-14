@@ -121,10 +121,15 @@ def main():
         r = max(0.8, 0.5 * S / res * z)
         if a.dots == "small":
             r = 0.4
+        # cull to the view first: at zoom z only ~1/z^2 of the cells can land in it, and the disc loop below
+        # makes one full pass per stamp offset (r^2 of them), so this is most of the work at high zoom
+        k = int(np.ceil(r)) + 1
+        v = (px >= -k) & (px < S + k) & (py >= -k) & (py < S + k)
+        px, py, cv = px[v], py[v], col[v]
         for dx, dy in ([] if a.dots == "none" else disc(r)):
             X, Y = px + dx, py + dy
             m = (X >= 0) & (X < S) & (Y >= 0) & (Y < S)
-            img[Y[m], X[m]] = col[m]
+            img[Y[m], X[m]] = cv[m]
         im = Image.fromarray(img)
         ImageDraw.Draw(im).text((10, 8), f"tick {tick:,}" + (f"   {z:g}x" if z > 1 else ""),
                                 fill=(230, 230, 230), font=FONT)

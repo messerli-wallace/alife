@@ -361,6 +361,17 @@ fn put(g: vec2f, c: u32, amount: f32) {
 fn flush_delta(g: vec2f, c: u32, v: i32) {
   if (v != 0) { let i = vec2i(round(g)); atomicAdd(&delta[cidx(i.x, i.y) * F + c], v); }
 }
+// --write-trail D (Physarum-style trails, Jones 2010): a cell's writes land D grid squares behind it along its
+// velocity (D < 0: ahead), so a moving cell lays a line instead of a round cloud on its own square. A still cell
+// writes on its own square. Off (0) = bit-identical.
+override WRITE_TRAIL: f32 = 0.0;
+fn flush_trail(g: vec2f, vel: vec2f, c: u32, v: i32) {
+  if (v == 0) { return; }
+  let sp = length(vel);
+  var off = vec2f(0.0);
+  if (sp > 1e-6) { off = -vel / sp * WRITE_TRAIL; }
+  flush_delta(g + off, c, v);
+}
 
 fn pack(rgb: vec3f) -> u32 {
   let c = clamp(rgb, vec3f(0.0), vec3f(1.0)) * 255.0;
@@ -706,6 +717,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // This lane's field deposits/removals all go to one address (own square, channel c): sum them
   // here and add once at the end (integer sums, so the result is the same as separate atomics).
   var dacc = 0i;
+  var wacc = 0i;   // --write-trail: this lane's writes, deposited behind the cell instead of on its square
   let tr0 = unpack2x16float(gw(i, OFF_TRAIT));
   let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
   let range = 0.5 + sigm(tr0.x) * p.range_max;
@@ -1257,7 +1269,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     e -= amt;
     if (sa > 0.0) {
       let dep = sa * amt * p.write_eff;
-      if (dep > 1e-6) { dacc += fx(dep); }
+      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } }
     } else {
       let rem = min(-sa * amt, val * 0.5);
       if (rem > 1e-6) {
@@ -1283,13 +1295,13 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       var dep = aim * amt;
       if (!sig) { dep *= p.write_eff; }
       if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
-      if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
+      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * af * 100000.0)); }
     } else if (p.signals != 0u) {
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
-      if (sig && aim * amt > 1e-6) { dacc += fx(aim * amt); }
+      if (sig && aim * amt > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(aim * amt); } else { dacc += fx(aim * amt); } }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else {
       var amt = min(wamt * p.write_max, max(e, 0.0));
@@ -1297,7 +1309,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       e -= amt;
       var dep = aim * amt * p.write_eff;
       if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
-      if (dep > 1e-6) { dacc += fx(dep); wdep = dep; }
+      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     }
   }
@@ -1390,6 +1402,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + max(e, 0.0)); }
     if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in + nut_sh - nut_out, 0.0)); }
     flush_delta(g, c, dacc);
+    flush_trail(g, pt.vel, c, wacc);
     if (l != 0u) { return; }
     pt.alive = 0u;
     pt.age = 0u;
@@ -1399,6 +1412,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     return;
   }
   flush_delta(g, c, dacc);
+  flush_trail(g, pt.vel, c, wacc);
   if (l != 0u) { return; }
   if (MINERAL) {
     let ns = nslot(i);
