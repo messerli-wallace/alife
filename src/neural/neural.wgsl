@@ -204,6 +204,9 @@ const MAX_HGT: u32 = 16384u;
 override AGE_DEATH: bool = false;
 override AGE_DEATH_AT: f32 = 0.05;
 override CULL: f32 = 0.0;
+// --conserve: energy is conserved everywhere except the sun (source) and field decay (sink): absorption
+// losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
+override CONSERVE: bool = false;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
@@ -542,6 +545,21 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   for (var k = l; k < ACT; k += 64u) { act[slot * ACT + k] = 0.0; }
   if (l == 0u) {
     particles[slot] = random_particle(key);
+    if (CONSERVE) {
+      // A spawned cell's energy comes out of the field where it appears (up to half of what is there).
+      let gs = vec2i(round(grid_of(particles[slot].pos)));
+      let cs = cidx(gs.x, gs.y);
+      let nf = F - p.signals;
+      var have = 0.0;
+      for (var cc = 0u; cc < nf; cc++) { have += max(field[cs * F + cc], 0.0); }
+      let e0 = min(p.spawn_e, 0.5 * have);
+      particles[slot].energy = e0;
+      if (have > 1e-9) {
+        for (var cc = 0u; cc < nf; cc++) {
+          atomicAdd(&delta[cs * F + cc], fx(-e0 * max(field[cs * F + cc], 0.0) / have));
+        }
+      }
+    }
     if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
     atomicAdd(&stats[3], 1u);
   }
@@ -908,6 +926,20 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     workgroupBarrier();
   }
   let tot = s_red[0];
+  // --conserve: what a cell took from the field but did not turn into its own energy (and any energy a
+  // poison cost it) is not destroyed: it goes back into the field as waste, along the aim (below).
+  var cons_loss = 0.0;
+  if (CONSERVE) {
+    workgroupBarrier();
+    s_red[l] = vec4f(select(0.0, take, take > 1e-6 && !(MINERAL && c == MIN_CH)), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    cons_loss = max(s_red[0].x - tot.z, 0.0);
+    workgroupBarrier();
+  }
   var srcv = vec2f(0.0);
   if (SOURCES) {
     workgroupBarrier();
@@ -1405,7 +1437,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wdir = wx / s_red[0].x;
   }
   if (MINERAL && c == MIN_CH) { wdir = 0.0; }
-  let waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
+  var waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
+  if (CONSERVE) { waste = wdir * (cost + bal_lost * BAL_PASS + cons_loss); }
   if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
@@ -1489,6 +1522,13 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   if (jn >= MAX_JOBS) { return; }
   let share = act[i * ACT + 1u];
   pt.energy = e * (1.0 - share);
+  if (CONSERVE) {
+    // the cost of dividing (and of copy fidelity) is spent into the field here, spread over the food channels
+    let nf = F - p.signals;
+    let per = fx((p.div_cost + p.fid_cost * q) / f32(nf));
+    let gq = grid_of(pt.pos);
+    for (var cc = 0u; cc < nf; cc++) { flush_delta(gq, cc, per); }
+  }
   let sigma = p.mut_scale * exp2(-q);
 
   let r0 = pcg(i * 0x85EBCA6Bu ^ p.tick * 0xC2B2AE35u ^ p.seed);

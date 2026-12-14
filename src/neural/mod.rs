@@ -280,6 +280,8 @@ pub struct Cfg {
     pub write_trail: f32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
     pub cull: f32,
+    /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
+    pub conserve: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -420,6 +422,7 @@ impl Default for Cfg {
             sky_sink: 0.0,
             write_trail: 0.0,
             cull: 0.0,
+            conserve: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -651,6 +654,7 @@ impl Cfg {
             "sky_sink" => self.sky_sink = f()?,
             "write_trail" => self.write_trail = f()?,
             "cull" => self.cull = f()?,
+            "conserve" => self.conserve = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -995,6 +999,7 @@ impl Engine {
             ("SKY_SINK", cfg.sky_sink as f64),
             ("WRITE_TRAIL", cfg.write_trail as f64),
             ("CULL", cfg.cull as f64),
+            ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -2625,6 +2630,14 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 println!("  {}", eng.sources_line(&parts, &g));
             }
             let fld = eng.field();
+            {
+                // Energy ledger: what the cells hold + what the field holds on the food channels.
+                let sq = (cfg.res * cfg.res) as usize;
+                let nf = F - cfg.signals as usize;
+                let fe: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].max(0.0) as f64).sum::<f64>()).sum();
+                let ce: f64 = parts.iter().filter(|p| p.alive != 0).map(|p| p.energy.max(0.0) as f64).sum();
+                println!("  ledger: cells {:.1}  field {:.1}  total {:.1}", ce, fe, ce + fe);
+            }
             {
                 let cells = fld.len() / F;
                 let mut mean = [0f32; F];
