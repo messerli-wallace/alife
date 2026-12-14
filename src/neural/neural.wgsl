@@ -1052,7 +1052,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       let lh = tr1.y * 6.2831853;
       let lc = vec3f(0.5) + 0.5 * vec3f(cos(lh), cos(lh - 2.094), cos(lh + 2.094));
       let bright = 0.55 + 0.45 * clamp(e / p.div_min, 0.0, 1.0);
-      if (p.colour_mode == 6u) {
+      if (p.colour_mode == 7u && SOURCES) {
+        // Colour = what the cell does (needs --sources): red = lives by biting, green = by sun, yellow = by what
+        // cells wrote or excreted, blue = writing now (enzyme makers). Grey = no income yet.
+        let sb = p.n * ACT + i * 4u;
+        let inc = max(vec3f(act[sb], act[sb + 1u], act[sb + 2u]), vec3f(0.0));
+        let it = inc.x + inc.y + inc.z;
+        var ac = vec3f(0.35);
+        if (it > 1e-7) { ac = (inc.z * vec3f(1.0, 0.1, 0.1) + inc.x * vec3f(0.15, 0.85, 0.2) + inc.y * vec3f(0.95, 0.85, 0.1)) / it; }
+        let wr = select(0.0, clamp(wamt * 4.0, 0.0, 1.0), wgate > 0.5);
+        ac = mix(ac, vec3f(0.2, 0.45, 1.0), wr);
+        pt.colour = pack(ac * bright);
+      } else if (p.colour_mode == 6u) {
         pt.colour = pack(clamp(vec3f(0.5) + gz * 0.25, vec3f(0.0), vec3f(1.0)) * bright);
       } else if (p.colour_mode == 4u || p.colour_mode == 5u) {
         // With predation, biting is behaviour too: hard biters turn red.
