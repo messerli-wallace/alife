@@ -207,6 +207,7 @@ override CULL: f32 = 0.0;
 // --conserve: energy is conserved everywhere except the sun (source) and field decay (sink): absorption
 // losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
 override CONSERVE: bool = false;
+override STORE_LEAK: f32 = 0.0;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
@@ -1417,7 +1418,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
-  let cost = p.upkeep + p.brain_cost * f32(units) + p.move_cost * dot(v, v);
+  var cost = p.upkeep + p.brain_cost * f32(units) + p.move_cost * dot(v, v);
+  // --store-leak k: holding energy costs energy (a fraction k of the store per tick, like heat loss), so hoarding
+  // has a price. Under --conserve it goes back to the field, where decay is the sink.
+  if (STORE_LEAK > 0.0) { cost += STORE_LEAK * max(e, 0.0); }
   e -= cost;
   // Everything spent goes back into the field (a share of it), along the aim:
   // every living cell is a source that others can eat, follow or avoid.

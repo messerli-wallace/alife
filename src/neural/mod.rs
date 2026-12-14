@@ -282,6 +282,8 @@ pub struct Cfg {
     pub cull: f32,
     /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
     pub conserve: f32,
+    /// fraction of a cell's stored energy it loses per tick (heat); 0 = off
+    pub store_leak: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -423,6 +425,7 @@ impl Default for Cfg {
             write_trail: 0.0,
             cull: 0.0,
             conserve: 0.0,
+            store_leak: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -655,6 +658,7 @@ impl Cfg {
             "write_trail" => self.write_trail = f()?,
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
+            "store_leak" => self.store_leak = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1000,6 +1004,7 @@ impl Engine {
             ("WRITE_TRAIL", cfg.write_trail as f64),
             ("CULL", cfg.cull as f64),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
+            ("STORE_LEAK", cfg.store_leak as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
