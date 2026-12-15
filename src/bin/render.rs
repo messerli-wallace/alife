@@ -8,7 +8,10 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+#[cfg(windows)]
 const FFMPEG: &str = r"ffmpeg";
+#[cfg(not(windows))]
+const FFMPEG: &str = "ffmpeg";
 
 struct Frame {
     tick: u32,
@@ -323,8 +326,10 @@ fn main() -> anyhow::Result<()> {
                     let seam = 0.5 * (r2 - r1);
                     let outer = vr - r1;
                     let edge = seam.min(outer);
-                    let shade = (0.30 + 0.70 * (edge / 1.35).clamp(0.0, 1.0)) as f32;
-                    let alpha = (outer / 1.2).clamp(0.0, 1.0);
+                    let sw = (vr * 0.28).clamp(0.45, 1.35);
+                    let aa = (vr * 0.22).clamp(0.40, 1.20);
+                    let shade = (0.30 + 0.70 * (edge / sw).clamp(0.0, 1.0)) as f32;
+                    let alpha = (outer / aa).clamp(0.0, 1.0);
                     let o2 = idx * 3;
                     for c in 0..3 {
                         let cell_v = vc[idx][c] as f32 * shade;

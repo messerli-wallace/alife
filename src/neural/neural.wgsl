@@ -709,6 +709,14 @@ override WASTE_NONSELF: bool = false;
 // --res-layers 1: deeper layers act as residual refinements (s_h[u] = clamp(s_h[u] + 0.5 * hv, -1, 1)),
 // so mutating n2/n3 from 0 -> 1+ smoothly refines an evolved L0 policy instead of zeroing out untouched units.
 override RES_LAYERS: bool = false;
+// --aim-signed 1: sharp dual-channel signed write (deposit 0.5*amt into top aim channel, dig 0.5*amt from lowest
+// aim channel, feeding signed wdep into --recoil) so cells actively carve dark moats/basins and seesaw in them.
+override AIM_SIGNED: bool = false;
+// --field-force-val 1: scale FIELD_FORCE by relative gradient * local value presence so empty noise channels don't jitter.
+override FF_VAL: bool = false;
+// --div-free 1: race-free compacted free list for division child slots (reclaims every dead slot immediately even at 99.9% cap).
+override DIV_FREE: bool = false;
+override FREE_OFF: u32 = 0u;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -1022,7 +1030,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (FIELD_FORCE != 0.0) {
     let fl = length(vec2f(gx, gy));
     if (fl > 1e-12) {
-      push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * tanh(fl / (2.0 * rr) * p.push_scale);
+      if (FF_VAL) {
+        let fm = tanh(fl / (2.0 * rr) / (val + p.floor) * 2.0) * tanh(max(val, 0.0) / (p.floor * 2.0));
+        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * fm;
+      } else {
+        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * tanh(fl / (2.0 * rr) * p.push_scale);
+      }
     }
   }
   // w: food from the first half minus food from the second (only with --balance)
@@ -1167,6 +1180,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var wgate = act[i * ACT + 2u];
   var wamt = act[i * ACT + 3u];
   var aim = act[i * ACT + 4u + c];
+  var dig_aim = 0.0;
   if (think) {
     s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
     s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * 0.25);
@@ -1264,6 +1278,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       }
       aim = select(0.0, 1.0, c == best);
       workgroupBarrier();
+    }
+    if (AIM_SIGNED) {
+      var worst = 0u; var wv = 1e30;
+      for (var k = 0u; k < F; k++) {
+        if (p.signals != 0u && k >= F - p.signals) { continue; }
+        if (s_o[4u + k] < wv) { wv = s_o[4u + k]; worst = k; }
+      }
+      dig_aim = select(0.0, 1.0, c == worst);
     }
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
@@ -1499,6 +1521,15 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       e -= amt * p.signal_cost;
       if (sig && aim * amt > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(aim * amt); } else { dacc += fx(aim * amt); } }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+    } else if (AIM_SIGNED) {
+      var amt = min(wamt * p.write_max, max(e, 0.0));
+      if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
+      e -= amt;
+      let dep = aim * (0.5 * amt) * p.write_eff;
+      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
+      let rem = min(dig_aim * (0.5 * amt), max(val, 0.0) * 0.5);
+      if (rem > 1e-6) { dacc += fx(-rem); wdep -= rem; atomicAdd(&stats[12], u32(rem * 100000.0)); }
+      if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else {
       var amt = min(wamt * p.write_max, max(e, 0.0));
       if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
@@ -1524,7 +1555,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (RECOIL) {
     var rp = vec2f(0.0);
     let gl = length(vec2f(gx, gy));
-    if (wdep > 0.0 && gl > 1e-12) {
+    if (AIM_SIGNED) {
+      if (abs(wdep) > 0.0 && gl > 1e-12) {
+        rp = -select(pv.x, pv.y, odd) * (vec2f(gx, gy) / gl) * tanh(wdep * p.push_scale * 5.0 * RECOIL_K);
+      }
+    } else if (wdep > 0.0 && gl > 1e-12) {
       rp = -select(pv.x, pv.y, odd) * (vec2f(gx, gy) / gl) * tanh(wdep * p.push_scale * 5.0 * RECOIL_K);
     }
     workgroupBarrier();
@@ -1664,9 +1699,24 @@ fn mutate(v: f32, key: u32, sigma: f32) -> f32 {
 }
 
 @compute @workgroup_size(64)
-fn divide(@builtin(global_invocation_id) gid: vec3u) {
+fn free_collect(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.n) { return; }
+  if (particles[i].alive == 0u) {
+    if (SPAWN_RESERVE > 0u && i >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
+    let idx = atomicAdd(&jobs[FREE_OFF], 1u);
+    atomicStore(&jobs[FREE_OFF + 2u + idx], i);
+  }
+}
+
+@compute @workgroup_size(64)
+fn divide(@builtin(global_invocation_id) gid: vec3u) {
+  var i = gid.x;
+  if (i >= p.n) { return; }
+  if (DIV_FREE) {
+    let perm = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
+    i = (i + perm) % p.n;
+  }
   var pt = particles[i];
   // age 0 = dead or born this tick (its genome may be mid-copy).
   if (pt.alive == 0u || pt.age == 0u) { return; }
@@ -1678,17 +1728,29 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     let gi = vec2i(round(grid_of(pt.pos)));
     if (field[p.res * p.res * F + cidx(gi.x, gi.y)] >= p.crowd_max) { return; }
   }
-  var k = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
-  if (k == 0u) { k = 1u; }
-  let child = (i + k) % p.n;
-  if (particles[child].alive != 0u) { return; }
-  if (SPAWN_RESERVE > 0u && child >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
-
-  // Copy fidelity: mutation scale 2^-q, and q costs energy at every division.
-  let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
-  let q = clamp(tr1.x, 0.0, 8.0);
-  let e = pt.energy - p.div_cost - p.fid_cost * q - CORPSE;
-  if (e <= 0.0) { return; }
+  var child: u32;
+  var q: f32;
+  var e: f32;
+  if (DIV_FREE) {
+    let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
+    q = clamp(tr1.x, 0.0, 8.0);
+    e = pt.energy - p.div_cost - p.fid_cost * q - CORPSE;
+    if (e <= 0.0) { return; }
+    let fslot = atomicAdd(&jobs[FREE_OFF + 1u], 1u);
+    if (fslot >= atomicLoad(&jobs[FREE_OFF])) { return; }
+    child = atomicLoad(&jobs[FREE_OFF + 2u + fslot]);
+  } else {
+    var k = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
+    if (k == 0u) { k = 1u; }
+    child = (i + k) % p.n;
+    if (particles[child].alive != 0u) { return; }
+    if (SPAWN_RESERVE > 0u && child >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
+    // Copy fidelity: mutation scale 2^-q, and q costs energy at every division.
+    let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
+    q = clamp(tr1.x, 0.0, 8.0);
+    e = pt.energy - p.div_cost - p.fid_cost * q - CORPSE;
+    if (e <= 0.0) { return; }
+  }
   // Room in this tick's job list? (16k divisions per tick; beyond that, wait a tick.)
   let jn = atomicAdd(&jobs[0], 1u);
   if (jn >= MAX_JOBS) { return; }

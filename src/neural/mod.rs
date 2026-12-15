@@ -308,6 +308,12 @@ pub struct Cfg {
     pub sun_decay: f32,
     /// 1 = deeper layers act as residual refinements so adding depth from --mlp-start doesn't wipe out L0
     pub res_layers: f32,
+    /// 1 = sharp dual-channel signed write (deposit top aim, dig lowest aim, signed recoil)
+    pub aim_signed: f32,
+    /// 1 = scale --field-force by relative gradient * local value presence
+    pub field_force_val: f32,
+    /// 1 = compacted free-list slot allocation for division (reclaims every dead slot even at 99.9% cap)
+    pub div_free: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -462,6 +468,9 @@ impl Default for Cfg {
             mlp_start: 0.0,
             sun_decay: 0.0,
             res_layers: 0.0,
+            aim_signed: 0.0,
+            field_force_val: 0.0,
+            div_free: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -707,6 +716,9 @@ impl Cfg {
             "mlp_start" => self.mlp_start = f()?,
             "sun_decay" => self.sun_decay = f()?,
             "res_layers" => self.res_layers = f()?,
+            "aim_signed" => self.aim_signed = f()?,
+            "field_force_val" => self.field_force_val = f()?,
+            "div_free" => self.div_free = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -858,6 +870,8 @@ pub struct Engine {
     p_hgt_copy: wgpu::ComputePipeline,
     p_merge_pick: wgpu::ComputePipeline,
     p_merge_copy: wgpu::ComputePipeline,
+    p_free: wgpu::ComputePipeline,
+    free_off: u64,
     /// colour mode 6: population mean (row 0) and 1/sd (row 1) of the genome projection
     gnorm: [[f32; 4]; 2],
 }
@@ -952,7 +966,10 @@ impl Engine {
         let hgt_don = 4 + 16384 * 4 + 16384 * 3;
         // merging (--merge): receiver keys after the donor keys, then 2 words per merge job
         let mrg_jobs = hgt_don + 2 * cells;
-        let jobs = storage_init(device, queue, "jobs", &[], (if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 }) * 4);
+        let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 };
+        let free_off = jobs_base;
+        let jobs_words = if cfg.div_free != 0.0 { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
+        let jobs = storage_init(device, queue, "jobs", &[], jobs_words * 4);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("neural-params"),
             size: std::mem::size_of::<Params>() as u64,
@@ -1071,6 +1088,10 @@ impl Engine {
             ("SUN_DECAY", cfg.sun_decay as f64),
             ("WASTE_NONSELF", if cfg.waste_mode == 2 { 1.0 } else { 0.0 }),
             ("RES_LAYERS", if cfg.res_layers != 0.0 { 1.0 } else { 0.0 }),
+            ("AIM_SIGNED", if cfg.aim_signed != 0.0 { 1.0 } else { 0.0 }),
+            ("FF_VAL", if cfg.field_force_val != 0.0 { 1.0 } else { 0.0 }),
+            ("DIV_FREE", if cfg.div_free != 0.0 { 1.0 } else { 0.0 }),
+            ("FREE_OFF", free_off as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1107,6 +1128,7 @@ impl Engine {
         let p_hgt_copy = mk("hgt_copy");
         let p_merge_pick = mk("merge_pick");
         let p_merge_copy = mk("merge_copy");
+        let p_free = mk("free_collect");
         let world = World::new(&cfg);
         let mut eng = Self {
             gpu,
@@ -1137,6 +1159,8 @@ impl Engine {
             p_hgt_copy,
             p_merge_pick,
             p_merge_copy,
+            p_free,
+            free_off,
             gnorm: [[0.0; 4], [1.0, 1.0, 1.0, 0.0]],
         };
         if let Some(path) = eng.cfg.load.clone() {
@@ -1314,6 +1338,9 @@ impl Engine {
         };
         enc.clear_buffer(&self.stats, 0, None);
         enc.clear_buffer(&self.jobs, 0, Some(16));
+        if self.cfg.div_free != 0.0 {
+            enc.clear_buffer(&self.jobs, self.free_off * 4, Some(8));
+        }
         if self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
             // donor (and merge receiver) keys, one per grid square
             let cells = self.cfg.res as u64 * self.cfg.res as u64;
@@ -1350,6 +1377,12 @@ impl Engine {
             pass.set_pipeline(&self.p_agents);
             // One workgroup per slot (the shader's index is y * 65535 + x).
             pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+        }
+        if self.cfg.div_free != 0.0 {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("free_collect"), timestamp_writes: None });
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_pipeline(&self.p_free);
+            pass.dispatch_workgroups(self.cfg.n_max.div_ceil(64), 1, 1);
         }
         {
             let mut pass = enc.begin_compute_pass(&desc(3));
