@@ -717,6 +717,10 @@ override FF_VAL: bool = false;
 // --div-free 1: race-free compacted free list for division child slots (reclaims every dead slot immediately even at 99.9% cap).
 override DIV_FREE: bool = false;
 override FREE_OFF: u32 = 0u;
+// --poison-leak L (>0): minimum passive exposure to cell-emitted poison/heat channels (evc < 0, c >= SUN_CH) even
+// when the NN closes its absorb gate, so organisms emitting heat genuinely burn/repel non-immune competitors and carve
+// sharp dark moats while NN softmax gates still freely choose which food channels (evc > 0) and sun channels to eat.
+override POISON_LEAK: f32 = 0.0;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -930,7 +934,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   let take0 = take;   // before the gate (for --steer-probe)
   var ag = 1.0;
-  if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c] * gate_scale(i); take *= ag; }
+  if (p.absorb_ctl != 0.0) {
+    ag = act[i * ACT + 36u + c] * gate_scale(i);
+    if (POISON_LEAK > 0.0 && evc < 0.0 && c >= SUN_CH) { ag = max(ag, POISON_LEAK); }
+    take *= ag;
+  }
   // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
   // added up what every cell here wants from this channel this tick, so each gets its share of
   // at most half of what the grid cell holds: cells compete only through the field.

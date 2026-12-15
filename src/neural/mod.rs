@@ -314,6 +314,8 @@ pub struct Cfg {
     pub field_force_val: f32,
     /// 1 = compacted free-list slot allocation for division (reclaims every dead slot even at 99.9% cap)
     pub div_free: f32,
+    /// > 0: minimum passive exposure to poison/heat channels (evc < 0) even when NN closes absorb gate
+    pub poison_leak: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -471,6 +473,7 @@ impl Default for Cfg {
             aim_signed: 0.0,
             field_force_val: 0.0,
             div_free: 0.0,
+            poison_leak: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -719,6 +722,7 @@ impl Cfg {
             "aim_signed" => self.aim_signed = f()?,
             "field_force_val" => self.field_force_val = f()?,
             "div_free" => self.div_free = f()?,
+            "poison_leak" => self.poison_leak = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1092,6 +1096,7 @@ impl Engine {
             ("FF_VAL", if cfg.field_force_val != 0.0 { 1.0 } else { 0.0 }),
             ("DIV_FREE", if cfg.div_free != 0.0 { 1.0 } else { 0.0 }),
             ("FREE_OFF", free_off as f64),
+            ("POISON_LEAK", cfg.poison_leak as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
