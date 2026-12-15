@@ -296,6 +296,12 @@ pub struct Cfg {
     pub gate_budget: f32,
     /// with --absorb-r: the absorb gate scales the capped take, not the request
     pub gate_after: f32,
+    /// softmax absorb gates: sum to at most G (with a 0-logit shut option), capped at 1 per channel (0 = off)
+    pub gate_softmax: f32,
+    /// scales every layer's recurrence gate (0 = feedforward MLP, 1 = default)
+    pub rec_scale: f32,
+    /// 1 = deposit field deltas bilinearly onto the 4 surrounding grid squares (eliminates grid snapping)
+    pub write_bilinear: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -444,6 +450,9 @@ impl Default for Cfg {
             fade_once: 0.0,
             gate_budget: 0.0,
             gate_after: 0.0,
+            gate_softmax: 0.0,
+            rec_scale: 1.0,
+            write_bilinear: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -683,6 +692,9 @@ impl Cfg {
             "fade_once" => self.fade_once = f()?,
             "gate_budget" => self.gate_budget = f()?,
             "gate_after" => self.gate_after = f()?,
+            "gate_softmax" => self.gate_softmax = f()?,
+            "rec_scale" => self.rec_scale = f()?,
+            "write_bilinear" => self.write_bilinear = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1040,6 +1052,9 @@ impl Engine {
             ("FADE_ONCE", if cfg.fade_once != 0.0 { 1.0 } else { 0.0 }),
             ("GATE_BUDGET", cfg.gate_budget as f64),
             ("GATE_AFTER", if cfg.gate_after != 0.0 { 1.0 } else { 0.0 }),
+            ("GATE_SOFTMAX", cfg.gate_softmax as f64),
+            ("REC_SCALE", cfg.rec_scale as f64),
+            ("WRITE_BILINEAR", if cfg.write_bilinear != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),

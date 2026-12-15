@@ -368,8 +368,25 @@ fn put(g: vec2f, c: u32, amount: f32) {
   atomicAdd(&delta[cidx(i.x, i.y) * F + c], fx(amount));
 }
 
+override WRITE_BILINEAR: bool = false;
 fn flush_delta(g: vec2f, c: u32, v: i32) {
-  if (v != 0) { let i = vec2i(round(g)); atomicAdd(&delta[cidx(i.x, i.y) * F + c], v); }
+  if (v == 0) { return; }
+  if (WRITE_BILINEAR) {
+    let i = vec2i(floor(g));
+    let f = g - floor(g);
+    let fv = f32(v);
+    let v00 = i32(round(fv * (1.0 - f.x) * (1.0 - f.y)));
+    let v10 = i32(round(fv * f.x * (1.0 - f.y)));
+    let v01 = i32(round(fv * (1.0 - f.x) * f.y));
+    let v11 = v - v00 - v10 - v01;
+    if (v00 != 0) { atomicAdd(&delta[cidx(i.x, i.y) * F + c], v00); }
+    if (v10 != 0) { atomicAdd(&delta[cidx(i.x + 1, i.y) * F + c], v10); }
+    if (v01 != 0) { atomicAdd(&delta[cidx(i.x, i.y + 1) * F + c], v01); }
+    if (v11 != 0) { atomicAdd(&delta[cidx(i.x + 1, i.y + 1) * F + c], v11); }
+    return;
+  }
+  let i = vec2i(round(g));
+  atomicAdd(&delta[cidx(i.x, i.y) * F + c], v);
 }
 // --write-trail D (Physarum-style trails, Jones 2010): a cell's writes land D grid squares behind it along its
 // velocity (D < 0: ahead), so a moving cell lays a line instead of a round cloud on its own square. A still cell
@@ -670,6 +687,11 @@ override FADE_ONCE: bool = false;
 // plentiful where it is. That gives reacting to place a payoff (a fixed diet is optimal without it). 0 = off.
 override GATE_BUDGET: f32 = 0.0;
 override GATE_AFTER: bool = false;
+// --gate-softmax G: absorb gates compete through a softmax (with a 0-logit "shut" option), scaled by G and
+// capped at 1 per channel (symmetric with the aim unit vector). 0 = off (independent sigmoids).
+override GATE_SOFTMAX: f32 = 0.0;
+// --rec-scale R: scales every layer's recurrence gate (0 = pure feedforward MLP, 1 = default/unchanged).
+override REC_SCALE: f32 = 1.0;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -780,8 +802,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // recurrence gates; a zero genome gives 1, i.e. the v1 brain
   var g1 = 1.0;
   if (p.max_layers >= 2u) { g1 = clamp(1.0 + t2a.y, 0.0, 1.0); }
-  let g2 = clamp(1.0 + t2b.y, 0.0, 1.0);
-  let g3 = clamp(1.0 + t2c.x, 0.0, 1.0);
+  var g2 = clamp(1.0 + t2b.y, 0.0, 1.0);
+  var g3 = clamp(1.0 + t2c.x, 0.0, 1.0);
+  if (REC_SCALE != 1.0) { g1 *= REC_SCALE; g2 *= REC_SCALE; g3 *= REC_SCALE; }
   let units = h_act + n2 + n3;
   // Evolved ageing: rate = age_rate * sigm(logit) per tick; the net fades as exp(-rate * age).
   if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age)); }
@@ -1212,12 +1235,24 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
     // lineages keep their own gate values but nothing responds to the moment.
     if (p.absorb_ctl != 0.0 && (p.gate_static == 0.0 || pt.age < 4u)) {
+      var gq = 0.0;
       if (COOP) {
-        var gq = 0.0;
         for (var q = 0u; q < F; q++) { let v = coop_row(i, c, OFF_ABS + q * L2W); if (c == q) { gq = v; } }
-        act[i * ACT + 36u + c] = sigm(gq);
       } else {
-        act[i * ACT + 36u + c] = sigm(out_row(i, OFF_ABS + c * L2W));
+        gq = out_row(i, OFF_ABS + c * L2W);
+      }
+      if (GATE_SOFTMAX > 0.0) {
+        workgroupBarrier();
+        s_red[l] = vec4f(gq, 0.0, 0.0, 0.0);
+        workgroupBarrier();
+        var ms = 0.0;
+        for (var k = 0u; k < F; k++) { ms = max(ms, s_red[k].x); }
+        var zs = exp(-ms);
+        for (var k = 0u; k < F; k++) { zs += exp(s_red[k].x - ms); }
+        act[i * ACT + 36u + c] = min(1.0, GATE_SOFTMAX * exp(gq - ms) / zs);
+        workgroupBarrier();
+      } else {
+        act[i * ACT + 36u + c] = sigm(gq);
       }
     }
     // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
@@ -1225,28 +1260,45 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     var behc = vec3f(0.5);
     var intake = 0.0;
     if (p.colour_mode == 4u || p.colour_mode == 5u) {
-      let sb = vec2f(f32(pcg(c * 0x27D4EB2Fu + 5u) & 1u), f32(pcg(c * 0x165667B1u + 7u) & 1u)) * 2.0 - 1.0;
-      var gv = act[i * ACT + 36u + c] - 0.5;
-      // Colour mode 5: colour = what the cell actually took in this tick (its diet in context),
-      // so two cells of one lineage look different if one sits where other food arrives.
-      if (p.colour_mode == 5u) {
-        workgroupBarrier(); s_red[l] = vec4f(take, 0.0, 0.0, 0.0); workgroupBarrier();
-        for (var s = 16u; s > 0u; s = s >> 1u) { if (l < s) { s_red[l] += s_red[l + s]; } workgroupBarrier(); }
-        gv = take / max(s_red[0].x, 1e-9) - 1.0 / f32(F);
-        intake = s_red[0].x;
-      }
-      workgroupBarrier();
-      s_red[l] = vec4f(sb * gv, abs(gv), 0.0);
-      workgroupBarrier();
-      for (var s = 16u; s > 0u; s = s >> 1u) {
-        if (l < s) { s_red[l] += s_red[l + s]; }
+      if (GATE_SOFTMAX > 0.0 && p.colour_mode == 4u) {
+        let hc = f32(pcg(c * 0x632BE5ABu) & 1023u) / 1023.0 * 6.2831853;
+        let gv = act[i * ACT + 36u + c];
+        workgroupBarrier();
+        s_red[l] = vec4f(cos(hc) * gv, sin(hc) * gv, abs(gv), 0.0);
+        workgroupBarrier();
+        for (var s = 16u; s > 0u; s = s >> 1u) {
+          if (l < s) { s_red[l] += s_red[l + s]; }
+          workgroupBarrier();
+        }
+        let pr = s_red[0].xy;
+        let hue = atan2(pr.y, pr.x);
+        let sat = clamp(length(pr) / max(s_red[0].z, 1e-6), 0.15, 1.0);
+        behc = mix(vec3f(0.6), vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094)), sat);
+        workgroupBarrier();
+      } else {
+        let sb = vec2f(f32(pcg(c * 0x27D4EB2Fu + 5u) & 1u), f32(pcg(c * 0x165667B1u + 7u) & 1u)) * 2.0 - 1.0;
+        var gv = act[i * ACT + 36u + c] - 0.5;
+        // Colour mode 5: colour = what the cell actually took in this tick (its diet in context),
+        // so two cells of one lineage look different if one sits where other food arrives.
+        if (p.colour_mode == 5u) {
+          workgroupBarrier(); s_red[l] = vec4f(take, 0.0, 0.0, 0.0); workgroupBarrier();
+          for (var s = 16u; s > 0u; s = s >> 1u) { if (l < s) { s_red[l] += s_red[l + s]; } workgroupBarrier(); }
+          gv = take / max(s_red[0].x, 1e-9) - 1.0 / f32(F);
+          intake = s_red[0].x;
+        }
+        workgroupBarrier();
+        s_red[l] = vec4f(sb * gv, abs(gv), 0.0);
+        workgroupBarrier();
+        for (var s = 16u; s > 0u; s = s >> 1u) {
+          if (l < s) { s_red[l] += s_red[l + s]; }
+          workgroupBarrier();
+        }
+        let pr = s_red[0].xy;
+        let hue = atan2(pr.y, pr.x);
+        let sat = clamp(length(pr) / max(s_red[0].z, 1e-6) * 2.5, 0.15, 1.0);
+        behc = mix(vec3f(0.6), vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094)), sat);
         workgroupBarrier();
       }
-      let pr = s_red[0].xy;
-      let hue = atan2(pr.y, pr.x);
-      let sat = clamp(length(pr) / max(s_red[0].z, 1e-6) * 2.5, 0.15, 1.0);
-      behc = mix(vec3f(0.6), vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094)), sat);
-      workgroupBarrier();
     }
     // Colour mode 6 (Fraser: "projection of genome ... normalised Vs the population"): the whole
     // genome projected by fixed random signs onto 3 axes, then z-scored against the population
