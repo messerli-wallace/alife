@@ -1065,6 +1065,7 @@ impl Engine {
             ("WRITE_BILINEAR", if cfg.write_bilinear != 0.0 { 1.0 } else { 0.0 }),
             ("MLP_START", if cfg.mlp_start != 0.0 { 1.0 } else { 0.0 }),
             ("SUN_DECAY", cfg.sun_decay as f64),
+            ("WASTE_NONSELF", if cfg.waste_mode == 2 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1234,7 +1235,7 @@ impl Engine {
             rate_min: c.rate_min,
             aim_gain: c.aim_gain,
             colour_mode: c.colour_mode,
-            waste_mode: c.waste_mode,
+            waste_mode: if c.waste_mode == 1 { 1 } else { 0 },
             phys: c.phys,
             poison_gain: c.poison_gain,
             crowd_max: c.crowd_max,
@@ -2149,7 +2150,7 @@ impl Engine {
                 bucket.entry(cell(&parts[s])).or_default().push(s);
             }
         }
-        let wm = self.cfg.waste_mode != 0;
+        let wm = self.cfg.waste_mode == 1;
         let ag = self.cfg.aim_gain;
         // What particle o puts into the field: its aim, or in waste_mode its waste.
         let out_dir = |o: usize| -> [f32; F] {

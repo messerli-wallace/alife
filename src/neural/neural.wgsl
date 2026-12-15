@@ -702,6 +702,10 @@ override MLP_START: bool = false;
 // --sun-decay K: separate decay rate for sun channels (c < SUN_CH) so abandoned sun patches empty cleanly
 // for sensory switching while cell-emitted channels (c >= SUN_CH) can use slower decay to build persistent domains. 0 = off.
 override SUN_DECAY: f32 = 0.0;
+// --waste-mode 2 (WASTE_NONSELF): sharp single-channel aim (like --aim-hard 1) restricted to channels the cell
+// CANNOT eat (evc <= 0). Prevents self-recycling monoliths while keeping bold, concentrated single-channel domains
+// for obligate multi-species symbiosis and membranes.
+override WASTE_NONSELF: bool = false;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -1238,6 +1242,19 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         if (s_o[4u + k] > bv) { bv = s_o[4u + k]; best = k; }
       }
       aim = select(0.0, 1.0, c == best);
+    }
+    if (WASTE_NONSELF) {
+      workgroupBarrier();
+      s_red[l] = vec4f(evc, 0.0, 0.0, 0.0);
+      workgroupBarrier();
+      var best = 0u; var bv = -1e30;
+      for (var k = 0u; k < F; k++) {
+        if (p.signals != 0u && k >= F - p.signals) { continue; }
+        if (s_red[k].x > 0.0) { continue; }
+        if (s_o[4u + k] > bv) { bv = s_o[4u + k]; best = k; }
+      }
+      aim = select(0.0, 1.0, c == best);
+      workgroupBarrier();
     }
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
