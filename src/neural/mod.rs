@@ -290,6 +290,8 @@ pub struct Cfg {
     pub absorb_r: u32,
     /// emit/write into one channel only (argmax of the aim logits)
     pub aim_hard: f32,
+    /// ageing fade on outputs only, not compounded through hidden layers
+    pub fade_once: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -435,6 +437,7 @@ impl Default for Cfg {
             push_grad: 0.0,
             absorb_r: 0,
             aim_hard: 0.0,
+            fade_once: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -671,6 +674,7 @@ impl Cfg {
             "push_grad" => self.push_grad = f()?,
             "absorb_r" => self.absorb_r = f()? as u32,
             "aim_hard" => self.aim_hard = f()?,
+            "fade_once" => self.fade_once = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1025,6 +1029,7 @@ impl Engine {
             ("PUSH_GRAD", cfg.push_grad as f64),
             ("ABSORB_R", cfg.absorb_r as f64),
             ("AIM_HARD", if cfg.aim_hard != 0.0 { 1.0 } else { 0.0 }),
+            ("FADE_ONCE", if cfg.fade_once != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1507,6 +1512,32 @@ impl Engine {
 
     pub fn particles(&self) -> Vec<Particle> {
         bytemuck::cast_slice(&self.read(&self.particles)).to_vec()
+    }
+
+    /// Brain activity: mean |hidden unit| per layer over live cells, and the share of units near zero (<0.05).
+    pub fn brain_activity(&self, parts: &[Particle]) -> Vec<(f32, f32)> {
+        let hid: Vec<f32> = bytemuck::cast_slice(&self.read(&self.hidden)).to_vec();
+        let h = self.lay.h as usize;
+        let nl = NL as usize;
+        (0..nl)
+            .map(|l| {
+                let (mut s, mut z, mut n) = (0.0f64, 0usize, 0usize);
+                for (i, p) in parts.iter().enumerate() {
+                    if p.alive == 0 {
+                        continue;
+                    }
+                    for u in 0..h {
+                        let v = hid[(i * nl + l) * h + u].abs();
+                        s += v as f64;
+                        if v < 0.05 {
+                            z += 1;
+                        }
+                        n += 1;
+                    }
+                }
+                ((s / n.max(1) as f64) as f32, z as f32 / n.max(1) as f32)
+            })
+            .collect()
     }
 
     pub fn field(&self) -> Vec<f32> {
@@ -2666,6 +2697,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let ce: f64 = parts.iter().filter(|p| p.alive != 0).map(|p| p.energy.max(0.0) as f64).sum();
                 let neg: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].min(0.0) as f64).sum::<f64>()).sum();
                 println!("  ledger: cells {:.1}  field {:.1}  total {:.1}  negative field {:.1}", ce, fe, ce + fe, neg);
+                let ba = eng.brain_activity(&parts);
+                println!("  brain: {}", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));
             }
             {
                 let cells = fld.len() / F;

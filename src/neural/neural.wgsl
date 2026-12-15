@@ -662,6 +662,10 @@ var<workgroup> s_nut: f32;
 // Ageing (--age-rate): every net weight of a cell has decayed by exp(-rate * age). Scaling all
 // of a layer's weights (and bias) scales its sum, so this is one multiply per unit.
 var<private> g_dk: f32 = 1.0;
+// --fade-once 1: the ageing fade scales the net's outputs once instead of every layer (compounding g^3 left
+// old brains near zero, so outputs were their biases: habits). Hidden layers run at full strength.
+override FADE_ONCE: bool = false;
+fn g_hid() -> f32 { return select(g_dk, 1.0, FADE_ONCE); }
 
 fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
   for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_r[u] = hidden[hbase + u] * gate; }
@@ -678,7 +682,7 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
         else { let kk = k - H / 2u; s += a.x * s_r[2u * kk] + a.y * s_r[2u * kk + 1u]; }
       }
       s = lane_sum(s) + unpack2x16float(gw(i, row + H)).x;
-      if (c == u % 32u) { hv[u / 32u] = tanh(s * g_dk); }
+      if (c == u % 32u) { hv[u / 32u] = tanh(s * g_hid()); }
     }
     for (var t = 0u; t < HU; t++) { hidden[hbase + c + 32u * t] = hv[t]; }
     workgroupBarrier();
@@ -697,7 +701,7 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
         let b = unpack2x16float(gw(i, row + H / 2u + k));
         s += a.x * s_h[2u * k] + a.y * s_h[2u * k + 1u] + b.x * s_r[2u * k] + b.y * s_r[2u * k + 1u];
       }
-      hv[t] = tanh(s * g_dk);
+      hv[t] = tanh(s * g_hid());
     }
     hidden[hbase + u] = hv[t];
   }
@@ -1127,7 +1131,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
           s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
         }
         s = lane_sum(s);
-        if (c == u % 32u) { hv1[u / 32u] = tanh(s * g_dk); }
+        if (c == u % 32u) { hv1[u / 32u] = tanh(s * g_hid()); }
       }
       for (var t = 0u; t < HU; t++) { let u = c + 32u * t; hidden[i * NL * H + u] = hv1[t]; s_h[u] = hv1[t]; }
     }
@@ -1143,7 +1147,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
           let wv = unpack2x16float(gw(i, row + k));
           s += wv.x * s_x[2u * k] + wv.y * s_x[2u * k + 1u];
         }
-        hv = tanh(s * g_dk);
+        hv = tanh(s * g_hid());
       }
       hidden[i * NL * H + u] = hv;
       s_h[u] = hv;

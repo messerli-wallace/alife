@@ -1,4 +1,4 @@
-"""Shuffle test: does a cell's behaviour follow the cell (habit) or the place (reaction)?
+﻿"""Shuffle test: does a cell's behaviour follow the cell (habit) or the place (reaction)?
 
     python -I tools/shuffle_test.py prep  A.bin B.bin [--seed 1]   # B = A with live cells' positions permuted
     (run the engine: same args as A's run + --load B.bin --ticks 300 --save C.bin)
@@ -8,6 +8,8 @@ Behaviour = the 32 absorb gates the net sets (act[36:68], what colour mode 4 sho
 still alive (same slot, aged by the gap) in C, compare its gates in C with (a) its own gates in A (habit) and (b) the
 gates in A of the cell that sat nearest its new spot (place). Gates are centred on the population mean first.
 Reports the mean correlation for each; place >> 0 means nets react to where they are.
+Control: score A against a run loaded from A itself (unshuffled). Moved cells changing more than unmoved ones (lower
+habit r) means behaviour responds to surroundings; equal means the changes are internal (time, energy, noise).
 """
 import argparse
 import os
