@@ -599,7 +599,7 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
   var take = min(rate * p.absorb_max * val * cat_mult(g, c) * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
-  if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c]; }
+  if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c] * gate_scale(i); }
   if (FIELD_COMPETE && take > 1e-6) {
     take = min(take, field[ci * F + c] * 0.25);
     // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
@@ -665,6 +665,16 @@ var<private> g_dk: f32 = 1.0;
 // --fade-once 1: the ageing fade scales the net's outputs once instead of every layer (compounding g^3 left
 // old brains near zero, so outputs were their biases: habits). Hidden layers run at full strength.
 override FADE_ONCE: bool = false;
+// --gate-budget B: limited intake capacity. If a cell's 32 absorb gates add up to more than B, all are scaled down
+// so they sum to B: a cell can run only so many channels at full rate, so which ones to open depends on what is
+// plentiful where it is. That gives reacting to place a payoff (a fixed diet is optimal without it). 0 = off.
+override GATE_BUDGET: f32 = 0.0;
+fn gate_scale(i: u32) -> f32 {
+  if (GATE_BUDGET <= 0.0) { return 1.0; }
+  var s = 0.0;
+  for (var k = 0u; k < F; k++) { s += act[i * ACT + 36u + k]; }
+  return min(1.0, GATE_BUDGET / max(s, 1e-6));
+}
 fn g_hid() -> f32 { return select(g_dk, 1.0, FADE_ONCE); }
 
 fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
@@ -865,7 +875,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   let take0 = take;   // before the gate (for --steer-probe)
   var ag = 1.0;
-  if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c]; take *= ag; }
+  if (p.absorb_ctl != 0.0) { ag = act[i * ACT + 36u + c] * gate_scale(i); take *= ag; }
   // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
   // added up what every cell here wants from this channel this tick, so each gets its share of
   // at most half of what the grid cell holds: cells compete only through the field.

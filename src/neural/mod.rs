@@ -292,6 +292,8 @@ pub struct Cfg {
     pub aim_hard: f32,
     /// ageing fade on outputs only, not compounded through hidden layers
     pub fade_once: f32,
+    /// limited intake: absorb gates scaled to sum to at most this (0 = off)
+    pub gate_budget: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -438,6 +440,7 @@ impl Default for Cfg {
             absorb_r: 0,
             aim_hard: 0.0,
             fade_once: 0.0,
+            gate_budget: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -675,6 +678,7 @@ impl Cfg {
             "absorb_r" => self.absorb_r = f()? as u32,
             "aim_hard" => self.aim_hard = f()?,
             "fade_once" => self.fade_once = f()?,
+            "gate_budget" => self.gate_budget = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1030,6 +1034,7 @@ impl Engine {
             ("ABSORB_R", cfg.absorb_r as f64),
             ("AIM_HARD", if cfg.aim_hard != 0.0 { 1.0 } else { 0.0 }),
             ("FADE_ONCE", if cfg.fade_once != 0.0 { 1.0 } else { 0.0 }),
+            ("GATE_BUDGET", cfg.gate_budget as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
