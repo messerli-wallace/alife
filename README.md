@@ -8,7 +8,7 @@ survives, survives.
 The main engine (`alife neural`) is an independent reimplementation of the ideas Fraser Price has described
 publicly for his emergent-evolution simulation (field tensor, heritable chemistry, aimed energy writes,
 evolving networks). It is not affiliated with him; see [`DESIGN-fraser.md`](DESIGN-fraser.md) for the design
-as he described it and [`docs/fraser-emergence.md`](docs/fraser-emergence.md) for what we have tested.
+as he described it and [`docs/fraser-emergence.md`](docs/fraser-emergence.md) for what we have tested. Notes on the earlier engine are in [`docs/engine-v1-notes.md`](docs/engine-v1-notes.md).
 
 ## Requirements
 
