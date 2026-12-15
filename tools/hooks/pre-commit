@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Refuse commits that would publish secrets or private names (this repo is public).
+# Enable once per clone:  git config core.hooksPath tools/hooks
+# Private names (hostnames, usernames, emails) go one regex per line in .private-patterns (git-ignored),
+# so the list itself never becomes public. Bypass for a false positive: git commit --no-verify.
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+added=$(git diff --cached --no-color -U0 --diff-filter=ACMR | grep -E '^\+[^+]' || true)
+fail=0
+check() {  # $1 = regex, $2 = what it is
+  local hits
+  hits=$(printf '%s\n' "$added" | grep -nEi -- "$1" || true)
+  if [ -n "$hits" ]; then
+    echo "pre-commit: staged changes contain $2:" >&2
+    printf '%s\n' "$hits" | cut -c1-160 >&2
+    fail=1
+  fi
+}
+check 'ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|sk-[A-Za-z0-9_-]{30,}|AIza[0-9A-Za-z_-]{30,}|xox[abp]-[A-Za-z0-9-]{10,}|-----BEGIN [A-Z ]*PRIVATE KEY-----' 'what looks like an API key or private key'
+if [ -f "$root/.private-patterns" ]; then
+  while IFS= read -r p; do
+    [ -z "$p" ] || [ "${p:0:1}" = "#" ] && continue
+    check "$p" "a private name (.private-patterns: $p)"
+  done < "$root/.private-patterns"
+fi
+email=$(git config user.email || true)
+case "$email" in
+  *@users.noreply.github.com) ;;
+  *) echo "pre-commit: commit email is '$email'; use your GitHub noreply address (git config user.email ...)" >&2; fail=1 ;;
+esac
+exit $fail

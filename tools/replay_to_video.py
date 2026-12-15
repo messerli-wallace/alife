@@ -6,12 +6,12 @@
 The zoomed camera moves on a damped spring and ignores small target wobble, so it never jerks.
 Dots are drawn about one field cell across, as in the replay site's default.
 """
-import argparse, struct, subprocess
+import argparse, os, struct, subprocess
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-FFMPEG = r"ffmpeg"
+FFMPEG = os.environ.get("ALIFE_FFMPEG", "ffmpeg")  # full path to ffmpeg, or on PATH
 try:
     FONT = ImageFont.truetype("arial.ttf", 20)
 except OSError:

@@ -148,11 +148,11 @@ pub(crate) fn panel(
     }
 }
 
+/// ffmpeg to run: `$ALIFE_FFMPEG` (a full path) if set and working, else `ffmpeg` from PATH.
 pub(crate) fn ffmpeg_cmd() -> String {
-    for candidate in [
-        "ffmpeg".to_string(),
-        r"ffmpeg".to_string(),
-    ] {
+    let mut candidates: Vec<String> = std::env::var("ALIFE_FFMPEG").into_iter().collect();
+    candidates.push("ffmpeg".to_string());
+    for candidate in candidates {
         if Command::new(&candidate)
             .arg("-version")
             .stdout(Stdio::null())

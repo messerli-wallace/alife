@@ -14,3 +14,14 @@ saves_big/
 /target-exp4/
 __pycache__/
 /target-*/
+
+# private: research log, handoff notes, agent skill, scripts tied to this PC / the GPU box
+/TODO.md
+/HANDOFF.md
+/.claude/
+/tools/batch/*.ps1
+/tools/batch/t4-example.*
+/tools/start-public-site.ps1
+/tools/colab/publish_mirror.sh
+/.private-patterns
+*.alr

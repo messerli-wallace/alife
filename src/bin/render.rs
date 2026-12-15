@@ -8,10 +8,10 @@
 use std::io::Write;
 use std::process::{Command, Stdio};
 
-#[cfg(windows)]
-const FFMPEG: &str = r"ffmpeg";
-#[cfg(not(windows))]
-const FFMPEG: &str = "ffmpeg";
+/// ffmpeg to run: `$ALIFE_FFMPEG` (a full path) if set, else `ffmpeg` from PATH.
+fn ffmpeg() -> String {
+    std::env::var("ALIFE_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_string())
+}
 
 struct Frame {
     tick: u32,
@@ -361,7 +361,7 @@ fn main() -> anyhow::Result<()> {
         img
     };
 
-    let mut ff = Command::new(FFMPEG)
+    let mut ff = Command::new(ffmpeg())
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{s}x{s}"),
             "-r", &o.fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", &o.preset, "-pix_fmt", "yuv420p",
             "-crf", &o.crf.to_string(), out])
