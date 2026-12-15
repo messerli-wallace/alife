@@ -306,6 +306,8 @@ pub struct Cfg {
     pub mlp_start: f32,
     /// > 0: separate decay rate for sun channels (c < sun_channels) so cell-emitted channels can persist as domains
     pub sun_decay: f32,
+    /// 1 = deeper layers act as residual refinements so adding depth from --mlp-start doesn't wipe out L0
+    pub res_layers: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -459,6 +461,7 @@ impl Default for Cfg {
             write_bilinear: 0.0,
             mlp_start: 0.0,
             sun_decay: 0.0,
+            res_layers: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -703,6 +706,7 @@ impl Cfg {
             "write_bilinear" => self.write_bilinear = f()?,
             "mlp_start" => self.mlp_start = f()?,
             "sun_decay" => self.sun_decay = f()?,
+            "res_layers" => self.res_layers = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1066,6 +1070,7 @@ impl Engine {
             ("MLP_START", if cfg.mlp_start != 0.0 { 1.0 } else { 0.0 }),
             ("SUN_DECAY", cfg.sun_decay as f64),
             ("WASTE_NONSELF", if cfg.waste_mode == 2 { 1.0 } else { 0.0 }),
+            ("RES_LAYERS", if cfg.res_layers != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),

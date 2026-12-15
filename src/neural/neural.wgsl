@@ -706,6 +706,9 @@ override SUN_DECAY: f32 = 0.0;
 // CANNOT eat (evc <= 0). Prevents self-recycling monoliths while keeping bold, concentrated single-channel domains
 // for obligate multi-species symbiosis and membranes.
 override WASTE_NONSELF: bool = false;
+// --res-layers 1: deeper layers act as residual refinements (s_h[u] = clamp(s_h[u] + 0.5 * hv, -1, 1)),
+// so mutating n2/n3 from 0 -> 1+ smoothly refines an evolved L0 policy instead of zeroing out untouched units.
+override RES_LAYERS: bool = false;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -733,7 +736,10 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
     }
     for (var t = 0u; t < HU; t++) { hidden[hbase + c + 32u * t] = hv[t]; }
     workgroupBarrier();
-    for (var t = 0u; t < HU; t++) { s_h[c + 32u * t] = hv[t]; }
+    for (var t = 0u; t < HU; t++) {
+      let u = c + 32u * t;
+      if (RES_LAYERS) { s_h[u] = clamp(s_h[u] + 0.5 * hv[t], -1.0, 1.0); } else { s_h[u] = hv[t]; }
+    }
     workgroupBarrier();
     return;
   }
@@ -753,7 +759,10 @@ fn deep_layer(i: u32, c: u32, off: u32, n: u32, gate: f32, hbase: u32) {
     hidden[hbase + u] = hv[t];
   }
   workgroupBarrier();
-  for (var t = 0u; t < HU; t++) { s_h[c + 32u * t] = hv[t]; }
+  for (var t = 0u; t < HU; t++) {
+    let u = c + 32u * t;
+    if (RES_LAYERS) { s_h[u] = clamp(s_h[u] + 0.5 * hv[t], -1.0, 1.0); } else { s_h[u] = hv[t]; }
+  }
   workgroupBarrier();
 }
 var<workgroup> s_o: array<f32, 36>;
