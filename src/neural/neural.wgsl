@@ -669,6 +669,7 @@ override FADE_ONCE: bool = false;
 // so they sum to B: a cell can run only so many channels at full rate, so which ones to open depends on what is
 // plentiful where it is. That gives reacting to place a payoff (a fixed diet is optimal without it). 0 = off.
 override GATE_BUDGET: f32 = 0.0;
+override GATE_AFTER: bool = false;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -903,6 +904,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     let kmean = ksum / npts;
     take = min(take / max(val, 1e-9) * kmean, ksum * 0.25 / max(hsum, 1.0));
+    // --gate-after 1: the gate scales what the cap allows, instead of the request (when the crowding cap binds, a
+    // gated request was capped anyway, so the gate changed nothing and could not be selected).
+    if (GATE_AFTER) { take = min(take0 / max(val, 1e-9) * kmean, ksum * 0.25 / max(hsum, 1.0)) * ag; }
   }
   if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
     let have = field[ci * F + c];
