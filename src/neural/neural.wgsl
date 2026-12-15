@@ -422,6 +422,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     let v = field[base + c];
     let lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
     var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
+    if (SUN_DECAY > 0.0 && c < SUN_CH) { out = v + diff_of(c) * lap - SUN_DECAY * v + f32(atomicLoad(&delta[base + c])) * INV_FIX; }
     if (MINERAL && SKY_SINK > 0.0 && c == MIN_CH && wp.y > 0.0) { out *= 1.0 - SKY_SINK; }
     field_next[base + c] = out;
   }
@@ -513,12 +514,15 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_T2) {
       a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
       b = rnd(k ^ 32u) * 1.5 - 1.0;      // layer-1 recurrence gate: clamp(1 + b, 0, 1)
+      if (MLP_START) { a = 0.0; b = -1.2; }
     } else if (w == OFF_T2 + 1u) {
       a = rnd(k ^ 33u) * f32(H);         // layer-3 units, 0..H
       b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
+      if (MLP_START) { a = 0.0; b = -1.2; }
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
+      if (MLP_START) { a = -1.2; }
     } else if (w >= OFF_BITE) {
       // bite output row: bias starts at -1 +- 1.5, so a few cells bite from the start
       if (w - OFF_BITE == H / 2u) { a = -1.0 + a * 1.5; b = 0.0; }
@@ -692,6 +696,12 @@ override GATE_AFTER: bool = false;
 override GATE_SOFTMAX: f32 = 0.0;
 // --rec-scale R: scales every layer's recurrence gate (0 = pure feedforward MLP, 1 = default/unchanged).
 override REC_SCALE: f32 = 1.0;
+// --mlp-start 1: random cells spawn as a 1-layer feedforward basic MLP (n2=0, n3=0, g1=g2=g3=0),
+// and can add recurrence and deeper layers later by mutation (Fraser: "can add recurrence/layers/params, otherwise a basic MLP").
+override MLP_START: bool = false;
+// --sun-decay K: separate decay rate for sun channels (c < SUN_CH) so abandoned sun patches empty cleanly
+// for sensory switching while cell-emitted channels (c >= SUN_CH) can use slower decay to build persistent domains. 0 = off.
+override SUN_DECAY: f32 = 0.0;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;

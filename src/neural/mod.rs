@@ -302,6 +302,10 @@ pub struct Cfg {
     pub rec_scale: f32,
     /// 1 = deposit field deltas bilinearly onto the 4 surrounding grid squares (eliminates grid snapping)
     pub write_bilinear: f32,
+    /// 1 = spawn as a 1-layer feedforward basic MLP (n2=n3=0, g1=g2=g3=0) and let mutation add depth/recurrence
+    pub mlp_start: f32,
+    /// > 0: separate decay rate for sun channels (c < sun_channels) so cell-emitted channels can persist as domains
+    pub sun_decay: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -453,6 +457,8 @@ impl Default for Cfg {
             gate_softmax: 0.0,
             rec_scale: 1.0,
             write_bilinear: 0.0,
+            mlp_start: 0.0,
+            sun_decay: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -695,6 +701,8 @@ impl Cfg {
             "gate_softmax" => self.gate_softmax = f()?,
             "rec_scale" => self.rec_scale = f()?,
             "write_bilinear" => self.write_bilinear = f()?,
+            "mlp_start" => self.mlp_start = f()?,
+            "sun_decay" => self.sun_decay = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -1055,6 +1063,8 @@ impl Engine {
             ("GATE_SOFTMAX", cfg.gate_softmax as f64),
             ("REC_SCALE", cfg.rec_scale as f64),
             ("WRITE_BILINEAR", if cfg.write_bilinear != 0.0 { 1.0 } else { 0.0 }),
+            ("MLP_START", if cfg.mlp_start != 0.0 { 1.0 } else { 0.0 }),
+            ("SUN_DECAY", cfg.sun_decay as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),

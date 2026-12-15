@@ -238,8 +238,10 @@ fn main() -> anyhow::Result<()> {
     let mut r = (0.5 * s as f64 / res * z).max(0.8) as f32;
     if o.dots == "small" { r = 0.4; }
     r = (r * o.dot_scale).max(0.4);
-    let stamp = if o.dots == "none" { Vec::new() } else { disc(r) };
-    let kpad = r.ceil() as i32 + 1;
+    let voronoi = o.dots == "voronoi";
+    let vr = (r * 1.35).max(1.2);
+    let stamp = if o.dots == "none" { Vec::new() } else if voronoi { disc(vr) } else { disc(r) };
+    let kpad = if voronoi { vr.ceil() as i32 + 1 } else { r.ceil() as i32 + 1 };
 
     let render = |fi: usize| -> Vec<u8> {
         let f = &frames[fi];
@@ -279,8 +281,59 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        // dots, in cell order (a later cell covers an earlier one)
-        if !stamp.is_empty() {
+        // dots or bounded Voronoi cells (--dots voronoi)
+        if voronoi {
+            let (left, top) = (cx - half, cy - half);
+            let sc = s as f64 / (2.0 * half);
+            let vr2 = vr * vr;
+            let mut d1 = vec![vr2 + 1.0f32; s * s];
+            let mut d2 = vec![vr2 + 1.0f32; s * s];
+            let mut vc = vec![[0u8; 3]; s * s];
+            for k in 0..f.n {
+                let (x, y) = xy(f, k);
+                let fx = (x as f64 - left) * sc;
+                let fy = (y as f64 - top) * sc;
+                let px = fx.round() as i32;
+                let py = fy.round() as i32;
+                if px < -kpad || py < -kpad || px >= s as i32 + kpad || py >= s as i32 + kpad { continue; }
+                let b = f.po + k * 8 + 4;
+                let col = [buf[b], buf[b + 1], buf[b + 2]];
+                for &(dx, dy) in &stamp {
+                    let (X, Y) = (px + dx, py + dy);
+                    if X >= 0 && Y >= 0 && (X as usize) < s && (Y as usize) < s {
+                        let rx = X as f32 + 0.5 - fx as f32;
+                        let ry = Y as f32 + 0.5 - fy as f32;
+                        let dist2 = rx * rx + ry * ry;
+                        if dist2 > vr2 { continue; }
+                        let idx = Y as usize * s + X as usize;
+                        if dist2 < d1[idx] {
+                            d2[idx] = d1[idx];
+                            d1[idx] = dist2;
+                            vc[idx] = col;
+                        } else if dist2 < d2[idx] {
+                            d2[idx] = dist2;
+                        }
+                    }
+                }
+            }
+            for idx in 0..s * s {
+                if d1[idx] <= vr2 {
+                    let r1 = d1[idx].sqrt();
+                    let r2 = d2[idx].sqrt();
+                    let seam = 0.5 * (r2 - r1);
+                    let outer = vr - r1;
+                    let edge = seam.min(outer);
+                    let shade = (0.30 + 0.70 * (edge / 1.35).clamp(0.0, 1.0)) as f32;
+                    let alpha = (outer / 1.2).clamp(0.0, 1.0);
+                    let o2 = idx * 3;
+                    for c in 0..3 {
+                        let cell_v = vc[idx][c] as f32 * shade;
+                        let bg_v = img[o2 + c] as f32;
+                        img[o2 + c] = (bg_v * (1.0 - alpha) + cell_v * alpha).round().clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        } else if !stamp.is_empty() {
             let (left, top) = (cx - half, cy - half);
             for k in 0..f.n {
                 let (x, y) = xy(f, k);
