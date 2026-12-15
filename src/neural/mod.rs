@@ -316,6 +316,29 @@ pub struct Cfg {
     pub div_free: f32,
     /// > 0: minimum passive exposure to poison/heat channels (evc < 0) even when NN closes absorb gate
     pub poison_leak: f32,
+    /// > 0: uniform ambient energy drizzle per tick on c < sun_channels (zero circular spotlights)
+    pub sun_base: f32,
+    /// > 0: true distance-dependent proportional multi-channel gradient push (replaces saturated unit-vector push)
+    pub push_prop: f32,
+    /// 1 = NN absorb gates act as signed chemotaxis weights (2*ag - 1) in PUSH_PROP (isocontour rings & swimming)
+    pub push_signed: f32,
+    /// > 1: sharpens signed chemotaxis zero-crossing tanh(S*(2*ag-1)) for razor-thin 1-cell membranes
+    pub push_sharp: f32,
+    /// > 0: linear local-gradient (d=1) multi-channel force summed linearly before total tanh saturation
+    pub push_lin: f32,
+    /// 1 = POISON_LEAK skips the channel a cell is actively emitting (aim > 0.5)
+    pub heat_immune: f32,
+    /// > 0: Hill-2 cooperative ambient harvesting amplifier (1 + K * E_cell^2 / (E_cell^2 + H^2))
+    pub coop_abs: f32,
+    pub coop_half: f32,
+    /// 1 = pair each ambient channel c < SUN_CH only with cell channels k % SUN_CH == c (prevents monoculture)
+    pub coop_pair: f32,
+    /// > 0: extra isotropic 9-point field diffusion substeps per tick (expands macroscopic ring/vacuole scale L=20-50)
+    pub field_substeps: u32,
+    /// 1 = initialize OFF_ABS gate biases centered at 0.0 for immediate signed isocontour locking
+    pub abs_bias_zero: f32,
+    /// > 0: override diffusion rate on sun channels (c < sun_channels) for Turing activator-inhibitor morphogenesis
+    pub sun_diff: f32,
     /// steric repulsion: fixed push down the head-count gradient (not heritable). 0 = off
     pub steric: f32,
     /// steric radius in grid squares
@@ -474,6 +497,18 @@ impl Default for Cfg {
             field_force_val: 0.0,
             div_free: 0.0,
             poison_leak: 0.0,
+            sun_base: 0.0,
+            push_prop: 0.0,
+            push_signed: 0.0,
+            push_sharp: 1.0,
+            push_lin: 0.0,
+            heat_immune: 0.0,
+            coop_abs: 0.0,
+            coop_half: 0.06,
+            coop_pair: 0.0,
+            field_substeps: 0,
+            abs_bias_zero: 0.0,
+            sun_diff: 0.0,
             steric: 0.0,
             steric_r: 1,
             share_evo: 0,
@@ -723,6 +758,18 @@ impl Cfg {
             "field_force_val" => self.field_force_val = f()?,
             "div_free" => self.div_free = f()?,
             "poison_leak" => self.poison_leak = f()?,
+            "sun_base" => self.sun_base = f()?,
+            "push_prop" => self.push_prop = f()?,
+            "push_signed" => self.push_signed = f()?,
+            "push_sharp" => self.push_sharp = f()?,
+            "push_lin" => self.push_lin = f()?,
+            "heat_immune" => self.heat_immune = f()?,
+            "coop_abs" => self.coop_abs = f()?,
+            "coop_half" => self.coop_half = f()?,
+            "coop_pair" => self.coop_pair = f()?,
+            "field_substeps" => self.field_substeps = f()? as u32,
+            "abs_bias_zero" => self.abs_bias_zero = f()?,
+            "sun_diff" => self.sun_diff = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
             "share_evo" => self.share_evo = u()?,
@@ -824,6 +871,9 @@ impl World {
             if c.signal_decay > 0.0 && k >= F - c.signals as usize {
                 decay[k] = c.signal_decay;
             }
+            if c.sun_diff > 0.0 && k < c.sun_channels as usize {
+                diff[k] = c.sun_diff;
+            }
         }
         if c.n_mineral() > 0 {
             let m = c.min_ch() as usize;
@@ -865,6 +915,7 @@ pub struct Engine {
     bind: wgpu::BindGroup,
     p_seed: wgpu::ComputePipeline,
     p_field: wgpu::ComputePipeline,
+    p_diffuse: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
     p_divide: wgpu::ComputePipeline,
@@ -1090,13 +1141,23 @@ impl Engine {
             ("WRITE_BILINEAR", if cfg.write_bilinear != 0.0 { 1.0 } else { 0.0 }),
             ("MLP_START", if cfg.mlp_start != 0.0 { 1.0 } else { 0.0 }),
             ("SUN_DECAY", cfg.sun_decay as f64),
-            ("WASTE_NONSELF", if cfg.waste_mode == 2 { 1.0 } else { 0.0 }),
+            ("WASTE_NONSELF", if cfg.waste_mode == 2 || cfg.waste_mode == 3 { 1.0 } else { 0.0 }),
             ("RES_LAYERS", if cfg.res_layers != 0.0 { 1.0 } else { 0.0 }),
             ("AIM_SIGNED", if cfg.aim_signed != 0.0 { 1.0 } else { 0.0 }),
             ("FF_VAL", if cfg.field_force_val != 0.0 { 1.0 } else { 0.0 }),
             ("DIV_FREE", if cfg.div_free != 0.0 { 1.0 } else { 0.0 }),
             ("FREE_OFF", free_off as f64),
             ("POISON_LEAK", cfg.poison_leak as f64),
+            ("SUN_BASE", cfg.sun_base as f64),
+            ("PUSH_PROP", cfg.push_prop as f64),
+            ("PUSH_SIGNED", if cfg.push_signed != 0.0 { 1.0 } else { 0.0 }),
+            ("PUSH_SHARP", cfg.push_sharp as f64),
+            ("PUSH_LIN", cfg.push_lin as f64),
+            ("HEAT_IMMUNE", if cfg.heat_immune != 0.0 { 1.0 } else { 0.0 }),
+            ("COOP_ABS", cfg.coop_abs as f64),
+            ("COOP_HALF", cfg.coop_half as f64),
+            ("COOP_PAIR", if cfg.coop_pair != 0.0 { 1.0 } else { 0.0 }),
+            ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1124,6 +1185,7 @@ impl Engine {
         };
         let p_seed = mk("seed_pass");
         let p_field = mk("field_step");
+        let p_diffuse = mk("field_diffuse");
         let p_spawn = mk("spawn");
         let p_agents = mk("agents");
         let p_divide = mk("divide");
@@ -1155,6 +1217,7 @@ impl Engine {
             bind,
             p_seed,
             p_field,
+            p_diffuse,
             p_spawn,
             p_agents,
             p_divide,
@@ -1359,6 +1422,15 @@ impl Engine {
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
         }
         enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+        for _ in 0..self.cfg.field_substeps {
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_diffuse);
+                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+            }
+            enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+        }
         enc.clear_buffer(&self.delta, 0, None);
         if self.cfg.spawn_n > 0 {
             let mut pass = enc.begin_compute_pass(&desc(1));

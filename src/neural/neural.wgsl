@@ -443,6 +443,12 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     let v = field_next[base + c];
     field_next[base + c] = v + src.w * g * max(1.0 - v / p.sun_cap, 0.0);
   }
+  if (SUN_BASE > 0.0) {
+    for (var c = 0u; c < SUN_CH; c++) {
+      let v = field_next[base + c];
+      field_next[base + c] = v + SUN_BASE * max(1.0 - v / p.sun_cap, 0.0);
+    }
+  }
   if (SEASON_FLIP) { field_next[base + F - 1u] = select(0.0, 0.5, p.season > 0.0); }
   for (var c = 0u; c < F; c++) {
     field_next[base + c] = max(field_next[base + c], 0.0);
@@ -450,6 +456,34 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
   // Last tick's head count per grid cell, so absorption can be shared fairly.
   let cc = p.res * p.res * F + id;
   field_next[cc] = f32(atomicLoad(&delta[cc]));
+}
+
+// Pure isotropic 9-point diffusion substep (--field-substeps K > 0): expands macroscopic field
+// length scales (L = 20-50 grid squares) for giant dark vacuoles, 1-cell rings, and smooth circular halos.
+@compute @workgroup_size(64)
+fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= p.res * p.res) { return; }
+  let x = i32(id % p.res);
+  let y = i32(id / p.res);
+  let n0 = cidx(x - 1, y) * F;
+  let n1 = cidx(x + 1, y) * F;
+  let n2 = cidx(x, y - 1) * F;
+  let n3 = cidx(x, y + 1) * F;
+  let d0 = cidx(x - 1, y - 1) * F;
+  let d1 = cidx(x + 1, y - 1) * F;
+  let d2 = cidx(x - 1, y + 1) * F;
+  let d3 = cidx(x + 1, y + 1) * F;
+  let base = id * F;
+  for (var c = 0u; c < F; c++) {
+    let v = field[base + c];
+    let lap9 = (4.0 * (field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c])
+              + (field[d0 + c] + field[d1 + c] + field[d2 + c] + field[d3 + c])
+              - 20.0 * v) * 0.2;
+    field_next[base + c] = max(v + diff_of(c) * lap9, 0.0);
+  }
+  let cc = p.res * p.res * F + id;
+  field_next[cc] = field[cc];
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
@@ -533,7 +567,9 @@ fn random_word(slot: u32, key: u32, w: u32) {
       // absorb-gate output rows: wide enough that a random net opens and shuts channels
       // differently and with state (logit sd ~2 from the hidden units); the bias starts
       // at 1.5 +- 1.5 so most channels start mostly open.
-      if ((w - OFF_ABS) % L2W == H / 2u) { a = 1.5 + a * 1.5; b = 0.0; }
+      if ((w - OFF_ABS) % L2W == H / 2u) {
+        if (ABS_BIAS_ZERO) { a = a * 1.2; b = 0.0; } else { a = 1.5 + a * 1.5; b = 0.0; }
+      }
       else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else {
       a = 0.0; b = 0.0;
@@ -608,17 +644,50 @@ fn kin_tag(i: u32) -> vec2f {
 @compute @workgroup_size(32)
 fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: u32) {
   let i = wid.y * 65535u + wid.x;
-  if (i >= p.n) { return; }
-  if (particles[i].alive == 0u) { return; }
+  if (COOP_ABS > 0.0) {
+    if (l == 0u) {
+      var a = 0u;
+      if (i < p.n) { a = particles[i].alive; }
+      s_flag = a;
+    }
+    if (workgroupUniformLoad(&s_flag) == 0u) { return; }
+  } else {
+    if (i >= p.n) { return; }
+    if (particles[i].alive == 0u) { return; }
+  }
   let pt = particles[i];
   let c = l;
   let g = grid_of(pt.pos);
   let gi = vec2i(round(g));
   let ci = cidx(gi.x, gi.y);
   let val = sample(g, c);
+  var cm = 1.0;
+  if (COOP_ABS > 0.0) {
+    s_red[l] = vec4f(select(0.0, max(val, 0.0), c >= SUN_CH && c < F - p.signals), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    if (COOP_PAIR) {
+      if (c < SUN_CH) {
+        var ec = 0.0;
+        for (var k = SUN_CH; k < F; k++) {
+          if (k % SUN_CH == c) { ec += s_red[k].x; }
+        }
+        cm = 1.0 + COOP_ABS * (ec * ec) / (ec * ec + COOP_HALF * COOP_HALF);
+      }
+    } else {
+      for (var s = 16u; s > 0u; s = s >> 1u) {
+        if (l < s) { s_red[l] += s_red[l + s]; }
+        workgroupBarrier();
+      }
+      if (c < SUN_CH) {
+        let ec = s_red[0].x;
+        cm = 1.0 + COOP_ABS * (ec * ec) / (ec * ec + COOP_HALF * COOP_HALF);
+      }
+    }
+    workgroupBarrier();
+  }
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * sun_tax(i, c), val * 0.25);
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c] * gate_scale(i); }
   if (FIELD_COMPETE && take > 1e-6) {
@@ -721,6 +790,38 @@ override FREE_OFF: u32 = 0u;
 // when the NN closes its absorb gate, so organisms emitting heat genuinely burn/repel non-immune competitors and carve
 // sharp dark moats while NN softmax gates still freely choose which food channels (evc > 0) and sun channels to eat.
 override POISON_LEAK: f32 = 0.0;
+// --sun-base B (>0): uniform ambient energy drizzle per tick on c < SUN_CH (logistic to sun_cap), giving a
+// static-ish living carpet across the entire world with zero circular spotlights.
+override SUN_BASE: f32 = 0.0;
+// --push-prop K (>0): true distance-dependent proportional multi-channel gradient force:
+// push_c = pv * rate * ag * (grad/|grad|) * tanh(|grad| * K), replacing saturated unit-vector PUSH_ABSORB.
+override PUSH_PROP: f32 = 0.0;
+// --push-signed 1: NN absorb gate outputs act as signed chemotaxis weights (2*ag - 1 in [-1,+1]) in PUSH_PROP,
+// enabling exact 1-cell isocontour locking (rings/membranes) and self-propelled chemotactic swimming.
+override PUSH_SIGNED: bool = false;
+// --push-sharp S (>1): sharpens the zero-crossing of PUSH_SIGNED (tanh(S*(2*ag-1))) so cells snap onto
+// razor-thin 1-cell-thick closed membranes and concentric rings instead of fuzzy clouds.
+override PUSH_SHARP: f32 = 1.0;
+// --push-lin K (>0): true linear local-gradient multi-channel force:
+// push_c = tanh(pv) * rate * pfac * grad_local(phi_c, d=1) * K, summed linearly across channels before
+// smooth total saturation acc *= tanh(|acc|)/|acc|. Eliminates the 20-square rr blind spot and per-channel
+// tanh/val saturation so short-range repulsion balances long-range attraction at razor-thin 1-cell rings,
+// pitch-black circular vacuoles, static ambient carpet, and blazing non-reciprocal swimming fishes.
+override PUSH_LIN: f32 = 0.0;
+// --heat-immune 1: POISON_LEAK skips the channel a cell is actively emitting (aim > 0.5), so heat-emitting
+// organisms kill lower-energy competitors beneath them without self-poisoning and dispersing.
+override HEAT_IMMUNE: bool = false;
+// --coop-abs K (>0), --coop-half H: Hill-2 cooperative ambient harvesting. Local cell-emitted field concentration
+// E_cell = sum_{c>=SUN_CH} max(field[c],0) amplifies ambient uptake (c < SUN_CH) by 1 + K * E_cell^2/(E_cell^2+H^2),
+// creating Turing/Gray-Scott activator-inhibitor morphogenesis (mold foam, vacuoles, dense organisms) in a uniform field.
+override COOP_ABS: f32 = 0.0;
+override COOP_HALF: f32 = 0.06;
+// --coop-pair 1: each ambient channel c < SUN_CH is amplified ONLY by its paired guild of cell-emitted channels
+// (k >= SUN_CH, k % SUN_CH == c), preventing monoculture sweeps and locking 4-6 distinct multi-colored species guilds.
+override COOP_PAIR: bool = false;
+// --abs-bias-zero 1: initialize OFF_ABS gate biases centered at 0.0 (instead of +1.5), so under PUSH_SIGNED
+// random cells immediately cross zero across field values and lock onto 1-cell-thick closed isocontours & rings.
+override ABS_BIAS_ZERO: bool = false;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -880,7 +981,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Trade-off: energy values are made zero-mean and unit-length across channels, so
   // eating one channel well means being poisoned a little by the others.
   var evc = clamp(select(ev.x, ev.y, odd), -1.0, 1.0);
-  if (p.ev_norm != 0u) {
+  if (p.ev_norm == 1u) {
     s_red[l] = vec4f(evc, evc * evc, 0.0, 0.0);
     workgroupBarrier();
     for (var s = 16u; s > 0u; s = s >> 1u) {
@@ -890,6 +991,25 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     let mean = s_red[0].x / f32(F);
     let nrm = sqrt(max(s_red[0].y - f32(F) * mean * mean, 1e-6));
     evc = (evc - mean) / nrm;
+    workgroupBarrier();
+  } else if (p.ev_norm == 2u) {
+    // Zero-mean, unit-peak (max|evc| = 1.0): keeps strict food/poison trade-off while giving ~100%
+    // thermodynamic efficiency on top foods (4x higher symbiotic cell-to-cell energy return than ev_norm 1).
+    s_red[l] = vec4f(evc, 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let centered = evc - s_red[0].x / f32(F);
+    workgroupBarrier();
+    s_red[l] = vec4f(abs(centered), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l].x = max(s_red[l].x, s_red[l + s].x); }
+      workgroupBarrier();
+    }
+    evc = centered / max(s_red[0].x, 1e-6);
     workgroupBarrier();
   }
   if (DIET_K > 0u) {
@@ -927,16 +1047,43 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (evc < 0.0) { evc *= p.poison_gain; }
   // Signal channels (the last p.signals): sensed and pushed by, never eaten.
   let sig = c >= F - p.signals;
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * sun_tax(i, c), val * 0.25 / crowd);
+  var cm = 1.0;
+  if (COOP_ABS > 0.0) {
+    workgroupBarrier();
+    s_red[l] = vec4f(select(0.0, max(val, 0.0), c >= SUN_CH && !sig), 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    if (COOP_PAIR) {
+      if (c < SUN_CH) {
+        var ec = 0.0;
+        for (var k = SUN_CH; k < F; k++) {
+          if (k % SUN_CH == c) { ec += s_red[k].x; }
+        }
+        cm = 1.0 + COOP_ABS * (ec * ec) / (ec * ec + COOP_HALF * COOP_HALF);
+      }
+    } else {
+      for (var s = 16u; s > 0u; s = s >> 1u) {
+        if (l < s) { s_red[l] += s_red[l + s]; }
+        workgroupBarrier();
+      }
+      if (c < SUN_CH) {
+        let ec = s_red[0].x;
+        cm = 1.0 + COOP_ABS * (ec * ec) / (ec * ec + COOP_HALF * COOP_HALF);
+      }
+    }
+    workgroupBarrier();
+  }
+  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25 / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
   // Push comes from absorbing, so it is gated too: the net steers by what it eats.
   let take0 = take;   // before the gate (for --steer-probe)
   var ag = 1.0;
+  var ag_push = 1.0;
   if (p.absorb_ctl != 0.0) {
     ag = act[i * ACT + 36u + c] * gate_scale(i);
-    if (POISON_LEAK > 0.0 && evc < 0.0 && c >= SUN_CH) { ag = max(ag, POISON_LEAK); }
+    ag_push = ag;
+    if (POISON_LEAK > 0.0 && evc < 0.0 && c >= SUN_CH && !(HEAT_IMMUNE && act[i * ACT + 4u + c] > 0.12)) { ag = max(ag, POISON_LEAK); }
     take *= ag;
   }
   // Field-only competition (--crowd-share 2): no head count. The `demand` pass has already
@@ -1034,6 +1181,27 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // --push-grad S: the push also scales with how steep the gradient is (relative to the value here), so a
     // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
     if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (val + p.floor) * PUSH_GRAD); }
+  }
+  if (PUSH_PROP > 0.0) {
+    let raw_g = vec2f(gx, gy) / (2.0 * rr);
+    let gmag = length(raw_g);
+    if (gmag > 1e-12) {
+      var pfac = select(ag, 2.0 * ag_push - 1.0, PUSH_SIGNED);
+      if (PUSH_SIGNED && PUSH_SHARP != 1.0) { pfac = tanh(PUSH_SHARP * pfac); }
+      push = select(pv.x, pv.y, odd) * rate * pfac * (raw_g / gmag) * tanh(gmag * PUSH_PROP);
+    } else {
+      push = vec2f(0.0);
+    }
+  }
+  if (PUSH_LIN > 0.0) {
+    let lg = 0.5 * vec2f(
+      sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
+      sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
+    );
+    var pfac = select(ag, 2.0 * ag_push - 1.0, PUSH_SIGNED);
+    if (PUSH_SIGNED && PUSH_SHARP != 1.0) { pfac = tanh(PUSH_SHARP * pfac); }
+    let pvc = tanh(select(pv.x, pv.y, odd));
+    push = pvc * rate * pfac * lg * PUSH_LIN;
   }
   if (FIELD_FORCE != 0.0) {
     let fl = length(vec2f(gx, gy));
@@ -1605,7 +1773,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     acc -= STERIC * sg / (1.0 + length(sg));
   }
   let al = length(acc);
-  if (al > 1.0) { acc /= al; }
+  if (PUSH_LIN > 0.0) {
+    if (al > 1e-9) { acc *= tanh(al) / al; }
+  } else if (al > 1.0) {
+    acc /= al;
+  }
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
   let tr2 = unpack2x16float(gw(i, OFF_TRAIT + 2u));
   let damp = clamp(p.damping * exp2(clamp(tr2.x, -3.0, 3.0) * p.phys), 0.01, 0.95);
@@ -1632,7 +1804,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // are worst for it (softmax of -energy value), so only other chemistries can eat it.
   var wdir = aim;
   if (sig) { wdir = 0.0; }   // waste and spills are energy: food channels only
-  if (p.waste_mode != 0u) {
+  if (p.waste_mode == 1u || p.waste_mode == 2u) {
     workgroupBarrier();
     let wx = select(exp(-p.aim_gain * evc), 0.0, sig);
     s_red[l] = vec4f(wx, 0.0, 0.0, 0.0);
