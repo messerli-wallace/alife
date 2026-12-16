@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 30; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 36; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -214,6 +214,18 @@ pub struct Cfg {
     /// Kin-aware predation (needs --predation): bites take only from strangers, and cost this
     /// fraction of what they try to take. See the shader's KIN_PRED.
     pub kin_bite: f32,
+    /// Closed energy (0 = off): the world holds this much energy per grid square in all (cells + field + a pool). Food that
+    /// decays goes into the pool and the suns are paid out of it, so the total never changes. See the shader's RECYCLE.
+    pub recycle: f32,
+    /// --recycle: share of the pool the suns pay out per tick (1 = all of it, as fast as the suns can take it).
+    pub recycle_rate: f32,
+    /// --recycle: share of what cells spend (upkeep, waste) that goes straight to the pool instead of their square.
+    pub recycle_waste: f32,
+    /// Front mouth (0 = off): a moving cell bites the grid square this many squares ahead of it along its velocity, not
+    /// its own (needs --predation). A still cell bites its own square.
+    pub bite_ahead: f32,
+    /// Pain (needs --predation and --nn-motor-body): the age input becomes how much of the cell's energy was bitten off this tick.
+    pub pain: f32,
     /// Satiety: food converts at 1/(1+(e/(H*div_min))^2), so eating while full wastes food.
     pub satiety: f32,
     /// Two essential nutrients (0 = off): food from the two halves of the channels must be eaten in
@@ -619,6 +631,11 @@ impl Default for Cfg {
             age_death: 0.0,
             recoil: 0.0,
             kin_bite: 0.0,
+            recycle: 0.0,
+            recycle_rate: 1.0,
+            recycle_waste: 0.0,
+            bite_ahead: 0.0,
+            pain: 0.0,
             balance: 0.0,
             balance_pass: 0.0,
             satiety: 0.0,
@@ -732,6 +749,11 @@ impl Cfg {
             "write_force" => self.write_force = f()?,
             "season_flip" => self.season_flip = f()?,
             "predation" => self.predation = f()?,
+            "recycle" => self.recycle = f()?,
+            "recycle_rate" => self.recycle_rate = f()?,
+            "recycle_waste" => self.recycle_waste = f()?,
+            "bite_ahead" => self.bite_ahead = f()?,
+            "pain" => self.pain = f()?,
             "bite_eff" => self.bite_eff = f()?,
             "steer_probe" => self.steer_probe = f()?,
             "hgt" => self.hgt = f()?,
@@ -977,6 +999,9 @@ pub struct Engine {
     bind: wgpu::BindGroup,
     p_seed: wgpu::ComputePipeline,
     p_field: wgpu::ComputePipeline,
+    p_recycle: wgpu::ComputePipeline,
+    /// --recycle: float index of the pool plane in the field
+    recycle_off: u64,
     p_diffuse: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
@@ -1028,6 +1053,11 @@ pub struct Stats {
     pub moving: f32,
     /// fixed-point writes near the i32 limit this tick (energy accounting overflow)
     pub ovf: u32,
+    /// --gate-static 3: live cells in the frozen half of the lineages
+    pub frozen: u32,
+    /// --gate-static 5/6: births and deaths of the odd (frozen) slots this tick
+    pub frozen_births: u32,
+    pub frozen_deaths: u32,
 }
 
 impl Engine {
@@ -1072,6 +1102,9 @@ impl Engine {
         // kin-selective liquid cohesion (--kin-cohere): 4 blurred hue harmonic planes
         let kin_cohere_off = cells * (F as u64 + 1 + extra);
         let extra = extra + if cfg.kin_cohere > 0.0 { 4 } else { 0 };
+        // --recycle: one more plane; its first words are the energy pool and the sun payout factor
+        let recycle_off = cells * (F as u64 + 1 + extra);
+        let extra = extra + if cfg.recycle > 0.0 { 1 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
@@ -1143,7 +1176,10 @@ impl Engine {
             ("WRITE_FRAC", if cfg.write_frac != 0.0 { 1.0 } else { 0.0 }),
             ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
             ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
-            ("FREEZE_ALL", if cfg.gate_static >= 2.0 { 1.0 } else { 0.0 }),
+            ("FREEZE_ALL", if cfg.gate_static >= 2.0 && cfg.gate_static < 3.0 { 1.0 } else { 0.0 }),
+            ("FREEZE_HALF", if cfg.gate_static >= 3.0 { 1.0 } else { 0.0 }),
+            ("FREEZE_SHAM", if cfg.gate_static == 4.0 || cfg.gate_static == 6.0 { 1.0 } else { 0.0 }),
+            ("FREEZE_PARITY", if cfg.gate_static >= 5.0 { 1.0 } else { 0.0 }),
             ("SEASON_FLIP", if cfg.season_flip > 0.0 { 1.0 } else { 0.0 }),
             ("PREDATION", if cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("BITE_MAX", cfg.predation as f64),
@@ -1238,6 +1274,13 @@ impl Engine {
             ("E_MOVE", cfg.e_move as f64),
             ("KIN_COHERE", cfg.kin_cohere as f64),
             ("KIN_COHERE_OFF", kin_cohere_off as f64),
+            ("RECYCLE", if cfg.recycle > 0.0 { 1.0 } else { 0.0 }),
+            ("RECYCLE_OFF", if cfg.recycle > 0.0 { recycle_off as f64 } else { 0.0 }),
+            ("RECYCLE_KMAX", (cfg.sun_cap / cfg.sun_amp.max(1e-6)).max(1.0) as f64),
+            ("RECYCLE_RATE", cfg.recycle_rate.clamp(0.0, 1.0) as f64),
+            ("RECYCLE_WASTE", cfg.recycle_waste.clamp(0.0, 1.0) as f64),
+            ("BITE_AHEAD", cfg.bite_ahead as f64),
+            ("PAIN", if cfg.pain != 0.0 && cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("GOLDILOCKS", cfg.goldilocks as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
             ("SHARE_BINS", cfg.share_bins as f64),
@@ -1264,6 +1307,7 @@ impl Engine {
         };
         let p_seed = mk("seed_pass");
         let p_field = mk("field_step");
+        let p_recycle = mk("recycle_step");
         let p_diffuse = mk("field_diffuse");
         let p_spawn = mk("spawn");
         let p_agents = mk("agents");
@@ -1296,6 +1340,8 @@ impl Engine {
             bind,
             p_seed,
             p_field,
+            p_recycle,
+            recycle_off,
             p_diffuse,
             p_spawn,
             p_agents,
@@ -1312,7 +1358,12 @@ impl Engine {
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
+            // a checkpoint from a run without --recycle has no pool yet: start it full
+            if eng.cfg.recycle > 0.0 && eng.pool()[0] == 0.0 {
+                eng.init_pool();
+            }
         } else {
+            eng.init_pool();
             eng.seed();
         }
         Ok(eng)
@@ -1432,7 +1483,7 @@ impl Engine {
             signal_pull: c.signal_pull,
             absorb_ctl: c.absorb_ctl,
             age_rate: c.age_rate,
-            gate_static: c.gate_static,
+            gate_static: if c.gate_static >= 3.0 { 0.0 } else { c.gate_static },
             signed_writes: c.signed_writes,
             sense_ch: c.sense_ch,
             season: c.season_at(tick),
@@ -1463,15 +1514,43 @@ impl Engine {
         }
     }
 
+    fn init_pool(&self) {
+        if self.cfg.recycle > 0.0 {
+            // the founders bring spawn_e each; the pool starts with the rest of the budget (the ledger settles the remainder)
+            let founders = self.cfg.n_init.min(self.cfg.n_max) as f32 * self.cfg.spawn_e;
+            let pool = (self.cfg.recycle * (self.cfg.res * self.cfg.res) as f32 - founders).max(0.0);
+            self.gpu.queue.write_buffer(&self.field, self.recycle_off * 4, bytemuck::cast_slice(&[pool, 0.0f32, 0.0, 0.0]));
+        }
+    }
+
+    pub fn set_pool(&self, v: f32) {
+        self.gpu.queue.write_buffer(&self.field, self.recycle_off * 4, bytemuck::cast_slice(&[v]));
+    }
+
+    /// --recycle: [pool, sun payout factor k, energy removed last tick, energy paid out last tick]
+    pub fn pool(&self) -> [f32; 4] {
+        if self.cfg.recycle <= 0.0 {
+            return [0.0; 4];
+        }
+        let v: Vec<f32> = bytemuck::cast_slice(&self.read_at(&self.field, self.recycle_off * 4, 16)).to_vec();
+        [v[0], v[1], v[2], v[3]]
+    }
+
     fn field_only(&mut self) {
         let cells = self.cfg.res * self.cfg.res;
         self.gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
         let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+        // --recycle sums this tick's removals and payouts in stats
+        enc.clear_buffer(&self.stats, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.p_field);
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+            if self.cfg.recycle > 0.0 {
+                pass.set_pipeline(&self.p_recycle);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
         }
         enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, self.field.size());
         self.gpu.queue.submit([enc.finish()]);
@@ -1506,6 +1585,10 @@ impl Engine {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.p_field);
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+            if self.cfg.recycle > 0.0 {
+                pass.set_pipeline(&self.p_recycle);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
         }
         enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
         for _ in 0..self.cfg.field_substeps {
@@ -1744,6 +1827,9 @@ impl Engine {
             turn: s[27] as f32 / 10.0 / s[28].max(1) as f32,
             moving: s[28] as f32 / a,
             ovf: s[29],
+            frozen: s[33],
+            frozen_births: s[34],
+            frozen_deaths: s[35],
         }
     }
 
@@ -2984,7 +3070,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving) ovf {}{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;
@@ -3021,7 +3107,20 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let fe: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].max(0.0) as f64).sum::<f64>()).sum();
                 let ce: f64 = parts.iter().filter(|p| p.alive != 0).map(|p| p.energy.max(0.0) as f64).sum();
                 let neg: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].min(0.0) as f64).sum::<f64>()).sum();
-                println!("  ledger: cells {:.1}  field {:.1}  total {:.1}  negative field {:.1}", ce, fe, ce + fe, neg);
+                // each live cell also carries its --corpse reserve (paid at birth, dropped at death)
+                let ce = ce + cfg.corpse as f64 * parts.iter().filter(|p| p.alive != 0).count() as f64;
+                let pl = eng.pool();
+                // --recycle: hold the total fixed; small leaks (cells that die in debt, rounding) are settled through the pool
+                let fix = if cfg.recycle > 0.0 {
+                    let tot = ce + fe + pl[0] as f64;
+                    let want = cfg.recycle as f64 * (cfg.res as f64 * cfg.res as f64);
+                    eng.set_pool(pl[0] + (want - tot) as f32);
+                    format!("  (pool corrected by {:+.1})", want - tot)
+                } else {
+                    String::new()
+                };
+                println!("  ledger: cells {:.1}  field {:.1}  pool {:.1}  total {:.1}  negative field {:.1}{}", ce, fe, pl[0], ce + fe + pl[0] as f64, neg,
+                    if cfg.recycle > 0.0 { format!("  | sun payout k {:.3}, decayed {:.1}/tick, paid {:.1}/tick{fix}", pl[1], pl[2], pl[3]) } else { String::new() });
                 let ba = eng.brain_activity(&parts);
                 let (p10, p50, p90, s_h, f_h) = eng.brain_spread(&parts);
                 println!("  brain: {}  | cell|h| p10/50/90 {p10:.2}/{p50:.2}/{p90:.2} (slow {s_h:.2} vs fast {f_h:.2})", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));

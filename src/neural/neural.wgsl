@@ -237,6 +237,9 @@ override WRITE_FORCE: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
 // writes, aim, absorb gates): does anything the net does in the moment matter?
 override FREEZE_ALL: bool = false;
+override FREEZE_HALF: bool = false;
+override FREEZE_SHAM: bool = false;   // --gate-static 4 / 6: count the half, freeze nothing (control)
+override FREEZE_PARITY: bool = false;   // --gate-static 5 (6 = sham): odd slots are frozen, in every lineage
 // Bite output row (brain v5, --predation): one more output row, L2W words.
 const OFF_BITE: u32 = OFF_SENSE + 16u;     // 5451
 // Direct 2D RNN motor output rows (brain v7, --nn-motor): fx, fy (2 * L2W words).
@@ -452,10 +455,56 @@ fn pack(rgb: vec3f) -> u32 {
 }
 
 // --- field ------------------------------------------------------------------------
+// --recycle E (closed energy): the field's food channels have one more store, a pool (field[RECYCLE_OFF]) that
+// starts holding E. Everything that decays out of a food channel (and any energy the >= 0 clamp creates, as a
+// debt) goes into the pool, and the suns pay their light out of it: each sun square gets k x its usual light,
+// k = pool / last tick's total sun demand (capped at RECYCLE_KMAX), worked out by recycle_step. So total
+// energy (cells + field + pool) stays what it was: spent energy comes back as food, but only at the moving suns.
+override RECYCLE: bool = false;
+override RECYCLE_OFF: u32 = 0u;
+override RECYCLE_KMAX: f32 = 4.0;
+override RECYCLE_RATE: f32 = 1.0;
+override RECYCLE_WASTE: f32 = 0.0;
+const REC_ST: u32 = 30u;          // stats words: removed, paid out, sun demand (x REC_FIX, summed per workgroup)
+const REC_FIX: f32 = 4096.0;
+var<workgroup> s_rec: array<atomic<i32>, 3>;
 @compute @workgroup_size(64)
-fn field_step(@builtin(global_invocation_id) gid: vec3u) {
-  let id = gid.x;
-  if (id >= p.res * p.res) { return; }
+fn field_step(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocation_index) l: u32) {
+  var r = vec3f(0.0);
+  if (gid.x < p.res * p.res) { r = field_cell(gid.x); }
+  if (RECYCLE) {
+    if (l < 3u) { atomicStore(&s_rec[l], 0); }
+    workgroupBarrier();
+    atomicAdd(&s_rec[0], i32(round(r.x * 65536.0)));
+    atomicAdd(&s_rec[1], i32(round(r.y * 65536.0)));
+    atomicAdd(&s_rec[2], i32(round(min(r.z, 64.0) * 65536.0)));
+    workgroupBarrier();
+    if (l < 3u) {
+      let v = i32(round(f32(atomicLoad(&s_rec[l])) * (REC_FIX / 65536.0)));
+      atomicAdd(&stats[REC_ST + l], bitcast<u32>(v));
+    }
+  }
+}
+
+// One thread: settle the pool after field_step (pool += removed - paid) and set next tick's payout factor k.
+@compute @workgroup_size(1)
+fn recycle_step() {
+  let removed = f32(bitcast<i32>(atomicLoad(&stats[REC_ST]))) / REC_FIX;
+  let paid = f32(bitcast<i32>(atomicLoad(&stats[REC_ST + 1u]))) / REC_FIX;
+  let demand = f32(bitcast<i32>(atomicLoad(&stats[REC_ST + 2u]))) / REC_FIX;
+  let resp = f32(atomicLoad(&delta[RECYCLE_OFF + 4u])) * INV_FIX;   // --recycle-waste, spent by cells last tick
+  let pool = field[RECYCLE_OFF] + removed - paid + resp;
+  field_next[RECYCLE_OFF] = pool;
+  field_next[RECYCLE_OFF + 1u] = clamp(max(pool, 0.0) * RECYCLE_RATE / max(demand, 1e-6), 0.0, RECYCLE_KMAX);
+  field_next[RECYCLE_OFF + 2u] = removed;
+  field_next[RECYCLE_OFF + 3u] = paid;
+}
+
+// Returns (energy removed from the food channels by decay and the clamp, light paid out, light demand) for --recycle.
+fn field_cell(id: u32) -> vec3f {
+  var rec = vec3f(0.0);
+  let nfood = F - p.signals;
+  let kpay = select(1.0, field[RECYCLE_OFF + 1u], RECYCLE);
   let x = i32(id % p.res);
   let y = i32(id / p.res);
   let wp = (vec2f(f32(x), f32(y)) + 0.5) * p.cell - vec2f(1.0);
@@ -469,6 +518,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     let lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
     var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
     if (SUN_DECAY > 0.0 && c < SUN_CH) { out = v + diff_of(c) * lap - SUN_DECAY * v + f32(atomicLoad(&delta[base + c])) * INV_FIX; }
+    if (RECYCLE && c < nfood) { rec.x += select(decay_of(c), SUN_DECAY, SUN_DECAY > 0.0 && c < SUN_CH) * v; }
     if (MINERAL && SKY_SINK > 0.0 && c == MIN_CH && wp.y > 0.0) { out *= 1.0 - SKY_SINK; }
     if (SIG_WAVE > 0.0 && p.signals >= 2u && c >= F - p.signals) {
       let sidx = c - (F - p.signals);
@@ -500,12 +550,18 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     if (g < 0.01) { continue; }
     let c = p.src_ch[s / 4u][s % 4u];
     let v = field_next[base + c];
-    field_next[base + c] = v + src.w * g * max(1.0 - v / p.sun_cap, 0.0);
+    let q = src.w * g * max(1.0 - v / p.sun_cap, 0.0);
+    field_next[base + c] = v + kpay * q;
+    rec.y += kpay * q;
+    rec.z += q;
   }
   if (SUN_BASE > 0.0) {
     for (var c = 0u; c < SUN_CH; c++) {
       let v = field_next[base + c];
-      field_next[base + c] = v + SUN_BASE * max(1.0 - v / p.sun_cap, 0.0);
+      let q = SUN_BASE * max(1.0 - v / p.sun_cap, 0.0);
+      field_next[base + c] = v + kpay * q;
+      rec.y += kpay * q;
+      rec.z += q;
     }
   }
   if (SEASON_FLIP) { field_next[base + F - 1u] = select(0.0, 0.5, p.season > 0.0); }
@@ -513,6 +569,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     if ((SIGNED_SIG || SIG_WAVE > 0.0) && p.signals != 0u && c >= F - p.signals) {
       field_next[base + c] = clamp(field_next[base + c], -4.0, 4.0);
     } else {
+      if (RECYCLE && c < nfood) { rec.x -= max(-field_next[base + c], 0.0); }
       field_next[base + c] = max(field_next[base + c], 0.0);
     }
   }
@@ -526,6 +583,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
       field_next[kc] = f32(atomicLoad(&delta[kc])) * INV_FIX;
     }
   }
+  return rec;
 }
 
 // Pure isotropic 9-point diffusion substep (--field-substeps K > 0): expands macroscopic field
@@ -725,11 +783,18 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
       let nf = F - p.signals;
       var have = 0.0;
       for (var cc = 0u; cc < nf; cc++) { have += max(field[cs * F + cc], 0.0); }
-      let e0 = min(p.spawn_e, 0.5 * have);
+      var e0 = min(p.spawn_e, 0.5 * have);
+      // --recycle: a spawn also pays its --corpse reserve, and only appears where the field can afford it
+      var paid = e0;
+      if (RECYCLE) {
+        e0 = min(p.spawn_e, 0.5 * have - CORPSE);
+        paid = e0 + CORPSE;
+        if (e0 < 0.05) { particles[slot].alive = 0u; return; }
+      }
       particles[slot].energy = e0;
       if (have > 1e-9) {
         for (var cc = 0u; cc < nf; cc++) {
-          atomicAdd(&delta[cs * F + cc], fx(-e0 * max(field[cs * F + cc], 0.0) / have));
+          atomicAdd(&delta[cs * F + cc], fx(-paid * max(field[cs * F + cc], 0.0) / have));
         }
       }
     }
@@ -737,6 +802,40 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
     if (NN_MOTOR > 0.0) { act[mslot(slot)] = 0.0; act[mslot(slot) + 1u] = 0.0; }
     atomicAdd(&stats[3], 1u);
   }
+}
+
+// --bite-ahead D (front mouth): a moving cell bites the grid square D squares ahead of it along its velocity, so in a
+// body that swims, only its leading cells meet strangers to eat. Victims still lose energy from their own square.
+override BITE_AHEAD: f32 = 0.0;
+override PAIN: bool = false;
+fn bite_sq(pt: Particle, ci: u32) -> u32 {
+  if (BITE_AHEAD == 0.0) { return ci; }
+  let sp = length(pt.vel);
+  if (sp < 1e-4) { return ci; }
+  let gf = vec2i(round(grid_of(pt.pos) + pt.vel / sp * BITE_AHEAD));
+  return cidx(gf.x, gf.y);
+}
+
+// Predation in one square: x = energy eaten there this tick, y = the pool it came from (kin-weighted with --kin-bite),
+// z = total bite strength aimed at it; w unused. kin mean of the biters in m.
+fn pred_sq(q: u32) -> vec4f {
+  let pool = f32(atomicLoad(&delta[PRED_OFF + q])) * INV_FIX;
+  let bt = f32(atomicLoad(&delta[PRED_OFF + p.res * p.res + q])) * INV_FIX;
+  if (bt <= 1e-6) { return vec4f(0.0, pool, bt, 0.0); }
+  if (KIN_PRED) {
+    let cells = p.res * p.res;
+    let m = vec2f(f32(atomicLoad(&delta[PRED_OFF + 2u * cells + q])), f32(atomicLoad(&delta[PRED_OFF + 3u * cells + q]))) * INV_FIX / bt;
+    let eu = vec2f(f32(atomicLoad(&delta[PRED_OFF + 4u * cells + q])), f32(atomicLoad(&delta[PRED_OFF + 5u * cells + q]))) * INV_FIX;
+    let pk = max(0.5 * (pool - dot(eu, m)), 0.0);
+    if (pk <= 1e-5) { return vec4f(0.0, pk, bt, 0.0); }
+    return vec4f(min(bt, pk * 0.5), pk, bt, 0.0);
+  }
+  if (pool <= 1e-6) { return vec4f(0.0, pool, bt, 0.0); }
+  return vec4f(min(bt, pool * 0.5), pool, bt, 0.0);
+}
+fn pred_m(q: u32, bt: f32) -> vec2f {
+  let cells = p.res * p.res;
+  return vec2f(f32(atomicLoad(&delta[PRED_OFF + 2u * cells + q])), f32(atomicLoad(&delta[PRED_OFF + 3u * cells + q]))) * INV_FIX / max(bt, 1e-9);
 }
 
 fn cat_mult(g: vec2f, c: u32) -> f32 {
@@ -829,18 +928,19 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     if (MINERAL) { atomicAdd(&delta[sb + 1u], fx(r * max(act[nslot(i)], 0.0))); }
     atomicAdd(&delta[sb + 2u], fx(select(1.0, r, SHARE_PIPE)));
   }
-  // Predation: the energy held in each square, and how hard its cells bite.
+  // Predation: the energy held in each square, and how hard its cells bite (--bite-ahead: bites land on the square ahead).
   if (PREDATION && c == 0u) {
     atomicAdd(&delta[PRED_OFF + ci], fx(max(pt.energy, 0.0)));
     let bite = act[i * ACT + 68u] * BITE_MAX;
-    if (bite > 1e-7) { atomicAdd(&delta[PRED_OFF + p.res * p.res + ci], fx(bite)); }
+    let cb = bite_sq(pt, ci);
+    if (bite > 1e-7) { atomicAdd(&delta[PRED_OFF + p.res * p.res + cb], fx(bite)); }
     if (KIN_PRED) {
       let cells = p.res * p.res;
       let u = kin_tag(i);
       let e0 = max(pt.energy, 0.0);
       if (bite > 1e-7) {
-        atomicAdd(&delta[PRED_OFF + 2u * cells + ci], fx(bite * u.x));
-        atomicAdd(&delta[PRED_OFF + 3u * cells + ci], fx(bite * u.y));
+        atomicAdd(&delta[PRED_OFF + 2u * cells + cb], fx(bite * u.x));
+        atomicAdd(&delta[PRED_OFF + 3u * cells + cb], fx(bite * u.y));
       }
       atomicAdd(&delta[PRED_OFF + 4u * cells + ci], fx(e0 * u.x));
       atomicAdd(&delta[PRED_OFF + 5u * cells + ci], fx(e0 * u.y));
@@ -1410,6 +1510,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // --conserve: what a cell took from the field but did not turn into its own energy (and any energy a
   // poison cost it) is not destroyed: it goes back into the field as waste, along the aim (below).
   var cons_loss = 0.0;
+  var take_sum = 0.0;
   if (CONSERVE) {
     workgroupBarrier();
     s_red[l] = vec4f(select(0.0, take, take > 1e-6 && !(MINERAL && c == MIN_CH)), 0.0, 0.0, 0.0);
@@ -1418,7 +1519,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       if (l < s) { s_red[l] += s_red[l + s]; }
       workgroupBarrier();
     }
-    cons_loss = max(s_red[0].x - tot.z, 0.0);
+    take_sum = s_red[0].x;
+    cons_loss = max(take_sum - tot.z, 0.0);
     workgroupBarrier();
   }
   var srcv = vec2f(0.0);
@@ -1473,6 +1575,11 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // Strong cooperative Goldilocks digestion bonus: solitary non-writers digest poorly (0.25x),
     // concrete Goldilocks bodies & membranes digest up to 2.5x -> evolution strongly selects for active morphogen writing!
     if (gain > 0.0) { gain *= 0.25 + 2.25 * g_match; }
+    // --conserve: digestion can't beat what was taken; whatever isn't digested goes back to the field as waste.
+    if (CONSERVE && gain > 0.0) {
+      gain = min(gain, take_sum);
+      cons_loss = max(take_sum - gain, 0.0);
+    }
     workgroupBarrier();
   }
   var bal_lost = 0.0;
@@ -1485,39 +1592,35 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var e = pt.energy + gain + e_sh;
   var prey = 0.0;
   var bitten = 0.0;
+  var pred_loss = 0.0;
   if (PREDATION) {
-    // Biters here share up to half of the square's energy (by how hard each bites); every cell
-    // here, biters included, loses the same fraction of what it held.
-    let pool = f32(atomicLoad(&delta[PRED_OFF + ci])) * INV_FIX;
-    let bt = f32(atomicLoad(&delta[PRED_OFF + p.res * p.res + ci])) * INV_FIX;
-    if (KIN_PRED) {
-      // Only strangers can be eaten: the pool is the square's energy weighted by unlikeness to
-      // the biters, and each cell loses in proportion to its own unlikeness.
-      let cells = p.res * p.res;
-      if (bt > 1e-6) {
-        let m = vec2f(f32(atomicLoad(&delta[PRED_OFF + 2u * cells + ci])), f32(atomicLoad(&delta[PRED_OFF + 3u * cells + ci]))) * INV_FIX / bt;
-        let eu = vec2f(f32(atomicLoad(&delta[PRED_OFF + 4u * cells + ci])), f32(atomicLoad(&delta[PRED_OFF + 5u * cells + ci]))) * INV_FIX;
-        let pk = max(0.5 * (pool - dot(eu, m)), 0.0);
-        let vi = clamp(0.5 * (1.0 - dot(kin_tag(i), m)), 0.0, 1.0);
-        if (pk > 1e-5) {
-          let eaten = min(bt, pk * 0.5);
-          let lost = max(pt.energy, 0.0) * vi * eaten / pk;
-          let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
-          e += got - lost;
-          prey = got;
-          bitten = lost;
-          if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
-        }
-      }
-      e -= act[i * ACT + 68u] * BITE_MAX * KIN_BITE_COST;
-    } else if (pool > 1e-6 && bt > 1e-6) {
-      let eaten = min(bt, pool * 0.5);
-      let lost = max(pt.energy, 0.0) * eaten / pool;
-      let got = act[i * ACT + 68u] * BITE_MAX / bt * eaten * BITE_EFF;
-      e += got - lost;
-      prey = got;
-      bitten = lost;
+    // Biters share up to half of a square's energy (by how hard each bites); every cell there, biters included, loses
+    // the same fraction of what it held (with --kin-bite: only strangers are eaten, each in proportion to its
+    // unlikeness to the biters). A cell is a victim in its own square and a biter in bite_sq (its own, or with
+    // --bite-ahead the square ahead of it).
+    let vo = pred_sq(ci);
+    var lost = 0.0;
+    if (vo.x > 0.0) {
+      var vi = 1.0;
+      if (KIN_PRED) { vi = clamp(0.5 * (1.0 - dot(kin_tag(i), pred_m(ci, vo.z))), 0.0, 1.0); }
+      lost = max(pt.energy, 0.0) * vi * vo.x / vo.y;
+    }
+    let cb = bite_sq(pt, ci);
+    var vb = vo;
+    if (cb != ci) { vb = pred_sq(cb); }
+    var got = 0.0;
+    if (vb.x > 0.0) {
+      got = act[i * ACT + 68u] * BITE_MAX / vb.z * vb.x * BITE_EFF;
       if (l == 0u) { atomicAdd(&stats[13], u32(got * 100000.0)); }
+    }
+    e += got - lost;
+    prey = got;
+    bitten = lost;
+    if (KIN_PRED) { e -= act[i * ACT + 68u] * BITE_MAX * KIN_BITE_COST; }
+    // --conserve: the share of a bite the biter doesn't keep, and the cost of biting, go back to the field as waste.
+    if (CONSERVE) {
+      pred_loss = got * (1.0 - BITE_EFF) / max(BITE_EFF, 1e-6);
+      if (KIN_PRED) { pred_loss += act[i * ACT + 68u] * BITE_MAX * KIN_BITE_COST; }
     }
   }
   if (SOURCES && l == 0u) {
@@ -1560,6 +1663,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Think (staggered: each particle every think_every ticks).
   var think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
   if (FREEZE_ALL && pt.age >= 4u) { think = false; }
+  // --gate-static 3 (competition knockout): only lineages whose heritable hue is in the first half are frozen
+  let frozen_half = FREEZE_HALF && select(fract(tr1.y) < 0.5, (i & 1u) == 1u, FREEZE_PARITY);
+  if (frozen_half && !FREEZE_SHAM && pt.age >= 4u) { think = false; }
+  if (FREEZE_HALF && frozen_half && l == 0u) { atomicAdd(&stats[33], 1u); }
   var wgate = act[i * ACT + 2u];
   var wamt = act[i * ACT + 3u];
   var aim = act[i * ACT + 4u + c];
@@ -1595,6 +1702,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         s_x[97] = tanh(length(pt.vel) / max(p.max_speed, 0.1));
         s_x[98] = 1.0;
         s_x[99] = tanh(f32(pt.age) / 1000.0);
+        // --pain 1: the age input becomes 'how much of my energy was bitten off this tick', so prey can learn to flee
+        if (PAIN) { s_x[99] = tanh(10.0 * bitten / max(pt.energy, 0.05)); }
       } else if (NN_MOTOR > 0.0) {
         let ms = max(p.max_speed, 0.1);
         s_x[97] = clamp(pt.vel.x / ms, -1.0, 1.0);
@@ -1721,7 +1830,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     act[i * ACT + 4u + c] = aim;
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
     // lineages keep their own gate values but nothing responds to the moment.
-    if (p.absorb_ctl != 0.0 && (p.gate_static == 0.0 || pt.age < 4u)) {
+    if (p.absorb_ctl != 0.0 && ((p.gate_static == 0.0 && (!frozen_half || FREEZE_SHAM)) || pt.age < 4u)) {
       var gq = 0.0;
       if (COOP) {
         for (var q = 0u; q < F; q++) { let v = coop_row(i, c, OFF_ABS + q * L2W); if (c == q) { gq = v; } }
@@ -2145,7 +2254,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   if (MINERAL && c == MIN_CH) { wdir = 0.0; }
   var waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
-  if (CONSERVE) { waste = wdir * (cost + bal_lost * BAL_PASS + cons_loss); }
+  if (CONSERVE) {
+    // and (alive) whatever the energy cap clips off
+    var clip = 0.0;
+    if (!NO_ECAP && e > 0.0) { clip = max(e - p.div_min * 8.0, 0.0); }
+    let spent = cost + bal_lost * BAL_PASS + cons_loss + pred_loss + clip;
+    waste = wdir * spent;
+    // --recycle-waste W: a share W of what a cell spends goes to the pool (back as sunlight at the suns), not to its square
+    if (RECYCLE && RECYCLE_WASTE > 0.0) {
+      waste *= 1.0 - RECYCLE_WASTE;
+      if (l == 0u) { atomicAdd(&delta[RECYCLE_OFF + 4u], fx(spent * RECYCLE_WASTE)); }
+    }
+  }
   if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
@@ -2154,9 +2274,12 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (CULL > 0.0 && rnd(i * 0x632BE5ABu ^ p.tick * 0x9E3779B9u ^ p.seed * 0x7FEB352Du) < CULL) { old = true; }
   if (e <= 0.0 || old) {
     // What a dying cell still holds spills into the field along its aim.
-    let spill = wdir * max(e, 0.0) * p.write_eff;
+    // (--conserve with --corpse: the corpse already holds what was left, so no spill as well)
+    let spill = select(wdir * max(e, 0.0) * p.write_eff, 0.0, CONSERVE && CORPSE > 0.0);
     if (spill > 1e-6) { dacc += fx(spill); }
-    if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + max(e, 0.0)); }
+    var left = max(e, 0.0);
+    if (CONSERVE && !NO_ECAP) { left = min(left, p.div_min * 8.0); }   // the clipped rest already went out as waste
+    if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + left); }
     if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in + nut_sh - nut_out, 0.0)); }
     flush_delta(g, c, dacc);
     flush_trail(g, pt.vel, c, wacc);
@@ -2166,6 +2289,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     pt.energy = 0.0;
     particles[i] = pt;
     atomicAdd(&stats[2], 1u);
+    if (FREEZE_PARITY && (i & 1u) == 1u) { atomicAdd(&stats[35], 1u); }
     return;
   }
   flush_delta(g, c, dacc);
@@ -2297,6 +2421,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   particles[i] = pt;
   particles[child] = c;
   atomicAdd(&stats[1], 1u);
+  if (FREEZE_PARITY && (i & 1u) == 1u) { atomicAdd(&stats[34], 1u); }
   let jb = 4u + jn * 4u;
   atomicStore(&jobs[jb], i);
   atomicStore(&jobs[jb + 1u], child);
