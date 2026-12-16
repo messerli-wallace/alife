@@ -1769,6 +1769,57 @@ impl Engine {
             .collect()
     }
 
+    /// Per-cell RNN activity spread: p10/p50/p90 of cell mean |h|, plus mean |h| for slow vs fast cells.
+    pub fn brain_spread(&self, parts: &[Particle]) -> (f32, f32, f32, f32, f32) {
+        let hid: Vec<f32> = bytemuck::cast_slice(&self.read(&self.hidden)).to_vec();
+        let h = self.lay.h as usize;
+        let nl = NL as usize;
+        let bl = (self.cfg.brain_layers as usize).clamp(1, nl);
+        let mut vals = Vec::with_capacity(parts.len());
+        let (mut slow_s, mut slow_n, mut fast_s, mut fast_n) = (0.0f64, 0usize, 0.0f64, 0usize);
+        let mut spds = Vec::with_capacity(parts.len());
+        for p in parts {
+            if p.alive != 0 {
+                spds.push((p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]).sqrt());
+            }
+        }
+        if spds.is_empty() {
+            return (0.0, 0.0, 0.0, 0.0, 0.0);
+        }
+        spds.sort_by(|a, b| a.total_cmp(b));
+        let med_spd = spds[spds.len() / 2];
+        for (i, p) in parts.iter().enumerate() {
+            if p.alive == 0 {
+                continue;
+            }
+            let mut s = 0.0f32;
+            for l in 0..bl {
+                for u in 0..h {
+                    s += hid[(i * nl + l) * h + u].abs();
+                }
+            }
+            let m = s / (bl * h) as f32;
+            vals.push(m);
+            let spd = (p.vel[0] * p.vel[0] + p.vel[1] * p.vel[1]).sqrt();
+            if spd <= med_spd {
+                slow_s += m as f64;
+                slow_n += 1;
+            } else {
+                fast_s += m as f64;
+                fast_n += 1;
+            }
+        }
+        vals.sort_by(|a, b| a.total_cmp(b));
+        let n = vals.len();
+        (
+            vals[n / 10],
+            vals[n / 2],
+            vals[(n * 9) / 10],
+            (slow_s / slow_n.max(1) as f64) as f32,
+            (fast_s / fast_n.max(1) as f64) as f32,
+        )
+    }
+
     pub fn field(&self) -> Vec<f32> {
         let cells = (self.cfg.res * self.cfg.res) as u64;
         bytemuck::cast_slice(&self.read_at(&self.field, 0, cells * F as u64 * 4)).to_vec()
@@ -2944,7 +2995,8 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let neg: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].min(0.0) as f64).sum::<f64>()).sum();
                 println!("  ledger: cells {:.1}  field {:.1}  total {:.1}  negative field {:.1}", ce, fe, ce + fe, neg);
                 let ba = eng.brain_activity(&parts);
-                println!("  brain: {}", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));
+                let (p10, p50, p90, s_h, f_h) = eng.brain_spread(&parts);
+                println!("  brain: {}  | cell|h| p10/50/90 {p10:.2}/{p50:.2}/{p90:.2} (slow {s_h:.2} vs fast {f_h:.2})", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));
             }
             {
                 let cells = fld.len() / F;
