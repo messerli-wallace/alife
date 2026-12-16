@@ -15,9 +15,9 @@ use std::time::Instant;
 
 const F: usize = 32;
 const H: usize = 32; // the default (and v1-v5 checkpoint) brain width; see Lay for others
-const GW: usize = 5468; // brain v5 (bite output row); older checkpoints are padded with zeros on load
+const GW_V5: usize = 5468;
 
-/// Genome layout for brain width h (max hidden units per layer), as in the shader. h = 32 gives v5.
+/// Genome layout for brain width h (max hidden units per layer), as in the shader. h = 32 gives v7.
 #[derive(Clone, Copy, Debug)]
 pub struct Lay {
     pub h: usize,
@@ -39,7 +39,7 @@ impl Lay {
         let off_t2 = off_trait + 4 + 2 * h * l2rw;
         let off_abs = off_t2 + 3;
         let off_sense = off_abs + F * l2w;
-        let gw = off_sense + 16 + l2w;
+        let gw = off_sense + 16 + 3 * l2w;
         Self { h, gw, off_chem, off_trait, off_t2, off_sense }
     }
 }
@@ -326,6 +326,18 @@ pub struct Cfg {
     pub push_sharp: f32,
     /// > 0: linear local-gradient (d=1) multi-channel force summed linearly before total tanh saturation
     pub push_lin: f32,
+    pub push_free: f32,
+    pub wrap: f32,
+    pub diff_log: f32,
+    /// > 0: direct 2D RNN motor output (fx, fy) with velocity inputs so brains directly steer, orbit, chase, and flee
+    pub nn_motor: f32,
+    pub nn_motor_body: f32,
+    pub signed_sig: f32,
+    pub sig_wave: f32,
+    /// scales chemistry push/pull (default 1.0; 0.0 = pure RNN motor control)
+    pub chem_push: f32,
+    /// 1 = sparse squared-L2 unit vector aim instead of softmax
+    pub aim_l2: f32,
     /// 1 = POISON_LEAK skips the channel a cell is actively emitting (aim > 0.5)
     pub heat_immune: f32,
     /// > 0: Hill-2 cooperative ambient harvesting amplifier (1 + K * E_cell^2 / (E_cell^2 + H^2))
@@ -343,6 +355,11 @@ pub struct Cfg {
     pub steric: f32,
     /// steric radius in grid squares
     pub steric_r: u32,
+    pub steric_blur: f32,
+    pub push_r: f32,
+    pub e_move: f32,
+    pub kin_cohere: f32,
+    pub goldilocks: f32,
     pub share_evo: u32,
     pub share_bins: u32,
     pub spawn_e: f32,
@@ -502,6 +519,15 @@ impl Default for Cfg {
             push_signed: 0.0,
             push_sharp: 1.0,
             push_lin: 0.0,
+            push_free: 0.0,
+            wrap: 0.0,
+            diff_log: 0.0,
+            nn_motor: 0.0,
+            nn_motor_body: 0.0,
+            signed_sig: 0.0,
+            sig_wave: 0.0,
+            chem_push: 1.0,
+            aim_l2: 0.0,
             heat_immune: 0.0,
             coop_abs: 0.0,
             coop_half: 0.06,
@@ -511,6 +537,11 @@ impl Default for Cfg {
             sun_diff: 0.0,
             steric: 0.0,
             steric_r: 1,
+            steric_blur: 0.0,
+            push_r: 1.0,
+            e_move: 0.0,
+            kin_cohere: 0.0,
+            goldilocks: 0.0,
             share_evo: 0,
             share_bins: 8,
             spawn_e: 1.0,
@@ -763,6 +794,15 @@ impl Cfg {
             "push_signed" => self.push_signed = f()?,
             "push_sharp" => self.push_sharp = f()?,
             "push_lin" => self.push_lin = f()?,
+            "push_free" => self.push_free = f()?,
+            "wrap" => self.wrap = f()?,
+            "diff_log" => self.diff_log = f()?,
+            "nn_motor" => self.nn_motor = f()?,
+            "nn_motor_body" => self.nn_motor_body = f()?,
+            "signed_sig" => self.signed_sig = f()?,
+            "sig_wave" => self.sig_wave = f()?,
+            "chem_push" => self.chem_push = f()?,
+            "aim_l2" => self.aim_l2 = f()?,
             "heat_immune" => self.heat_immune = f()?,
             "coop_abs" => self.coop_abs = f()?,
             "coop_half" => self.coop_half = f()?,
@@ -772,6 +812,11 @@ impl Cfg {
             "sun_diff" => self.sun_diff = f()?,
             "steric" => self.steric = f()?,
             "steric_r" => self.steric_r = f()? as u32,
+            "steric_blur" => self.steric_blur = f()?,
+            "push_r" => self.push_r = f()?,
+            "e_move" => self.e_move = f()?,
+            "kin_cohere" => self.kin_cohere = f()?,
+            "goldilocks" => self.goldilocks = f()?,
             "share_evo" => self.share_evo = u()?,
             "share_bins" => self.share_bins = u()?.max(1),
             "spawn_e" => self.spawn_e = f()?,
@@ -866,8 +911,17 @@ impl World {
         let mut diff = [0f32; F];
         let mut decay = [0f32; F];
         for k in 0..F {
-            diff[k] = c.diff_min + r.f() * (c.diff_max - c.diff_min);
-            decay[k] = c.decay_min + r.f() * (c.decay_max - c.decay_min);
+            if c.diff_log != 0.0 {
+                let d0 = c.diff_min.max(1e-5);
+                let d1 = c.diff_max.max(d0);
+                let k0 = c.decay_min.max(1e-5);
+                let k1 = c.decay_max.max(k0);
+                diff[k] = d0 * (d1 / d0).powf(r.f());
+                decay[k] = k0 * (k1 / k0).powf(r.f());
+            } else {
+                diff[k] = c.diff_min + r.f() * (c.diff_max - c.diff_min);
+                decay[k] = c.decay_min + r.f() * (c.decay_max - c.decay_min);
+            }
             if c.signal_decay > 0.0 && k >= F - c.signals as usize {
                 decay[k] = c.signal_decay;
             }
@@ -884,7 +938,7 @@ impl World {
         let mut phase = Vec::new();
         for s in 0..c.n_src as usize {
             // at scale s: centres reach to 0.3/s of the edge, wander 1/s as far (same for s = 1)
-            let (ws, cr) = (c.world_scale, 1.0 - 0.3 / c.world_scale);
+            let (ws, cr) = (c.world_scale, if c.wrap != 0.0 { 1.0 } else { 1.0 - 0.3 / c.world_scale });
             let centre = [r.f() * (2.0 * cr) - cr, r.f() * (2.0 * cr) - cr];
             let drift = [(0.2 + r.f() * 0.4) / ws, (0.2 + r.f() * 0.4) / ws, (0.5 + r.f()) * c.sun_speed, (0.5 + r.f()) * c.sun_speed];
             let ch = if s >= c.n_src as usize - c.n_mineral() { c.min_ch() } else { (s as u32) % c.sun_channels };
@@ -1007,11 +1061,14 @@ impl Engine {
         let extra = extra + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 };
         // kin sharing: per square, 8 lineage buckets x (energy given, minerals given, head count)
         let extra = extra + if cfg.kin_share > 0.0 { 3 * cfg.share_bins as u64 } else { 0 };
+        // kin-selective liquid cohesion (--kin-cohere): 4 blurred hue harmonic planes
+        let kin_cohere_off = cells * (F as u64 + 1 + extra);
+        let extra = extra + if cfg.kin_cohere > 0.0 { 4 } else { 0 };
         let fsize = cells * (F as u64 + 1 + extra) * 4;
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
-        // cached outputs, then 4 energy-source averages per slot (--sources; not checkpointed)
-        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 6) * 4);
+        // cached outputs, then 4 energy-source averages (--sources), 2 mineral slots, 2 RNN motor slots (not checkpointed)
+        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 8) * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
@@ -1153,6 +1210,14 @@ impl Engine {
             ("PUSH_SIGNED", if cfg.push_signed != 0.0 { 1.0 } else { 0.0 }),
             ("PUSH_SHARP", cfg.push_sharp as f64),
             ("PUSH_LIN", cfg.push_lin as f64),
+            ("PUSH_FREE", cfg.push_free as f64),
+            ("WRAP_POS", if cfg.wrap != 0.0 { 1.0 } else { 0.0 }),
+            ("NN_MOTOR", cfg.nn_motor as f64),
+            ("NN_MOTOR_BODY", if cfg.nn_motor_body != 0.0 { 1.0 } else { 0.0 }),
+            ("SIGNED_SIG", if cfg.signed_sig != 0.0 { 1.0 } else { 0.0 }),
+            ("SIG_WAVE", cfg.sig_wave as f64),
+            ("CHEM_PUSH", cfg.chem_push as f64),
+            ("AIM_L2", if cfg.aim_l2 != 0.0 { 1.0 } else { 0.0 }),
             ("HEAT_IMMUNE", if cfg.heat_immune != 0.0 { 1.0 } else { 0.0 }),
             ("COOP_ABS", cfg.coop_abs as f64),
             ("COOP_HALF", cfg.coop_half as f64),
@@ -1160,6 +1225,12 @@ impl Engine {
             ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
+            ("STERIC_BLUR", cfg.steric_blur as f64),
+            ("PUSH_R", cfg.push_r as f64),
+            ("E_MOVE", cfg.e_move as f64),
+            ("KIN_COHERE", cfg.kin_cohere as f64),
+            ("KIN_COHERE_OFF", kin_cohere_off as f64),
+            ("GOLDILOCKS", cfg.goldilocks as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
             ("SHARE_BINS", cfg.share_bins as f64),
             ("SHARE_PIPE", if cfg.share_evo == 2 { 1.0 } else { 0.0 }),
@@ -1248,8 +1319,15 @@ impl Engine {
         let t = tick as f32;
         for (s, (centre, d, ch)) in w.src.iter().enumerate() {
             let ph = w.phase[s];
-            let mut x = (centre[0] + d[0] * (d[2] * t + ph).sin()).clamp(-0.95, 0.95);
-            let mut y = (centre[1] + d[1] * (d[3] * t + ph * 1.7).cos()).clamp(-0.95, 0.95);
+            let mut x = centre[0] + d[0] * (d[2] * t + ph).sin();
+            let mut y = centre[1] + d[1] * (d[3] * t + ph * 1.7).cos();
+            if c.wrap != 0.0 {
+                x = (x + 1.0).rem_euclid(2.0) - 1.0;
+                y = (y + 1.0).rem_euclid(2.0) - 1.0;
+            } else {
+                x = x.clamp(-0.95, 0.95);
+                y = y.clamp(-0.95, 0.95);
+            }
             // --sun-jump K: random injection (Fraser: "field injection is random"). Each source
             // sits at a random spot for K ticks, then jumps; sources are staggered so the world
             // gets a steady trickle of new drops that cells cannot settle on.
@@ -1700,15 +1778,12 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        // v6 = a brain width other than 32: one more header word, the width
-        let wide = self.lay.h != H;
-        f.write_all(if wide { b"NEUR0006" } else { b"NEUR0005" })?;
+        // v7 = brain with 2D RNN motor rows (stores width in header)
+        f.write_all(b"NEUR0007")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
-        if wide {
-            f.write_all(&(self.lay.h as u32).to_le_bytes())?;
-        }
+        f.write_all(&(self.lay.h as u32).to_le_bytes())?;
         let gwl = self.lay.gw;
         f.write_all(bytemuck::cast_slice(&parts))?;
         f.write_all(&self.read(&self.hidden))?;
@@ -1748,6 +1823,7 @@ impl Engine {
             b"NEUR0004" => 4,
             b"NEUR0005" => 5,
             b"NEUR0006" => 6,
+            b"NEUR0007" => 7,
             _ => bail!("{path} is not a neural checkpoint"),
         };
         let v1 = ver == 1;
@@ -1762,7 +1838,7 @@ impl Engine {
         if hdr[0] != self.cfg.n_max || hdr[1] != self.cfg.res {
             bail!("checkpoint is n {} res {}; run with the same --particles/--res", hdr[0], hdr[1]);
         }
-        let width = if ver == 6 {
+        let width = if ver >= 6 {
             let mut b = [0u8; 4];
             f.read_exact(&mut b)?;
             u32::from_le_bytes(b) as usize
@@ -1811,7 +1887,8 @@ impl Engine {
             q.write_buffer(&self.act, 0, &v);
         }
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
-        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW, gwl][ver];
+        let l2w = self.lay.h / 2 + 1;
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW_V5, gwl - 2 * l2w, gwl][ver];
         // The field's extra planes (demand, predation) depend on the run's options and are rebuilt every tick:
         // a checkpoint written with fewer planes loads into the leading planes, the rest start at zero.
         {
@@ -2189,11 +2266,29 @@ impl Engine {
 
     pub fn chem_line(&self, parts: &[Particle], sample: usize) -> String {
         let per = self.per_buf as usize;
-        let k = sample.min(per).min(parts.len());
-        let raw = self.read_at(&self.genomes[0], 0, (k * self.lay.gw * 4) as u64);
+        // Pick the genome buffer with the most alive particles so free-list runs never sample an empty prefix.
+        let mut best_b = 0usize;
+        let mut best_cnt = 0usize;
+        for b in 0..self.genomes.len() {
+            let lo = b * per;
+            if lo >= parts.len() { break; }
+            let hi = (lo + per).min(parts.len());
+            let cnt = parts[lo..hi].iter().filter(|p| p.alive != 0 && p.age >= 2).count();
+            if cnt > best_cnt {
+                best_cnt = cnt;
+                best_b = b;
+            }
+        }
+        let b_lo = best_b * per;
+        let b_hi = (b_lo + per).min(parts.len());
+        let first_alive = parts[b_lo..b_hi].iter().position(|p| p.alive != 0 && p.age >= 2).unwrap_or(0);
+        let k = sample.min(b_hi - b_lo - first_alive);
+        let s0 = b_lo + first_alive;
+        let raw = self.read_at(&self.genomes[best_b], (first_alive * self.lay.gw * 4) as u64, (k * self.lay.gw * 4) as u64);
         let words: &[u32] = bytemuck::cast_slice(&raw);
-        let actraw = self.read_at(&self.act, 0, (k * ACT * 4) as u64);
+        let actraw = self.read_at(&self.act, (s0 * ACT * 4) as u64, (k * ACT * 4) as u64);
         let act: &[f32] = bytemuck::cast_slice(&actraw);
+        let parts = &parts[s0..s0 + k];
         let half = |s: usize, h: usize| -> f32 {
             let w = words[s * self.lay.gw + h / 2];
             half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
@@ -2708,7 +2803,7 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
                             let cell = &field[(gy * res + gx) * F..(gy * res + gx + 1) * F];
                             let mut a = [0.02f32, 0.025, 0.04];
                             for (k, v) in cell.iter().enumerate() {
-                                let v = (v * 0.25).min(0.5);
+                                let v = (v.max(0.0) * 0.25).min(0.5);
                                 a[0] += crgb[k][0] * v;
                                 a[1] += crgb[k][1] * v;
                                 a[2] += crgb[k][2] * v;
@@ -2944,7 +3039,7 @@ impl ReplayWriter {
                     for sx in 0..step {
                         let c = (gy * step + sy) * res + gx * step + sx;
                         for (k, v) in fld[c * F..(c + 1) * F].iter().enumerate().skip(self.skip) {
-                            let v = (v * 0.25).min(0.5);
+                            let v = (v.max(0.0) * 0.25).min(0.5);
                             for j in 0..3 {
                                 a[j] += self.crgb[k][j] * v;
                             }

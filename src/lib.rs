@@ -1,9 +1,13 @@
+pub mod bonds;
 pub mod capture;
 pub mod cli;
 pub mod config;
+pub mod flowlenia;
 pub mod gpu;
 pub mod headless;
 pub mod neural;
+pub mod pfield;
+pub mod plenia;
 pub mod pure;
 pub mod render;
 pub mod sim;

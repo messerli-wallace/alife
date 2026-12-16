@@ -160,6 +160,7 @@ fn share_slot(i: u32, ci: u32) -> u32 {
 // (it costs that much energy and lands as food), the share aimed at signal channels costs signal_cost per unit.
 override WRITE_ALL: bool = false;   // --mineral-leak L: a cell's stored minerals seep out at rate L per tick, where it stands
 fn nslot(i: u32) -> u32 { return p.n * (ACT + 4u) + i * 2u; }  // --focus-ramp T: K grows from 0 to its value over the first T ticks   // --focus-ref r: food is worth (n/r)^-K, so a cell eating r foods is unchanged
+fn mslot(i: u32) -> u32 { return p.n * (ACT + 6u) + i * 2u; }
 fn sun_tax(i: u32, c: u32) -> f32 {
   if (c >= SUN_CH) { return 1.0; }
   var t = 1.0;
@@ -213,6 +214,14 @@ override ABSORB_R: i32 = 0;
 override AIM_HARD: bool = false;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
+override STERIC_BLUR: f32 = 0.0;
+override PUSH_R: f32 = 1.0;
+override E_MOVE: f32 = 0.0;
+override KIN_COHERE: f32 = 0.0;
+override KIN_COHERE_OFF: u32 = 0u;
+// --goldilocks G (>0): non-monotonic Goldilocks field potential + cooperative body digestion bonus
+// on PUSH_FREE channels (G = characteristic morphogen concentration scale; 0 = off, bitwise identical).
+override GOLDILOCKS: f32 = 0.0;
 // Write recoil (--recoil K): writing channel c pushes the writer the opposite way to absorbing it
 // (-push/pull gene × the channel's gradient direction × tanh(written × push_scale × 5 × K)). The
 // writer gets a steering lever of its own, separate from eating; nothing else changes.
@@ -230,7 +239,9 @@ override WRITE_FORCE: bool = false;
 override FREEZE_ALL: bool = false;
 // Bite output row (brain v5, --predation): one more output row, L2W words.
 const OFF_BITE: u32 = OFF_SENSE + 16u;     // 5451
-const GW: u32 = OFF_BITE + L2W;   // words per genome (two f16 per word): 5468 at H 32
+// Direct 2D RNN motor output rows (brain v7, --nn-motor): fx, fy (2 * L2W words).
+const OFF_MOTOR: u32 = OFF_BITE + L2W;     // 5468
+const GW: u32 = OFF_MOTOR + 2u * L2W;      // words per genome (two f16 per word): 5502 at H 32
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
@@ -343,6 +354,11 @@ fn sigm(x: f32) -> f32 { return 1.0 / (1.0 + exp(-x)); }
 
 fn cidx(x: i32, y: i32) -> u32 {
   let r = i32(p.res);
+  if (WRAP_POS) {
+    let wx = ((x % r) + r) % r;
+    let wy = ((y % r) + r) % r;
+    return u32(wy) * p.res + u32(wx);
+  }
   return u32(clamp(y, 0, r - 1)) * p.res + u32(clamp(x, 0, r - 1));
 }
 fn grid_of(pos: vec2f) -> vec2f { return (pos + vec2f(1.0)) / p.cell - vec2f(0.5); }
@@ -358,6 +374,36 @@ fn sample(g: vec2f, c: u32) -> f32 {
   let d = field[cidx(i.x, i.y + 1) * F + c];
   let e = field[cidx(i.x + 1, i.y + 1) * F + c];
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+fn sample_hc(g: vec2f) -> f32 {
+  let hc0 = p.res * p.res * F;
+  let i = vec2i(floor(g));
+  let f = g - floor(g);
+  let a = field[hc0 + cidx(i.x, i.y)];
+  let b = field[hc0 + cidx(i.x + 1, i.y)];
+  let d = field[hc0 + cidx(i.x, i.y + 1)];
+  let e = field[hc0 + cidx(i.x + 1, i.y + 1)];
+  return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+fn sample_plane(g: vec2f, off: u32) -> f32 {
+  let i = vec2i(floor(g));
+  let f = g - floor(g);
+  let a = field[off + cidx(i.x, i.y)];
+  let b = field[off + cidx(i.x + 1, i.y)];
+  let d = field[off + cidx(i.x, i.y + 1)];
+  let e = field[off + cidx(i.x + 1, i.y + 1)];
+  return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+fn sample_kin(g: vec2f, c1: f32, s1: f32, c2: f32, s2: f32) -> f32 {
+  let cells = p.res * p.res;
+  let tot = sample_hc(g);
+  let rc1 = sample_plane(g, KIN_COHERE_OFF);
+  let rs1 = sample_plane(g, KIN_COHERE_OFF + cells);
+  let rc2 = sample_plane(g, KIN_COHERE_OFF + 2u * cells);
+  let rs2 = sample_plane(g, KIN_COHERE_OFF + 3u * cells);
+  let rk = max(0.0, 0.33333333 * tot + 0.5 * (c1 * rc1 + s1 * rs1) + 0.16666667 * (c2 * rc2 + s2 * rs2));
+  let ro = max(0.0, tot - rk);
+  return rk - max(KIN_COHERE - 1.0, 0.0) * ro;
 }
 
 fn fx(v: f32) -> i32 { if (abs(v) > 16384.0) { atomicAdd(&stats[29], 1u); } return i32(round(v * FIX)); }
@@ -424,12 +470,25 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
     var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
     if (SUN_DECAY > 0.0 && c < SUN_CH) { out = v + diff_of(c) * lap - SUN_DECAY * v + f32(atomicLoad(&delta[base + c])) * INV_FIX; }
     if (MINERAL && SKY_SINK > 0.0 && c == MIN_CH && wp.y > 0.0) { out *= 1.0 - SKY_SINK; }
+    if (SIG_WAVE > 0.0 && p.signals >= 2u && c >= F - p.signals) {
+      let sidx = c - (F - p.signals);
+      let dep = f32(atomicLoad(&delta[base + c])) * INV_FIX;
+      let dc = decay_of(c);
+      if ((sidx & 1u) == 0u && c + 1u < F) {
+        out = (1.0 - dc) * v + SIG_WAVE * field[base + c + 1u] + dep;
+      } else if ((sidx & 1u) == 1u) {
+        let u = field[base + c - 1u];
+        let lap_u = field[n0 + c - 1u] + field[n1 + c - 1u] + field[n2 + c - 1u] + field[n3 + c - 1u] - 4.0 * u;
+        out = (1.0 - dc) * v + SIG_WAVE * (0.25 * lap_u - 0.04 * u) + dep;
+      }
+    }
     field_next[base + c] = out;
   }
   // Sunlight: drifting Gaussian sources, each feeding one channel, logistic.
   for (var s = 0u; s < p.n_src; s++) {
     let src = p.src[s];
-    let d = wp - src.xy;
+    var d = wp - src.xy;
+    if (WRAP_POS) { d -= round(d * 0.5) * 2.0; }
     var g = exp(-dot(d, d) / (src.z * src.z));
     if (SUN_ELONG != 1.0) {
       let dv = p.src_dir[s / 2u];
@@ -451,11 +510,22 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u) {
   }
   if (SEASON_FLIP) { field_next[base + F - 1u] = select(0.0, 0.5, p.season > 0.0); }
   for (var c = 0u; c < F; c++) {
-    field_next[base + c] = max(field_next[base + c], 0.0);
+    if ((SIGNED_SIG || SIG_WAVE > 0.0) && p.signals != 0u && c >= F - p.signals) {
+      field_next[base + c] = clamp(field_next[base + c], -4.0, 4.0);
+    } else {
+      field_next[base + c] = max(field_next[base + c], 0.0);
+    }
   }
   // Last tick's head count per grid cell, so absorption can be shared fairly.
   let cc = p.res * p.res * F + id;
   field_next[cc] = f32(atomicLoad(&delta[cc]));
+  if (KIN_COHERE > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 4u; k++) {
+      let kc = KIN_COHERE_OFF + k * cells + id;
+      field_next[kc] = f32(atomicLoad(&delta[kc])) * INV_FIX;
+    }
+  }
 }
 
 // Pure isotropic 9-point diffusion substep (--field-substeps K > 0): expands macroscopic field
@@ -477,13 +547,50 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
   let base = id * F;
   for (var c = 0u; c < F; c++) {
     let v = field[base + c];
+    if (SIG_WAVE > 0.0 && p.signals >= 2u && c >= F - p.signals) {
+      field_next[base + c] = v;
+      continue;
+    }
     let lap9 = (4.0 * (field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c])
               + (field[d0 + c] + field[d1 + c] + field[d2 + c] + field[d3 + c])
               - 20.0 * v) * 0.2;
-    field_next[base + c] = max(v + diff_of(c) * lap9, 0.0);
+    if (SIGNED_SIG && p.signals != 0u && c >= F - p.signals) {
+      field_next[base + c] = clamp(v + diff_of(c) * lap9, -4.0, 4.0);
+    } else {
+      field_next[base + c] = max(v + diff_of(c) * lap9, 0.0);
+    }
   }
   let cc = p.res * p.res * F + id;
-  field_next[cc] = field[cc];
+  if (STERIC_BLUR > 0.0) {
+    let hc0 = p.res * p.res * F;
+    let cv = field[cc];
+    let clap9 = (4.0 * (field[hc0 + cidx(x - 1, y)] + field[hc0 + cidx(x + 1, y)]
+                      + field[hc0 + cidx(x, y - 1)] + field[hc0 + cidx(x, y + 1)])
+               + (field[hc0 + cidx(x - 1, y - 1)] + field[hc0 + cidx(x + 1, y - 1)]
+                + field[hc0 + cidx(x - 1, y + 1)] + field[hc0 + cidx(x + 1, y + 1)])
+               - 20.0 * cv) * 0.2;
+    field_next[cc] = max(cv + STERIC_BLUR * clap9, 0.0);
+  } else {
+    field_next[cc] = field[cc];
+  }
+  if (KIN_COHERE > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 4u; k++) {
+      let ko = KIN_COHERE_OFF + k * cells;
+      let kc = ko + id;
+      if (STERIC_BLUR > 0.0) {
+        let kv = field[kc];
+        let klap9 = (4.0 * (field[ko + cidx(x - 1, y)] + field[ko + cidx(x + 1, y)]
+                          + field[ko + cidx(x, y - 1)] + field[ko + cidx(x, y + 1)])
+                   + (field[ko + cidx(x - 1, y - 1)] + field[ko + cidx(x + 1, y - 1)]
+                    + field[ko + cidx(x - 1, y + 1)] + field[ko + cidx(x + 1, y + 1)])
+                   - 20.0 * kv) * 0.2;
+        field_next[kc] = kv + STERIC_BLUR * klap9;
+      } else {
+        field_next[kc] = field[kc];
+      }
+    }
+  }
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
@@ -504,6 +611,7 @@ fn make_random(slot: u32, key: u32) {
   for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
   particles[slot] = random_particle(key);
   if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
+  if (NN_MOTOR > 0.0) { act[mslot(slot)] = 0.0; act[mslot(slot) + 1u] = 0.0; }
 }
 
 // Genome word w of a random particle (depends only on key and w, so any thread can write it).
@@ -557,6 +665,10 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
       if (MLP_START) { a = -1.2; }
+    } else if (w >= OFF_MOTOR) {
+      // 2D motor output rows (fx, fy): zero-centered bias, responsive hidden weights so random RNNs steer from tick 1
+      if ((w - OFF_MOTOR) % L2W == H / 2u) { a = a * 0.25; b = 0.0; }
+      else { a *= p.init_w * 0.8; b *= p.init_w * 0.8; }
     } else if (w >= OFF_BITE) {
       // bite output row: bias starts at -1 +- 1.5, so a few cells bite from the start
       if (w - OFF_BITE == H / 2u) { a = -1.0 + a * 1.5; b = 0.0; }
@@ -622,6 +734,7 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
       }
     }
     if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
+    if (NN_MOTOR > 0.0) { act[mslot(slot)] = 0.0; act[mslot(slot) + 1u] = 0.0; }
     atomicAdd(&stats[3], 1u);
   }
 }
@@ -808,6 +921,20 @@ override PUSH_SHARP: f32 = 1.0;
 // tanh/val saturation so short-range repulsion balances long-range attraction at razor-thin 1-cell rings,
 // pitch-black circular vacuoles, static ambient carpet, and blazing non-reciprocal swimming fishes.
 override PUSH_LIN: f32 = 0.0;
+override PUSH_FREE: f32 = 0.0;
+override WRAP_POS: bool = false;
+// --nn-motor M (>0): direct 2D steering/propulsion output (fx, fy) = tanh(out_motor) from the RNN brain,
+// with own velocity (vx, vy) fed into s_x[97, 99] so cells can steer, turn, orbit, chase, flee, and lock onto
+// membranes directly via their recurrent neural network instead of only static OFF_CHEM push/pull.
+override NN_MOTOR: f32 = 0.0;
+override NN_MOTOR_BODY: bool = false;
+override SIGNED_SIG: bool = false;
+override SIG_WAVE: f32 = 0.0;
+// --chem-push K (default 1.0): scales chemistry push/pull (0.0 = pure RNN motor control, no static OFF_CHEM push).
+override CHEM_PUSH: f32 = 1.0;
+// --aim-l2 1: sparse squared-L2 unit vector aim (aim_c = o_c^2 / sum o_k^2) instead of softmax, allowing crisp
+// multi-channel morphogen/signal emission while conserving total energy.
+override AIM_L2: bool = false;
 // --heat-immune 1: POISON_LEAK skips the channel a cell is actively emitting (aim > 0.5), so heat-emitting
 // organisms kill lower-energy competitors beneath them without self-poisoning and dispersing.
 override HEAT_IMMUNE: bool = false;
@@ -953,7 +1080,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Relative gradient, with per-tick sensing noise (so one cell alone reads it badly).
   let nk = i * 7919u + c * 104729u + p.tick * 2654435u + p.seed;
   let nzs = vec2f(rnd(nk) + rnd(nk + 1u) - 1.0, rnd(nk + 2u) + rnd(nk + 3u) - 1.0);
-  var rgd = vec2f(gx, gy) / (2.0 * range) / (val + p.floor) + nzs * p.sense_noise * 2.45;
+  var rgd = vec2f(gx, gy) / (2.0 * range) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
   var rr = range;
   // --sense-ch: each channel at its own evolved range. (Overwrites the shared-range values, so
   // runs without it compile to exactly the old arithmetic.)
@@ -962,7 +1089,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     rr = 0.5 + sigm(select(sw.x, sw.y, (c & 1u) == 1u)) * p.range_max;
     gx = sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c);
     gy = sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c);
-    rgd = vec2f(gx, gy) / (2.0 * rr) / (val + p.floor) + nzs * p.sense_noise * 2.45;
+    rgd = vec2f(gx, gy) / (2.0 * rr) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
   }
 
   // Particles in the same grid cell split what is there.
@@ -1203,6 +1330,62 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     let pvc = tanh(select(pv.x, pv.y, odd));
     push = pvc * rate * pfac * lg * PUSH_LIN;
   }
+  var gold_w = 0.0;
+  var gold_b = 0.0;
+  if (PUSH_FREE > 0.0) {
+    var lg: vec2f;
+    if (PUSH_R > 1.0) {
+      let r = PUSH_R;
+      let r7 = r * 0.70710678;
+      let gx_s = (sample(g + vec2f(r, 0.0), c) - sample(g - vec2f(r, 0.0), c))
+               + 0.70710678 * (sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c)
+                             + sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c));
+      let gy_s = (sample(g + vec2f(0.0, r), c) - sample(g - vec2f(0.0, r), c))
+               + 0.70710678 * (sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c)
+                             - sample(g + vec2f(r7, -r7), c) + sample(g - vec2f(r7, -r7), c));
+      lg = vec2f(gx_s, gy_s) / (4.0 * r);
+    } else {
+      lg = 0.5 * vec2f(
+        sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
+        sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
+      );
+    }
+    var pfac = 1.0;
+    if (PUSH_SIGNED) {
+      pfac = 2.0 * ag_push - 1.0;
+      if (PUSH_SHARP != 1.0) { pfac = tanh(PUSH_SHARP * pfac); }
+    }
+    let pvc = tanh(select(pv.x, pv.y, odd));
+    if (GOLDILOCKS > 0.0) {
+      let gl = length(lg);
+      let u = max(val, 0.0);
+      let kscale = PUSH_FREE * 0.05;
+      if (gl > 1e-6 && u > 1e-5) {
+        if (c >= SUN_CH && pvc > 0.05) {
+          // Non-monotonic Goldilocks potential: pulls UP grad(u) when u < mu, pushes DOWN when u > mu!
+          let mu_c = GOLDILOCKS * (0.15 + 1.85 * rate);
+          let sig_g = 0.45 * mu_c + 0.04 * GOLDILOCKS;
+          let du = u - mu_c;
+          let bell = exp(-0.5 * (du * du) / (sig_g * sig_g));
+          let sign_f = clamp(-du / (sig_g * sig_g) * (0.25 + 0.75 * bell) * GOLDILOCKS, -2.5, 2.5);
+          let gate_g = select(1.0, 0.20 + 0.80 * ag_push, p.absorb_ctl != 0.0);
+          push = pvc * gate_g * sign_f * (lg / (0.02 * GOLDILOCKS + gl)) * kscale;
+          if (pvc > 0.15) {
+            gold_w = pvc;
+            gold_b = pvc * bell;
+          }
+        } else {
+          // Food chemotaxis (c < SUN_CH) or non-reciprocal chase/flee & exclusion moats (pvc <= 0.05)
+          let pres = tanh(u / (0.20 * GOLDILOCKS + 1e-4));
+          push = pvc * pfac * pres * (lg / (0.02 * GOLDILOCKS + gl)) * kscale;
+        }
+      } else {
+        push = vec2f(0.0);
+      }
+    } else {
+      push = pvc * pfac * lg * PUSH_FREE;
+    }
+  }
   if (FIELD_FORCE != 0.0) {
     let fl = length(vec2f(gx, gy));
     if (fl > 1e-12) {
@@ -1276,7 +1459,22 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
   }
   var acc = tot.xy;
+  if (CHEM_PUSH != 1.0) { acc *= CHEM_PUSH; }
   var gain = tot.z;
+  if (GOLDILOCKS > 0.0) {
+    workgroupBarrier();
+    s_red[l] = vec4f(gold_b, gold_w, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let g_match = clamp(s_red[0].x / max(s_red[0].y, 0.25), 0.0, 1.0);
+    // Strong cooperative Goldilocks digestion bonus: solitary non-writers digest poorly (0.25x),
+    // concrete Goldilocks bodies & membranes digest up to 2.5x -> evolution strongly selects for active morphogen writing!
+    if (gain > 0.0) { gain *= 0.25 + 2.25 * g_match; }
+    workgroupBarrier();
+  }
   var bal_lost = 0.0;
   if (BALANCE > 0.0) {
     let lost = BALANCE * abs(tot.w);
@@ -1333,6 +1531,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // Colour mode 2: colour = chemistry (diet and push response), via fixed random
   // projections, so particles that behave alike look alike.
   var chemc = vec3f(0.5);
+  var kin_hue = tr1.y * 6.2831853;
   if (p.colour_mode >= 2u) {
     workgroupBarrier();
     let sg = vec3f(f32(pcg(c * 0x9E3779B1u + 1u) & 1u), f32(pcg(c * 0x85EBCA77u + 2u) & 1u), f32(pcg(c * 0xC2B2AE3Du + 3u) & 1u)) * 2.0 - 1.0;
@@ -1347,8 +1546,16 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // lineage renders black; the third projection shifts lightness a little.
     let pr = s_red[0].xyz;
     let hue = atan2(pr.y, pr.x) + 0.6 * tanh(pr.z);
+    kin_hue = hue;
     chemc = (vec3f(0.5) + 0.5 * vec3f(cos(hue), cos(hue - 2.094), cos(hue + 2.094))) * 0.85 + 0.15;
     workgroupBarrier();
+  }
+  if (KIN_COHERE > 0.0 && l == 0u) {
+    let cells = p.res * p.res;
+    atomicAdd(&delta[KIN_COHERE_OFF + ci], fx(cos(kin_hue)));
+    atomicAdd(&delta[KIN_COHERE_OFF + cells + ci], fx(sin(kin_hue)));
+    atomicAdd(&delta[KIN_COHERE_OFF + 2u * cells + ci], fx(cos(2.0 * kin_hue)));
+    atomicAdd(&delta[KIN_COHERE_OFF + 3u * cells + ci], fx(sin(2.0 * kin_hue)));
   }
   // Think (staggered: each particle every think_every ticks).
   var think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
@@ -1357,15 +1564,47 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   var wamt = act[i * ACT + 3u];
   var aim = act[i * ACT + 4u + c];
   var dig_aim = 0.0;
+  var hd = vec2f(1.0, 0.0);
+  var hp = vec2f(0.0, 1.0);
+  if (NN_MOTOR_BODY) {
+    let vl = length(pt.vel);
+    if (vl > 1e-4) {
+      hd = pt.vel / vl;
+    } else {
+      let a0 = tr1.y * 6.2831853 + f32(i & 1023u) * 0.0061359;
+      hd = vec2f(cos(a0), sin(a0));
+    }
+    hp = vec2f(-hd.y, hd.x);
+  }
   if (think) {
-    s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
-    s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * 0.25);
-    s_x[33u + 2u * c] = tanh(rgd.y * p.field_scale * 0.25);
+    if ((SIGNED_SIG || SIG_WAVE > 0.0) && sig) {
+      s_x[c] = tanh(sign(val) * log(1.0 + abs(val) / p.floor) * p.field_scale * 0.125);
+    } else {
+      s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
+    }
+    if (NN_MOTOR_BODY) {
+      s_x[32u + 2u * c] = tanh(dot(rgd, hd) * p.field_scale * 0.25);
+      s_x[33u + 2u * c] = tanh(dot(rgd, hp) * p.field_scale * 0.25);
+    } else {
+      s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * 0.25);
+      s_x[33u + 2u * c] = tanh(rgd.y * p.field_scale * 0.25);
+    }
     if (l == 0u) {
       s_x[96] = tanh(e / p.div_min);
-      s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
-      s_x[98] = 1.0;
-      s_x[99] = tanh(f32(pt.age) / 1000.0);
+      if (NN_MOTOR_BODY) {
+        s_x[97] = tanh(length(pt.vel) / max(p.max_speed, 0.1));
+        s_x[98] = 1.0;
+        s_x[99] = tanh(f32(pt.age) / 1000.0);
+      } else if (NN_MOTOR > 0.0) {
+        let ms = max(p.max_speed, 0.1);
+        s_x[97] = clamp(pt.vel.x / ms, -1.0, 1.0);
+        s_x[98] = 1.0;
+        s_x[99] = clamp(pt.vel.y / ms, -1.0, 1.0);
+      } else {
+        s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
+        s_x[98] = 1.0;
+        s_x[99] = tanh(f32(pt.age) / 1000.0);
+      }
     }
     for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_x[NIN + u] = hidden[i * NL * H + u] * g1; }
     workgroupBarrier();
@@ -1432,6 +1671,20 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       }
       aim = exp(s_o[4u + c] - m) / zz;
     }
+    if (AIM_L2) {
+      var n2a = 0.0;
+      for (var k = 0u; k < F; k++) {
+        if (p.signals != 0u && !WRITE_ALL && ((k >= F - p.signals) != sig)) { continue; }
+        let vv = s_o[4u + k];
+        n2a += vv * vv;
+      }
+      let vc = s_o[4u + c];
+      if ((SIGNED_SIG || SIG_WAVE > 0.0) && sig) {
+        aim = vc / sqrt(max(n2a, 1e-12));
+      } else {
+        aim = (vc * vc) / max(n2a, 1e-12);
+      }
+    }
     // --aim-hard 1: the aim is one channel (argmax of the logits; food channels only when there are signal channels),
     // so everything a cell emits goes into a single chemistry that its lineage can own.
     if (AIM_HARD) {
@@ -1452,7 +1705,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         if (s_red[k].x > 0.0) { continue; }
         if (s_o[4u + k] > bv) { bv = s_o[4u + k]; best = k; }
       }
-      aim = select(0.0, 1.0, c == best);
+      if (!sig) { aim = select(0.0, 1.0, c == best); }
       workgroupBarrier();
     }
     if (AIM_SIGNED) {
@@ -1575,10 +1828,21 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     var bite_c = 0.0;
     if (COOP && PREDATION) { bite_c = sigm(coop_row(i, c, OFF_BITE)); }
+    var mot_x = 0.0;
+    var mot_y = 0.0;
+    if (COOP && NN_MOTOR > 0.0) {
+      mot_x = tanh(coop_row(i, c, OFF_MOTOR));
+      mot_y = tanh(coop_row(i, c, OFF_MOTOR + L2W));
+    }
     if (l == 0u) {
       act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
       if (PREDATION) { act[i * ACT + 68u] = select(sigm(out_row(i, OFF_BITE)), bite_c, COOP); }
+      if (NN_MOTOR > 0.0) {
+        let ms = mslot(i);
+        act[ms]      = select(tanh(out_row(i, OFF_MOTOR)),       mot_x, COOP);
+        act[ms + 1u] = select(tanh(out_row(i, OFF_MOTOR + L2W)), mot_y, COOP);
+      }
       act[i * ACT + 2u] = wgate;
       act[i * ACT + 3u] = wamt;
       // Colour = behaviour: lineage hue, tinted by what it writes.
@@ -1695,7 +1959,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       // Signals carry information, not energy: writing them costs a small fraction.
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
-      if (sig && aim * amt > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(aim * amt); } else { dacc += fx(aim * amt); } }
+      if (sig && select(aim * amt > 1e-6, abs(aim * amt) > 1e-6, SIGNED_SIG || SIG_WAVE > 0.0)) {
+        if (WRITE_TRAIL != 0.0) { wacc += fx(aim * amt); } else { dacc += fx(aim * amt); }
+      }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else if (AIM_SIGNED) {
       var amt = min(wamt * p.write_max, max(e, 0.0));
@@ -1752,28 +2018,78 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // motion and energy; lane 0 alone stores them.)
   // Cohesion: a heritable pull up (or push down) the gradient of last tick's head count.
   if (p.cohere != 0.0) {
-    let hc0 = p.res * p.res * F;
-    let cr = i32(max(p.cohere_r, 1.0));
-    let hx = field[hc0 + cidx(gi.x + cr, gi.y)] - field[hc0 + cidx(gi.x - cr, gi.y)];
-    let hy = field[hc0 + cidx(gi.x, gi.y + cr)] - field[hc0 + cidx(gi.x, gi.y - cr)];
     let tr3 = unpack2x16float(gw(i, OFF_TRAIT + 3u));
     let k = p.cohere * (p.cohere_bias + clamp(tr3.x, -2.0, 2.0));
-    acc += k * clamp(vec2f(hx, hy) / (crowd + 2.0), vec2f(-1.0), vec2f(1.0));
+    if (STERIC_BLUR > 0.0) {
+      let r = max(p.cohere_r, 2.0);
+      let r7 = r * 0.70710678;
+      var hx = 0.0;
+      var hy = 0.0;
+      if (KIN_COHERE > 0.0) {
+        let c1 = cos(kin_hue); let s1 = sin(kin_hue);
+        let c2 = cos(2.0 * kin_hue); let s2 = sin(2.0 * kin_hue);
+        hx = (sample_kin(g + vec2f(r, 0.0), c1, s1, c2, s2) - sample_kin(g - vec2f(r, 0.0), c1, s1, c2, s2))
+           + 0.70710678 * (sample_kin(g + vec2f(r7, r7), c1, s1, c2, s2) - sample_kin(g - vec2f(r7, r7), c1, s1, c2, s2)
+                         + sample_kin(g + vec2f(r7, -r7), c1, s1, c2, s2) - sample_kin(g - vec2f(r7, -r7), c1, s1, c2, s2));
+        hy = (sample_kin(g + vec2f(0.0, r), c1, s1, c2, s2) - sample_kin(g - vec2f(0.0, r), c1, s1, c2, s2))
+           + 0.70710678 * (sample_kin(g + vec2f(r7, r7), c1, s1, c2, s2) - sample_kin(g - vec2f(r7, r7), c1, s1, c2, s2)
+                         - sample_kin(g + vec2f(r7, -r7), c1, s1, c2, s2) + sample_kin(g - vec2f(r7, -r7), c1, s1, c2, s2));
+      } else {
+        hx = (sample_hc(g + vec2f(r, 0.0)) - sample_hc(g - vec2f(r, 0.0)))
+           + 0.70710678 * (sample_hc(g + vec2f(r7, r7)) - sample_hc(g - vec2f(r7, r7))
+                         + sample_hc(g + vec2f(r7, -r7)) - sample_hc(g - vec2f(r7, -r7)));
+        hy = (sample_hc(g + vec2f(0.0, r)) - sample_hc(g - vec2f(0.0, r)))
+           + 0.70710678 * (sample_hc(g + vec2f(r7, r7)) - sample_hc(g - vec2f(r7, r7))
+                         - sample_hc(g + vec2f(r7, -r7)) + sample_hc(g - vec2f(r7, -r7)));
+      }
+      let cg = vec2f(hx, hy) / (4.0 * r);
+      acc += k * cg / (0.25 + length(cg));
+    } else {
+      let hc0 = p.res * p.res * F;
+      let cr = i32(max(p.cohere_r, 1.0));
+      let hx = field[hc0 + cidx(gi.x + cr, gi.y)] - field[hc0 + cidx(gi.x - cr, gi.y)];
+      let hy = field[hc0 + cidx(gi.x, gi.y + cr)] - field[hc0 + cidx(gi.x, gi.y - cr)];
+      acc += k * clamp(vec2f(hx, hy) / (crowd + 2.0), vec2f(-1.0), vec2f(1.0));
+    }
   }
   // Steric repulsion (--steric): a fixed, non-heritable push down the gradient of last tick's head count,
   // averaged over STERIC_R squares, saturating. Gives bodies a packing density and a length scale.
   if (STERIC > 0.0) {
-    let hc0 = p.res * p.res * F;
-    var sg = vec2f(0.0);
-    for (var d = 1; d <= STERIC_R; d++) {
-      sg.x += field[hc0 + cidx(gi.x + d, gi.y)] - field[hc0 + cidx(gi.x - d, gi.y)];
-      sg.y += field[hc0 + cidx(gi.x, gi.y + d)] - field[hc0 + cidx(gi.x, gi.y - d)];
+    if (STERIC_BLUR > 0.0) {
+      let r = max(f32(STERIC_R), 1.0);
+      let r7 = r * 0.70710678;
+      let rho = sample_hc(g);
+      let sx = (sample_hc(g + vec2f(r, 0.0)) - sample_hc(g - vec2f(r, 0.0)))
+             + 0.70710678 * (sample_hc(g + vec2f(r7, r7)) - sample_hc(g - vec2f(r7, r7))
+                           + sample_hc(g + vec2f(r7, -r7)) - sample_hc(g - vec2f(r7, -r7)));
+      let sy = (sample_hc(g + vec2f(0.0, r)) - sample_hc(g - vec2f(0.0, r)))
+             + 0.70710678 * (sample_hc(g + vec2f(r7, r7)) - sample_hc(g - vec2f(r7, r7))
+                           - sample_hc(g + vec2f(r7, -r7)) + sample_hc(g - vec2f(r7, -r7)));
+      let sg = vec2f(sx, sy) / (4.0 * r);
+      let excess = max(rho - 0.8, 0.0);
+      acc -= STERIC * excess * sg / (1.0 + length(sg));
+    } else {
+      let hc0 = p.res * p.res * F;
+      var sg = vec2f(0.0);
+      for (var d = 1; d <= STERIC_R; d++) {
+        sg.x += field[hc0 + cidx(gi.x + d, gi.y)] - field[hc0 + cidx(gi.x - d, gi.y)];
+        sg.y += field[hc0 + cidx(gi.x, gi.y + d)] - field[hc0 + cidx(gi.x, gi.y - d)];
+      }
+      sg /= f32(2 * STERIC_R);
+      acc -= STERIC * sg / (1.0 + length(sg));
     }
-    sg /= f32(2 * STERIC_R);
-    acc -= STERIC * sg / (1.0 + length(sg));
+  }
+  if (NN_MOTOR > 0.0) {
+    workgroupBarrier();
+    let ms = mslot(i);
+    if (NN_MOTOR_BODY) {
+      acc += NN_MOTOR * (act[ms] * hd + act[ms + 1u] * hp);
+    } else {
+      acc += NN_MOTOR * vec2f(act[ms], act[ms + 1u]);
+    }
   }
   let al = length(acc);
-  if (PUSH_LIN > 0.0) {
+  if (PUSH_LIN > 0.0 || PUSH_FREE > 0.0) {
     if (al > 1e-9) { acc *= tanh(al) / al; }
   } else if (al > 1.0) {
     acc /= al;
@@ -1781,16 +2097,28 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
   let tr2 = unpack2x16float(gw(i, OFF_TRAIT + 2u));
   let damp = clamp(p.damping * exp2(clamp(tr2.x, -3.0, 3.0) * p.phys), 0.01, 0.95);
-  let mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys);
+  var mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys);
+  if (E_MOVE > 0.0) {
+    let ef = clamp(e / p.div_min, 0.0, 1.0);
+    let fl = select(E_MOVE, 0.03, E_MOVE >= 1.0);
+    mg *= fl + (1.0 - fl) * ef * ef;
+  }
   var v = pt.vel * (1.0 - damp) + acc * mg + nz * p.noise;
   let sp = length(v);
   if (sp > p.max_speed) { v *= p.max_speed / sp; }
   var pos = pt.pos + v * p.cell;
-  let lim = 1.0 - p.cell;
-  if (pos.x > lim) { pos.x = lim; v.x = -abs(v.x); }
-  if (pos.x < -lim) { pos.x = -lim; v.x = abs(v.x); }
-  if (pos.y > lim) { pos.y = lim; v.y = -abs(v.y); }
-  if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
+  if (WRAP_POS) {
+    if (pos.x >= 1.0) { pos.x -= 2.0; }
+    if (pos.x < -1.0) { pos.x += 2.0; }
+    if (pos.y >= 1.0) { pos.y -= 2.0; }
+    if (pos.y < -1.0) { pos.y += 2.0; }
+  } else {
+    let lim = 1.0 - p.cell;
+    if (pos.x > lim) { pos.x = lim; v.x = -abs(v.x); }
+    if (pos.x < -lim) { pos.x = -lim; v.x = abs(v.x); }
+    if (pos.y > lim) { pos.y = lim; v.y = -abs(v.y); }
+    if (pos.y < -lim) { pos.y = -lim; v.y = abs(v.y); }
+  }
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
   var cost = p.upkeep + p.brain_cost * f32(units) + p.move_cost * dot(v, v);
@@ -1949,6 +2277,12 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   let ang = rnd(r0) * 6.2831853;
   var c: Particle;
   c.pos = pt.pos + vec2f(cos(ang), sin(ang)) * p.cell * 0.5;
+  if (WRAP_POS) {
+    if (c.pos.x >= 1.0) { c.pos.x -= 2.0; }
+    if (c.pos.x < -1.0) { c.pos.x += 2.0; }
+    if (c.pos.y >= 1.0) { c.pos.y -= 2.0; }
+    if (c.pos.y < -1.0) { c.pos.y += 2.0; }
+  }
   c.vel = pt.vel;
   c.energy = e * share;
   if (MINERAL) {
@@ -1991,6 +2325,7 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     }
     for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w, mac); }
     if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
+    if (NN_MOTOR > 0.0 && l < 2u) { act[mslot(child) + l] = select(0.0, act[mslot(i) + l], INHERIT); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
     if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
   }
