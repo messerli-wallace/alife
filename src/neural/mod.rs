@@ -375,6 +375,10 @@ pub struct Cfg {
     pub snap: Option<String>,
     pub snap_zoom: f32,
     pub video: Option<String>,
+    /// stream rendered Voronoi frames directly to ffmpeg during the run (every `frame_every` ticks from tick 0 to end)
+    pub video_during: bool,
+    /// with video_during: append N real-time frames (3 ticks apart) after `end` so the timelapse ends in smooth motion
+    pub video_tail: u32,
     /// particle-level recording for tools/replay.html (`frames` frames, `frame_every` ticks apart)
     pub replay: Option<String>,
     /// record the replay during the run (a frame every `frame_every` ticks from the start)
@@ -557,6 +561,8 @@ impl Default for Cfg {
             snap: None,
             snap_zoom: 6.0,
             video: None,
+            video_during: false,
+            video_tail: 0,
             replay: None,
             replay_during: false,
             replay_bursts: 0,
@@ -832,6 +838,8 @@ impl Cfg {
             "snap" => self.snap = Some(v.to_string()),
             "snap_zoom" => self.snap_zoom = f()?,
             "video" => self.video = Some(v.to_string()),
+            "video_during" => self.video_during = u()? != 0,
+            "video_tail" => self.video_tail = u()?,
             "replay" => self.replay = Some(v.to_string()),
             "replay_during" => self.replay_during = u()? != 0,
             "replay_bursts" => self.replay_bursts = u()?,
@@ -2927,17 +2935,31 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         }
         _ => None,
     };
-    if let Some(w) = rw.as_mut() {
+    let mut vw = match (&cfg.video, cfg.video_during) {
+        (Some(out), true) => {
+            if shots.is_empty() {
+                shots.extend((0..=cfg.ticks / cfg.frame_every).map(|k| start + k * cfg.frame_every));
+            }
+            Some(VideoWriter::open(&cfg, out)?)
+        }
+        _ => None,
+    };
+    if rw.is_some() || vw.is_some() {
         while shots.front() == Some(&eng.tick) {
             shots.pop_front();
-            w.frame(&eng)?;
+            if let Some(w) = rw.as_mut() {
+                w.frame(&eng)?;
+            }
+            if let Some(v) = vw.as_mut() {
+                v.frame(&eng)?;
+            }
         }
     }
     const STALL_TICKS: f32 = 50_000.0;
     let mut slow = 0u32;
     while eng.tick < end {
         let n = cfg.report_every.min(end - eng.tick);
-        if let Some(w) = rw.as_mut() {
+        if rw.is_some() || vw.is_some() {
             // step to each shot inside this report interval
             let stop = eng.tick + n;
             while eng.tick < stop {
@@ -2945,7 +2967,12 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 eng.step(next - eng.tick);
                 while shots.front() == Some(&eng.tick) {
                     shots.pop_front();
-                    w.frame(&eng)?;
+                    if let Some(w) = rw.as_mut() {
+                        w.frame(&eng)?;
+                    }
+                    if let Some(v) = vw.as_mut() {
+                        v.frame(&eng)?;
+                    }
                 }
             }
         } else {
@@ -3035,7 +3062,13 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         eng.save(path)?;
         println!("saved {path}");
     }
-    if let Some(out) = cfg.video.clone() {
+    if let Some(mut v) = vw.take() {
+        for _ in 0..cfg.video_tail {
+            eng.step(3);
+            v.frame(&eng)?;
+        }
+        v.finish()?;
+    } else if let Some(out) = cfg.video.clone() {
         record(&mut eng, &out)?;
     }
     if let Some(w) = rw.take() {
@@ -3221,4 +3254,54 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     }
     println!("wrote {out}");
     Ok(())
+}
+
+/// Streams rendered Voronoi frames straight to ffmpeg during a run (compact tick 0 -> end timelapses).
+struct VideoWriter {
+    child: std::process::Child,
+    out: String,
+    w: usize,
+    h: usize,
+    frames: u32,
+}
+
+impl VideoWriter {
+    fn open(cfg: &Cfg, out: &str) -> Result<Self> {
+        let (w, h) = (cfg.size as usize, cfg.size as usize);
+        let child = Command::new(crate::video::ffmpeg_cmd())
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s"])
+            .arg(format!("{w}x{h}"))
+            .args([
+                "-r", "30", "-i", "-", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-preset", "slow", "-movflags", "+faststart", "-crf",
+            ])
+            .arg(cfg.crf.to_string())
+            .arg(out)
+            .stdin(Stdio::piped())
+            .spawn()
+            .context("starting ffmpeg for --video-during")?;
+        Ok(Self { child, out: out.to_string(), w, h, frames: 0 })
+    }
+
+    fn frame(&mut self, eng: &Engine) -> Result<()> {
+        let parts = eng.particles();
+        let fld = eng.field();
+        let alive = parts.iter().filter(|p| p.alive != 0).count();
+        let view = View { cx: 0.0, cy: 0.0, zoom: 1.0 };
+        let mut img = render(&eng.cfg, &parts, &fld, &view, self.w, self.h);
+        hud(&mut img, self.w, self.h, &format!("tick {}  pop {}", eng.tick, alive));
+        let stdin = self.child.stdin.as_mut().context("ffmpeg stdin closed")?;
+        stdin.write_all(&img)?;
+        self.frames += 1;
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        drop(self.child.stdin.take());
+        if !self.child.wait()?.success() {
+            bail!("ffmpeg failed");
+        }
+        println!("wrote {} ({} frames)", self.out, self.frames);
+        Ok(())
+    }
 }
