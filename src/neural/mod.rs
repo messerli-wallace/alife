@@ -2172,9 +2172,10 @@ impl Engine {
             }
         }
         // merge leaders: root[k] = chemistry type of leader k
+        // (guard O(K^3) linkage when early random soup produces >300 unique leaders)
         let mut root: Vec<usize> = (0..cen.len()).collect();
         let mut live: Vec<usize> = (0..cen.len()).collect();
-        loop {
+        while live.len() <= 300 {
             let mut best = (f32::MAX, 0, 0);
             for a in 0..live.len() {
                 for b in a + 1..live.len() {
