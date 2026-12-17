@@ -822,6 +822,9 @@ override PLAST: f32 = 0.0;
 override PLAST_OFF: u32 = 0u;
 override PLAST_DECAY: f32 = 0.001;
 override PLAST_NOISE: f32 = 0.3;
+// --plast-lambda L > 0: eligibility traces (e = L*e + new) so credit reaches actions a few thinks back, and the reward is a
+// smoothed energy change (fast average of de against the slow one) instead of one think's de.
+override PLAST_LAMBDA: f32 = 0.0;
 const PLW: u32 = 112u;   // per cell: 36 learned biases, 36 running means, 36 eligibilities, e_prev, reward mean, reward scale
 fn think_t(i: u32) -> u32 {
   if (!CLOCK) { return max(p.think_every, 1u); }
@@ -852,7 +855,7 @@ fn plastic(i: u32, k: u32, z: f32, rn: f32, et: f32) -> f32 {
   let mu = mix(act[mi], zz, 0.1);
   act[bi] = pb;
   act[mi] = mu;
-  act[ei] = zz - mu;
+  act[ei] = select(zz - mu, PLAST_LAMBDA * act[ei] + (zz - mu), PLAST_LAMBDA > 0.0);
   return zz;
 }
 
@@ -1884,12 +1887,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     var rn = 0.0;
     var et = 0.0;
     var de = 0.0;
+    var rf = 0.0;
     if (PLAST > 0.0) {
       et = eta_of(i);
       let pb0 = pl(i, 108u);
       de = e - act[pb0];
       let rs = act[pb0 + 2u];
-      if (rs > 0.0) { rn = clamp((de - act[pb0 + 1u]) / max(rs, 1e-6), -3.0, 3.0); }
+      rf = select(de, mix(act[pb0 + 3u], de, 0.3), PLAST_LAMBDA > 0.0);
+      if (rs > 0.0) { rn = clamp((rf - act[pb0 + 1u]) / max(rs, 1e-6), -3.0, 3.0); }
       workgroupBarrier();   // every lane has read the reward state before lane 0 updates it (below)
     }
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
@@ -2034,6 +2039,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         if (rs > 0.0) {
           let rb = act[pb0 + 1u];
           act[pb0 + 1u] = mix(rb, de, 0.05);
+          if (PLAST_LAMBDA > 0.0) { act[pb0 + 3u] = rf; }
           act[pb0 + 2u] = mix(rs, abs(de - rb), 0.05);
         } else {
           act[pb0 + 2u] = 1e-3;   // first think: start the reward scale, learn from the next one

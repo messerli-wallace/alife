@@ -237,6 +237,8 @@ pub struct Cfg {
     pub plast: f32,
     pub plast_decay: f32,
     pub plast_noise: f32,
+    /// --plast-lambda: eligibility-trace decay and smoothed reward (0 = one-step, the first design)
+    pub plast_lambda: f32,
     /// Satiety: food converts at 1/(1+(e/(H*div_min))^2), so eating while full wastes food.
     pub satiety: f32,
     /// Two essential nutrients (0 = off): food from the two halves of the channels must be eaten in
@@ -438,6 +440,8 @@ pub struct Cfg {
     pub cohere_bias: f32,
     pub cohere_r: f32,
     pub follow: u32,
+    /// 0: no tick/pop overlay on rendered videos (clean shots for edits)
+    pub hud: u32,
     pub push_mode: u32,
     /// hidden layers the brain may grow (1 = the v1 brain; 2-3 = deeper, mutable layers)
     pub brain_layers: u32,
@@ -614,6 +618,7 @@ impl Default for Cfg {
             cohere_bias: 0.0,
             cohere_r: 2.0,
             follow: 0,
+            hud: 1,
             push_mode: 0,
             brain_layers: 1,
             brain_width: 32,
@@ -652,6 +657,7 @@ impl Default for Cfg {
             plast: 0.0,
             plast_decay: 0.001,
             plast_noise: 0.3,
+            plast_lambda: 0.0,
             balance: 0.0,
             balance_pass: 0.0,
             satiety: 0.0,
@@ -775,6 +781,7 @@ impl Cfg {
             "plast" => self.plast = f()?,
             "plast_decay" => self.plast_decay = f()?,
             "plast_noise" => self.plast_noise = f()?,
+            "plast_lambda" => self.plast_lambda = f()?,
             "bite_eff" => self.bite_eff = f()?,
             "steer_probe" => self.steer_probe = f()?,
             "hgt" => self.hgt = f()?,
@@ -911,6 +918,7 @@ impl Cfg {
             "cohere_bias" => self.cohere_bias = f()?,
             "cohere_r" => self.cohere_r = f()?,
             "follow" => self.follow = f()? as u32,
+            "hud" => self.hud = f()? as u32,
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
             "brain_width" => self.brain_width = ((f()? as u32).clamp(32, 128) + 31) / 32 * 32,
@@ -1315,6 +1323,7 @@ impl Engine {
             ("PLAST_OFF", if cfg.plast > 0.0 { (n * (ACT as u64 + 8)) as f64 } else { 0.0 }),
             ("PLAST_DECAY", cfg.plast_decay as f64),
             ("PLAST_NOISE", cfg.plast_noise as f64),
+            ("PLAST_LAMBDA", cfg.plast_lambda.clamp(0.0, 0.99) as f64),
             ("PAIN", if cfg.pain != 0.0 && cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("GOLDILOCKS", cfg.goldilocks as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -2775,6 +2784,8 @@ pub struct Groups {
     pub comets: usize,
     /// Centres of groups that move as one (pol > 0.5), largest first.
     pub swim: Vec<(f32, f32, usize)>,
+    /// Centres of the elongated swimmers (comets), for --follow 2.
+    pub comet: Vec<(f32, f32, usize)>,
     /// Body index per 512^2 grid cell (u32::MAX = not in a body), and per body (size, swims, comet).
     pub label: Vec<u32>,
     pub bodies: Vec<(usize, bool, bool)>,
@@ -2877,6 +2888,7 @@ pub fn groups(parts: &[Particle]) -> Groups {
                 out.swimmers += 1;
                 out.swim.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
                 if ratio > 2.0 {
+                    out.comet.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
                     out.comets += 1;
                 }
             }
@@ -3335,7 +3347,8 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     if cfg.follow != 0 && cfg.zoom > 1.0 {
         // Start on the biggest group that moves as one body.
         let g = groups(&parts);
-        if let Some(&(x, y, _)) = g.swim.first() {
+        let first = if cfg.follow == 2 && !g.comet.is_empty() { g.comet.iter().max_by_key(|c| c.2) } else { g.swim.first() };
+        if let Some(&(x, y, _)) = first {
             let lim = 1.0 - 1.0 / cfg.zoom;
             view.cx = x.clamp(-lim, lim);
             view.cy = y.clamp(-lim, lim);
@@ -3347,16 +3360,48 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     let (mut tx, mut ty) = (view.cx, view.cy);
     let (mut vx, mut vy) = (0f32, 0f32);
     let screen = 2.0 / cfg.zoom.max(1.0); // view width in world units
+    // --follow 3: follow one being: a fast cell in a small clump outside the big bodies (re-picked if it dies)
+    let mut track: Option<usize> = None;
+    let pick = |parts: &[Particle], salt: u64| -> Option<usize> {
+        let g = groups(parts);
+        let gg = body_g();
+        let mut cnt = vec![0u16; gg * gg];
+        for p in parts.iter().filter(|p| p.alive != 0) {
+            let c = body_cell(p);
+            cnt[c] = cnt[c].saturating_add(1);
+        }
+        let mut c: Vec<(f32, usize)> = parts.iter().enumerate()
+            .filter(|(_, p)| { p.alive != 0 && p.age > 30 && cnt[body_cell(p)] >= 2 && g.label[body_cell(p)] == u32::MAX })
+            .map(|(k, p)| (p.vel[0].hypot(p.vel[1]), k)).collect();
+        c.sort_by(|a, b| b.0.total_cmp(&a.0));
+        c.truncate(25);
+        if c.is_empty() { return None; }
+        let h = (salt ^ 0x9E37_79B9_7F4A_7C15).wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 33;
+        Some(c[(h as usize) % c.len()].1)
+    };
     for f in 0..cfg.frames {
         if f > 0 {
             eng.step(cfg.frame_every);
         }
         let parts = eng.particles();
+        if cfg.follow == 3 && cfg.zoom > 1.0 {
+            if track.map_or(true, |k| parts[k].alive == 0) {
+                track = pick(&parts, cfg.seed as u64 ^ eng.tick as u64);
+                if let Some(k) = track {
+                    if f == 0 { view.cx = parts[k].pos[0]; view.cy = parts[k].pos[1]; }
+                }
+            }
+            if let Some(k) = track {
+                let lim = 1.0 - 1.0 / cfg.zoom;
+                tx = parts[k].pos[0].clamp(-lim, lim);
+                ty = parts[k].pos[1].clamp(-lim, lim);
+            }
+        }
         let every = if cfg.follow != 0 { 5 } else { 30 };
-        if cfg.zoom > 1.0 && f % every == every - 1 {
+        if cfg.zoom > 1.0 && cfg.follow != 3 && f % every == every - 1 {
             // Follow the nearest big group (with --follow 1: the nearest swimmer).
             let g = groups(&parts);
-            let pool = if cfg.follow != 0 { &g.swim } else { &g.centres };
+            let pool = if cfg.follow == 2 && !g.comet.is_empty() { &g.comet } else if cfg.follow != 0 { &g.swim } else { &g.centres };
             let min = if cfg.follow != 0 { 30 } else { 100 };
             if let Some(&(x, y, _)) = pool.iter().filter(|c| c.2 >= min).min_by(|a, b| {
                 ((a.0 - tx).powi(2) + (a.1 - ty).powi(2)).total_cmp(&((b.0 - tx).powi(2) + (b.1 - ty).powi(2)))
@@ -3371,11 +3416,12 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
         }
         if cfg.zoom > 1.0 {
             // critically damped spring toward the target, top speed 0.6% of the view per frame
-            let (k, d) = (0.004, 0.13);
+            // --follow 2 (comets): a stiffer, faster camera that keeps up with a swimming body
+            let (k, d) = if cfg.follow >= 2 { (0.012, 0.18) } else { (0.004, 0.13) };
             vx = vx * (1.0 - d) + (tx - view.cx) * k;
             vy = vy * (1.0 - d) + (ty - view.cy) * k;
             let sp = (vx * vx + vy * vy).sqrt();
-            let max = 0.006 * screen;
+            let max = if cfg.follow >= 2 { 0.02 } else { 0.006 } * screen;
             if sp > max {
                 vx *= max / sp;
                 vy *= max / sp;
@@ -3386,7 +3432,7 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
         let fld = eng.field();
         let alive = parts.iter().filter(|p| p.alive != 0).count();
         let mut img = render(&cfg, &parts, &fld, &view, w, h);
-        hud(&mut img, w, h, &format!("tick {}  pop {}  zoom {:.1}x", eng.tick, alive, view.zoom));
+        if cfg.hud != 0 { hud(&mut img, w, h, &format!("tick {}  pop {}  zoom {:.1}x", eng.tick, alive, view.zoom)); }
         stdin.write_all(&img)?;
     }
     drop(child.stdin.take());
@@ -3430,7 +3476,7 @@ impl VideoWriter {
         let alive = parts.iter().filter(|p| p.alive != 0).count();
         let view = View { cx: 0.0, cy: 0.0, zoom: 1.0 };
         let mut img = render(&eng.cfg, &parts, &fld, &view, self.w, self.h);
-        hud(&mut img, self.w, self.h, &format!("tick {}  pop {}", eng.tick, alive));
+        if eng.cfg.hud != 0 { hud(&mut img, self.w, self.h, &format!("tick {}  pop {}", eng.tick, alive)); }
         let stdin = self.child.stdin.as_mut().context("ffmpeg stdin closed")?;
         stdin.write_all(&img)?;
         self.frames += 1;
