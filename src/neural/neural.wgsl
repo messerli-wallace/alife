@@ -667,6 +667,7 @@ fn make_random(slot: u32, key: u32) {
   for (var w = 0u; w < GW; w++) { random_word(slot, key, w); }
   for (var j = 0u; j < NL * H; j++) { hidden[slot * NL * H + j] = 0.0; }
   for (var j = 0u; j < ACT; j++) { act[slot * ACT + j] = 0.0; }
+  if (PLAST > 0.0) { for (var j = 0u; j < PLW; j++) { act[pl(slot, j)] = 0.0; } }
   particles[slot] = random_particle(key);
   if (MINERAL) { act[nslot(slot)] = 2.0 * N_DIV; act[nslot(slot) + 1u] = 0.0; }
   if (NN_MOTOR > 0.0) { act[mslot(slot)] = 0.0; act[mslot(slot) + 1u] = 0.0; }
@@ -774,6 +775,7 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   for (var w = l; w < GW; w += 64u) { random_word(slot, key, w); }
   for (var k = l; k < NL * H; k += 64u) { hidden[slot * NL * H + k] = 0.0; }
   for (var k = l; k < ACT; k += 64u) { act[slot * ACT + k] = 0.0; }
+  if (PLAST > 0.0) { for (var k = l; k < PLW; k += 64u) { act[pl(slot, k)] = 0.0; } }
   if (l == 0u) {
     particles[slot] = random_particle(key);
     if (CONSERVE) {
@@ -802,6 +804,56 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
     if (NN_MOTOR > 0.0) { act[mslot(slot)] = 0.0; act[mslot(slot) + 1u] = 0.0; }
     atomicAdd(&stats[3], 1u);
   }
+}
+
+// --- Evolvable rates (need --sense-ch 0: they live in the then-unused sense-range words) ---------------------------
+// --clock 1: each cell inherits how often it thinks (every 1, 2, 4, 8 or 16 ticks; word OFF_SENSE .x). Thinking
+//   costs: brain upkeep scales with think_every / interval, so a fast thinker pays more and a slow one less. A cell
+//   also only divides on its think ticks.
+// --tempo R: pace of life (OFF_SENSE .y): a heritable factor s = 2^(+-R) that scales absorption, upkeep and movement
+//   gain by s and the division threshold by 1/s (clamped 0.5..2): fast cells eat, burn, move and breed fast.
+// --plast K: in-life learning (OFF_SENSE+1 .x): a heritable learning rate eta = K * max(tanh(x), 0). Each think the
+//   cell's energy change since its last think, against its own running average, is the reward; a learned bias on each
+//   output (32 absorb gates, motor x/y, bite, split) moves along what the output did last time (node perturbation:
+//   reward x (logit - its running mean)), with exploration noise only in cells that learn. Children start blank.
+override CLOCK: bool = false;
+override TEMPO: f32 = 0.0;
+override PLAST: f32 = 0.0;
+override PLAST_OFF: u32 = 0u;
+override PLAST_DECAY: f32 = 0.001;
+override PLAST_NOISE: f32 = 0.3;
+const PLW: u32 = 112u;   // per cell: 36 learned biases, 36 running means, 36 eligibilities, e_prev, reward mean, reward scale
+fn think_t(i: u32) -> u32 {
+  if (!CLOCK) { return max(p.think_every, 1u); }
+  return 1u << u32(clamp(round(unpack2x16float(gw(i, OFF_SENSE)).x + 2.0), 0.0, 4.0));
+}
+fn tempo(i: u32) -> f32 {
+  if (TEMPO == 0.0) { return 1.0; }
+  return exp2(clamp(unpack2x16float(gw(i, OFF_SENSE)).y, -2.0, 2.0) * 0.5 * TEMPO);
+}
+fn eta_of(i: u32) -> f32 {
+  if (PLAST == 0.0) { return 0.0; }
+  return PLAST * max(tanh(unpack2x16float(gw(i, OFF_SENSE + 1u)).x), 0.0);
+}
+fn pl(i: u32, k: u32) -> u32 { return PLAST_OFF + i * PLW + k; }
+// One output's learned logit: update its bias from the last action's eligibility and this think's reward, add
+// exploration noise (learners only), and keep the new eligibility.
+fn plastic(i: u32, k: u32, z: f32, rn: f32, et: f32) -> f32 {
+  let bi = pl(i, k);
+  let mi = pl(i, 36u + k);
+  let ei = pl(i, 72u + k);
+  var pb = act[bi];
+  pb = clamp(pb + et * rn * act[ei] - PLAST_DECAY * pb, -4.0, 4.0);
+  var zz = z + pb;
+  if (et > 0.0) {
+    let key = pcg(i * 0x9E3779B1u ^ p.tick * 0x85EBCA77u ^ k * 0xC2B2AE3Du ^ p.seed);
+    zz += PLAST_NOISE * (rnd(key) + rnd(key ^ 0x5bd1e995u) - 1.0) * 2.45;
+  }
+  let mu = mix(act[mi], zz, 0.1);
+  act[bi] = pb;
+  act[mi] = mu;
+  act[ei] = zz - mu;
+  return zz;
 }
 
 // --bite-ahead D (front mouth): a moving cell bites the grid square D squares ahead of it along its velocity, so in a
@@ -899,7 +951,7 @@ fn demand(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c] * gate_scale(i); }
   if (FIELD_COMPETE && take > 1e-6) {
@@ -1299,7 +1351,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     }
     workgroupBarrier();
   }
-  var take = min(rate * p.absorb_max * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25 / crowd);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25 / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
@@ -1661,7 +1713,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     atomicAdd(&delta[KIN_COHERE_OFF + 3u * cells + ci], fx(sin(2.0 * kin_hue)));
   }
   // Think (staggered: each particle every think_every ticks).
-  var think = ((p.tick + i) % max(p.think_every, 1u)) == 0u;
+  var think = ((p.tick + i) % think_t(i)) == 0u;
   if (FREEZE_ALL && pt.age >= 4u) { think = false; }
   // --gate-static 3 (competition knockout): only lineages whose heritable hue is in the first half are frozen
   let frozen_half = FREEZE_HALF && select(fract(tr1.y) < 0.5, (i & 1u) == 1u, FREEZE_PARITY);
@@ -1828,6 +1880,18 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
     act[i * ACT + 4u + c] = aim;
+    // --plast: this think's reward = energy change since the cell's last think, against its own running average
+    var rn = 0.0;
+    var et = 0.0;
+    var de = 0.0;
+    if (PLAST > 0.0) {
+      et = eta_of(i);
+      let pb0 = pl(i, 108u);
+      de = e - act[pb0];
+      let rs = act[pb0 + 2u];
+      if (rs > 0.0) { rn = clamp((de - act[pb0 + 1u]) / max(rs, 1e-6), -3.0, 3.0); }
+      workgroupBarrier();   // every lane has read the reward state before lane 0 updates it (below)
+    }
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
     // lineages keep their own gate values but nothing responds to the moment.
     if (p.absorb_ctl != 0.0 && ((p.gate_static == 0.0 && (!frozen_half || FREEZE_SHAM)) || pt.age < 4u)) {
@@ -1837,6 +1901,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       } else {
         gq = out_row(i, OFF_ABS + c * L2W);
       }
+      if (PLAST > 0.0 && !COOP) { gq = plastic(i, c, gq, rn, et); }
       if (GATE_SOFTMAX > 0.0) {
         workgroupBarrier();
         s_red[l] = vec4f(gq, 0.0, 0.0, 0.0);
@@ -1944,16 +2009,37 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
       mot_y = tanh(coop_row(i, c, OFF_MOTOR + L2W));
     }
     if (l == 0u) {
-      act[i * ACT + 0u] = sigm(s_o[0]);             // split gate
+      var z_split = s_o[0];
+      if (PLAST > 0.0 && !COOP) { z_split = plastic(i, 35u, z_split, rn, et); }
+      act[i * ACT + 0u] = sigm(z_split);            // split gate
       act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
-      if (PREDATION) { act[i * ACT + 68u] = select(sigm(out_row(i, OFF_BITE)), bite_c, COOP); }
+      if (PREDATION) {
+        var zb = out_row(i, OFF_BITE);
+        if (PLAST > 0.0 && !COOP) { zb = plastic(i, 34u, zb, rn, et); }
+        act[i * ACT + 68u] = select(sigm(zb), bite_c, COOP);
+      }
       if (NN_MOTOR > 0.0) {
         let ms = mslot(i);
-        act[ms]      = select(tanh(out_row(i, OFF_MOTOR)),       mot_x, COOP);
-        act[ms + 1u] = select(tanh(out_row(i, OFF_MOTOR + L2W)), mot_y, COOP);
+        var zx = out_row(i, OFF_MOTOR);
+        var zy = out_row(i, OFF_MOTOR + L2W);
+        if (PLAST > 0.0 && !COOP) { zx = plastic(i, 32u, zx, rn, et); zy = plastic(i, 33u, zy, rn, et); }
+        act[ms]      = select(tanh(zx), mot_x, COOP);
+        act[ms + 1u] = select(tanh(zy), mot_y, COOP);
       }
       act[i * ACT + 2u] = wgate;
       act[i * ACT + 3u] = wamt;
+      if (PLAST > 0.0) {
+        let pb0 = pl(i, 108u);
+        let rs = act[pb0 + 2u];
+        if (rs > 0.0) {
+          let rb = act[pb0 + 1u];
+          act[pb0 + 1u] = mix(rb, de, 0.05);
+          act[pb0 + 2u] = mix(rs, abs(de - rb), 0.05);
+        } else {
+          act[pb0 + 2u] = 1e-3;   // first think: start the reward scale, learn from the next one
+        }
+        act[pb0] = e;
+      }
       // Colour = behaviour: lineage hue, tinted by what it writes.
       var wc = vec3f(0.0);
       var ws = 0.0;
@@ -2206,7 +2292,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let nz = vec2f(rnd(i * 31u + p.tick * 977u) - 0.5, rnd(i * 57u + p.tick * 1693u + 11u) - 0.5);
   let tr2 = unpack2x16float(gw(i, OFF_TRAIT + 2u));
   let damp = clamp(p.damping * exp2(clamp(tr2.x, -3.0, 3.0) * p.phys), 0.01, 0.95);
-  var mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys);
+  var mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys) * tempo(i);
   if (E_MOVE > 0.0) {
     let ef = clamp(e / p.div_min, 0.0, 1.0);
     let fl = select(E_MOVE, 0.03, E_MOVE >= 1.0);
@@ -2230,7 +2316,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
-  var cost = p.upkeep + p.brain_cost * f32(units) + p.move_cost * dot(v, v);
+  var cost = p.upkeep * tempo(i) + p.brain_cost * f32(units) * select(1.0, f32(max(p.think_every, 1u)) / f32(think_t(i)), CLOCK) + p.move_cost * dot(v, v);
   // --store-leak k: holding energy costs energy (a fraction k of the store per tick, like heat loss), so hoarding
   // has a price. Under --conserve it goes back to the field, where decay is the sink.
   if (STORE_LEAK > 0.0) { cost += STORE_LEAK * max(e, 0.0); }
@@ -2316,6 +2402,9 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   atomicAdd(&stats[0], 1u);
   atomicAdd(&stats[4], u32(clamp(pt.energy, 0.0, 40.0) * 100.0));
   atomicAdd(&stats[5], units);
+  if (CLOCK) { atomicAdd(&stats[36u + u32(round(log2(f32(think_t(i)))))], 1u); }
+  if (TEMPO > 0.0) { atomicAdd(&stats[41u + u32(clamp(floor((log2(tempo(i)) / TEMPO + 1.0) * 2.5), 0.0, 4.0))], 1u); }
+  if (PLAST > 0.0) { atomicAdd(&stats[46u + u32(clamp(ceil(eta_of(i) / PLAST * 3.0), 0.0, 3.0))], 1u); }
   atomicAdd(&stats[7], u32(sp * 100.0));
   atomicAdd(&stats[8], u32(clamp(gain, 0.0, 1.0) * 100000.0));
   atomicAdd(&stats[9], u32(range * 100.0));
@@ -2352,8 +2441,8 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   var pt = particles[i];
   // age 0 = dead or born this tick (its genome may be mid-copy).
   if (pt.alive == 0u || pt.age == 0u) { return; }
-  if (((p.tick + i) % max(p.think_every, 1u)) != 0u) { return; }
-  if (act[i * ACT] < 0.5 || pt.energy < p.div_min) { return; }
+  if (((p.tick + i) % think_t(i)) != 0u) { return; }
+  if (act[i * ACT] < 0.5 || pt.energy < p.div_min * clamp(1.0 / tempo(i), 0.5, 2.0)) { return; }
   if (MINERAL && act[nslot(i)] < N_DIV) { return; }
   // Space is local: no room to divide where the grid cell is already full.
   if (p.crowd_max > 0.0) {
@@ -2453,6 +2542,7 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     if (NN_MOTOR > 0.0 && l < 2u) { act[mslot(child) + l] = select(0.0, act[mslot(i) + l], INHERIT); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
     if (l < ACT) { act[child * ACT + l] = select(act[i * ACT + l], 0.0, l == 0u); }
+    if (PLAST > 0.0) { for (var k = l; k < PLW; k += 256u) { act[pl(child, k)] = 0.0; } }
   }
 }
 

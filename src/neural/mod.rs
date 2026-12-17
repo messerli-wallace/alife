@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 36; // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 50; // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -226,6 +226,17 @@ pub struct Cfg {
     pub bite_ahead: f32,
     /// Pain (needs --predation and --nn-motor-body): the age input becomes how much of the cell's energy was bitten off this tick.
     pub pain: f32,
+    /// Evolvable brain clock (needs --sense-ch 0): each cell inherits its think interval (1..16 ticks); brain upkeep
+    /// scales with think_every / interval. See the shader's CLOCK.
+    pub clock: f32,
+    /// Evolvable pace of life (needs --sense-ch 0): heritable factor 2^(+-R) on absorption, upkeep, movement gain, and
+    /// 1/factor on the division threshold. 0 = off.
+    pub tempo: f32,
+    /// In-life learning (needs --sense-ch 0): the largest heritable learning rate (0 = off). Reward = energy change
+    /// per think; learned output biases follow it. --plast-decay, --plast-noise.
+    pub plast: f32,
+    pub plast_decay: f32,
+    pub plast_noise: f32,
     /// Satiety: food converts at 1/(1+(e/(H*div_min))^2), so eating while full wastes food.
     pub satiety: f32,
     /// Two essential nutrients (0 = off): food from the two halves of the channels must be eaten in
@@ -636,6 +647,11 @@ impl Default for Cfg {
             recycle_waste: 0.0,
             bite_ahead: 0.0,
             pain: 0.0,
+            clock: 0.0,
+            tempo: 0.0,
+            plast: 0.0,
+            plast_decay: 0.001,
+            plast_noise: 0.3,
             balance: 0.0,
             balance_pass: 0.0,
             satiety: 0.0,
@@ -754,6 +770,11 @@ impl Cfg {
             "recycle_waste" => self.recycle_waste = f()?,
             "bite_ahead" => self.bite_ahead = f()?,
             "pain" => self.pain = f()?,
+            "clock" => self.clock = f()?,
+            "tempo" => self.tempo = f()?,
+            "plast" => self.plast = f()?,
+            "plast_decay" => self.plast_decay = f()?,
+            "plast_noise" => self.plast_noise = f()?,
             "bite_eff" => self.bite_eff = f()?,
             "steer_probe" => self.steer_probe = f()?,
             "hgt" => self.hgt = f()?,
@@ -1058,6 +1079,10 @@ pub struct Stats {
     /// --gate-static 5/6: births and deaths of the odd (frozen) slots this tick
     pub frozen_births: u32,
     pub frozen_deaths: u32,
+    /// --clock / --tempo / --plast histograms (counts)
+    pub clock_h: [u32; 5],
+    pub tempo_h: [u32; 5],
+    pub plast_h: [u32; 4],
 }
 
 impl Engine {
@@ -1109,7 +1134,11 @@ impl Engine {
         let particles = storage_init(device, queue, "particles", &[], n * 32);
         let hidden = storage_init(device, queue, "hidden", &[], n * (NL * lay.h) as u64 * 4);
         // cached outputs, then 4 energy-source averages (--sources), 2 mineral slots, 2 RNN motor slots (not checkpointed)
-        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 8) * 4);
+        // --plast: then PLW (112) floats per cell of learned state
+        if (cfg.clock != 0.0 || cfg.tempo > 0.0 || cfg.plast > 0.0) && cfg.sense_ch != 0.0 {
+            bail!("--clock/--tempo/--plast keep their genes in the sense-range words: they need --sense-ch 0");
+        }
+        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 8 + if cfg.plast > 0.0 { 112 } else { 0 }) * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
@@ -1280,6 +1309,12 @@ impl Engine {
             ("RECYCLE_RATE", cfg.recycle_rate.clamp(0.0, 1.0) as f64),
             ("RECYCLE_WASTE", cfg.recycle_waste.clamp(0.0, 1.0) as f64),
             ("BITE_AHEAD", cfg.bite_ahead as f64),
+            ("CLOCK", if cfg.clock != 0.0 { 1.0 } else { 0.0 }),
+            ("TEMPO", cfg.tempo.max(0.0) as f64),
+            ("PLAST", cfg.plast.max(0.0) as f64),
+            ("PLAST_OFF", if cfg.plast > 0.0 { (n * (ACT as u64 + 8)) as f64 } else { 0.0 }),
+            ("PLAST_DECAY", cfg.plast_decay as f64),
+            ("PLAST_NOISE", cfg.plast_noise as f64),
             ("PAIN", if cfg.pain != 0.0 && cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("GOLDILOCKS", cfg.goldilocks as f64),
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
@@ -1830,6 +1865,9 @@ impl Engine {
             frozen: s[33],
             frozen_births: s[34],
             frozen_deaths: s[35],
+            clock_h: [s[36], s[37], s[38], s[39], s[40]],
+            tempo_h: [s[41], s[42], s[43], s[44], s[45]],
+            plast_h: [s[46], s[47], s[48], s[49]],
         }
     }
 
@@ -3096,6 +3134,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets);
             println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
+            if cfg.clock != 0.0 || cfg.tempo > 0.0 || cfg.plast > 0.0 {
+                let pc = |h: &[u32]| { let t = h.iter().sum::<u32>().max(1) as f32; h.iter().map(|&x| format!("{:.0}", 100.0 * x as f32 / t)).collect::<Vec<_>>().join("/") };
+                println!("  rates %: think every 1/2/4/8/16 [{}]  tempo slow..fast [{}]  learn none/low/mid/high [{}]", pc(&s.clock_h), pc(&s.tempo_h), pc(&s.plast_h));
+            }
             if cfg.sources != 0 {
                 println!("  {}", eng.sources_line(&parts, &g));
             }
