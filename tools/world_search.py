@@ -1,0 +1,362 @@
+"""World search v2: a novelty archive over `alife neural` universes, run on several GPUs at once.
+
+After Fraser Price's Dec 11 thread (his project `holon`) and Sakana AI's ASAL (arXiv 2412.17799):
+  1. pick a parent from the archive (or a seed / a random point) and mutate its world parameters;
+  2. simulate it from scratch and film the whole world while it runs;
+  3. embed the late frames with CLIP; find the nearest world already in the archive;
+  4. keep it if it is far from everything kept (or the archive is still small); otherwise it replaces its nearest
+     neighbour only if it scores higher. Score = ASAL open-endedness (the frames keep changing) plus a small bonus
+     for swimming groups. This stands in for Fraser's LLM judge until we have a video judge.
+
+There are no niches chosen by hand: what gets kept is whatever looks new.
+
+Workers are slots on GPUs: `local:N` runs N worlds at once on this machine's GPU; `ssh:HOST:ADAPTER:N` runs N at
+once on a remote box (ALIFE_ADAPTER=ADAPTER picks the GPU there; the remote needs a built alife at --remote-exe).
+
+  python tools/world_search.py --gpus local:3 --hours 6
+  python tools/world_search.py --gpus local:3,ssh:mybox:04:00:3 --remote-exe '~/alife/target/release/alife'
+  python tools/world_search.py --sheet        # redraw archive.jpg / recent.jpg only
+"""
+import argparse, json, math, os, random, re, shlex, subprocess, sys, threading, time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BASE = ROOT / "tools" / "search" / "small-base.txt"
+OUT = ROOT / "runs" / "wsearch"
+EXE = ROOT / "target" / "release" / ("alife.exe" if os.name == "nt" else "alife")
+TICKS, SIZE = 25000, 384
+
+# Every world: energy conservation on, no free sun floor, behaviour colours, no HUD.
+FIXED = {"conserve": 1, "sun-base": 0, "colour-mode": 4, "hud": 0, "report-every": 1000, "crf": 23,
+         "video-during": 1, "video-tail": 0, "zoom": 1, "follow": 0}
+
+# name, lo, hi, log-scale, int. Ranges bracket the current small-world recipe.
+PARAMS = [
+    ("sun-amp", 0.008, 0.08, True, False), ("sun-radius", 0.08, 0.4, True, False),
+    ("sun-speed", 0.00002, 0.005, True, False), ("n-src", 3, 24, True, True),
+    ("predation", 0.003, 0.1, True, False), ("recycle", 0.0, 0.6, False, False),
+    ("chem-push", 0.0, 2.0, False, False), ("bite-ahead", 0.0, 3.0, False, False),
+    ("pain", 0.0, 2.0, False, False), ("brain-cost", 1e-6, 1e-3, True, False),
+    ("move-gain", 0.04, 0.3, True, False), ("damping", 0.3, 0.85, False, False),
+    ("nn-motor", 0.1, 1.0, True, False), ("mut-rate", 0.003, 0.05, True, False),
+    ("upkeep", 0.0005, 0.004, True, False), ("absorb-max", 0.15, 0.6, True, False),
+    ("div-min", 1.0, 2.5, False, False), ("steric", 0.0, 0.6, False, False),
+    ("cohere", 0.0, 1.0, False, False), ("kin-bite", 0.002, 0.05, True, False),
+    ("clock", 0, 1, False, True), ("tempo", 0.0, 1.0, False, False), ("plast", 0.0, 2.0, False, False),
+]
+SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1}  # below this, off
+
+RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
+          "recycle": 0.25, "chem-push": 1.0, "bite-ahead": 1.5, "pain": 1.0, "brain-cost": 1e-5,
+          "move-gain": 0.1, "damping": 0.65, "nn-motor": 0.42, "mut-rate": 0.01, "upkeep": 0.0015,
+          "absorb-max": 0.36, "div-min": 1.6, "steric": 0.32, "cohere": 0.0, "kin-bite": 0.015,
+          "clock": 0, "tempo": 0.0, "plast": 0.0}
+SEEDS = [RECIPE, {**RECIPE, "clock": 1}, {**RECIPE, "plast": 2.0}, {**RECIPE, "chem-push": 2.0},
+         {**RECIPE, "tempo": 1.0, "clock": 1}]
+
+MIN_ARCHIVE = 24        # keep everything until the archive has this many
+NN_QUANTILE = 0.4       # "far" = farther than this quantile of the archive's own nearest-neighbour distances
+MAX_ARCHIVE = 400
+
+
+def norm(p):
+    out = []
+    for name, lo, hi, lg, _ in PARAMS:
+        v = float(p[name])
+        out.append((math.log(max(v, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) if lg else (v - lo) / (hi - lo))
+    return out
+
+
+def denorm(x):
+    p = {}
+    for (name, lo, hi, lg, it), u in zip(PARAMS, x):
+        u = min(max(u, 0.0), 1.0)
+        v = math.exp(math.log(lo) + u * (math.log(hi) - math.log(lo))) if lg else lo + u * (hi - lo)
+        if name in SNAP_ZERO and v < SNAP_ZERO[name]:
+            v = 0.0
+        p[name] = int(round(v)) if it else float(f"{v:.6g}")
+    return p
+
+
+def mutate(p, sigma):
+    return denorm([u + random.gauss(0, sigma) for u in norm(p)])
+
+
+def base_args():
+    words = BASE.read_text(encoding="utf-8-sig").split()
+    assert words[0] == "neural"
+    return {words[i].lstrip("-"): words[i + 1] for i in range(1, len(words), 2)}
+
+
+def world_args(p, seed, video):
+    d = base_args()
+    d.update({k: str(v) for k, v in FIXED.items()})
+    d.update({k: str(v) for k, v in p.items()})
+    fe = max(1, TICKS // 25)  # 25 frames across the run, whatever its length
+    d.update({"seed": str(seed), "ticks": str(TICKS), "frames": str(TICKS // fe + 1),
+              "frame-every": str(fe), "size": str(SIZE), "video": video})
+    return ["neural"] + [x for k, v in d.items() for x in (f"--{k}", v)]
+
+
+# --- workers ------------------------------------------------------------------------------
+
+def wsl_path(p):
+    p = str(Path(p).resolve())
+    return "/mnt/" + p[0].lower() + p[2:].replace("\\", "/") if os.name == "nt" else p
+
+
+def ssh_cmd(args):  # on Windows the ssh keys live in WSL
+    return (["wsl", "-e"] if os.name == "nt" else []) + args
+
+
+class Slot:
+    def __init__(self, spec, remote_exe, remote_dir):
+        f = spec.split(":")
+        self.kind = f[0]
+        if self.kind == "local":
+            self.host, self.adapter = None, None
+        else:  # ssh:HOST:BUS:DEV.FN, e.g. ssh:box:04:00
+            self.host, self.adapter = f[1], ":".join(f[2:4])
+        self.remote_exe, self.remote_dir = remote_exe, remote_dir
+        self.name = "local" if self.kind == "local" else f"{self.host}/{self.adapter}"
+
+    def run(self, wid, args_fn, d):
+        d.mkdir(parents=True, exist_ok=True)
+        t0 = time.time()
+        if self.kind == "local":
+            args = args_fn((d / "tl.mp4").as_posix())
+            with open(d / "log.txt", "w") as f:
+                r = subprocess.run([str(EXE)] + args[0:], stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, timeout=5400)
+            ok = r.returncode == 0
+        else:
+            rd = f"{self.remote_dir}/{wid}"
+            args = args_fn(f"{rd}/tl.mp4")
+            cmd = (f"mkdir -p {rd} && ALIFE_ADAPTER={self.adapter} {self.remote_exe} "
+                   + " ".join(shlex.quote(a) for a in args) + f" > {rd}/log.txt 2>&1")
+            r = subprocess.run(ssh_cmd(["ssh", self.host, cmd]), capture_output=True, text=True, timeout=5400)
+            ok = r.returncode == 0
+            for fn in ("tl.mp4", "log.txt"):
+                subprocess.run(ssh_cmd(["scp", "-q", f"{self.host}:{rd}/{fn}", wsl_path(d / fn)]), timeout=600)
+            subprocess.run(ssh_cmd(["ssh", self.host, f"rm -rf {rd}"]), timeout=120)
+        return ok and (d / "tl.mp4").exists(), round(time.time() - t0)
+
+
+# --- footage ------------------------------------------------------------------------------
+
+def frames_of(mp4):
+    from PIL import Image
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(mp4), "-vf", "scale=224:224",
+                          "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    n = len(raw) // (224 * 224 * 3)
+    return [Image.frombytes("RGB", (224, 224), raw[i * 150528:(i + 1) * 150528]) for i in range(n)]
+
+
+class Clip:
+    def __init__(self):
+        import torch, open_clip
+        self.torch = torch
+        torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
+        self.model, _, self.pre = open_clip.create_model_and_transforms("ViT-B-32", pretrained="laion2b_s34b_b79k")
+        self.model.eval()
+
+    def img(self, images):
+        with self.torch.no_grad():
+            z = self.model.encode_image(self.torch.stack([self.pre(i) for i in images]))
+            return (z / z.norm(dim=-1, keepdim=True)).tolist()
+
+
+def dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def unit(v):
+    n = math.sqrt(sum(x * x for x in v)) or 1.0
+    return [x / n for x in v]
+
+
+def stats(log):
+    pops = [int(m) for m in re.findall(r"pop +(\d+)", log)]
+    g = re.findall(r"groups (\d+)  mean (\d+)  largest (\d+)  in-groups (\d+)%  pol ([\d.]+)  swimmers (\d+)  comets (\d+)", log)
+    last = [float(x) for x in g[-1]] if g else [0] * 7
+    return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last))}
+
+
+def evaluate(clip, mp4, st):
+    fr = frames_of(mp4)
+    if len(fr) < 6:
+        return None
+    lum = [sum(im.convert("L").getdata()) / (224 * 224 * 255) for im in fr]
+    if st["pop"] < 300 or lum[-1] < 0.01:
+        return None  # dead or empty
+    Z = clip.img(fr)
+    late = Z[len(Z) // 2:]
+    # ASAL open-endedness: 1 - mean over t of the best match among earlier frames (higher = keeps changing)
+    oe = 1 - sum(max(dot(Z[t], Z[s]) for s in range(t)) for t in range(1, len(Z))) / (len(Z) - 1)
+    score = oe + min(0.3, 0.004 * st["swimmers"])
+    return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4)}
+
+
+# --- archive ------------------------------------------------------------------------------
+
+class Search:
+    def __init__(self, sigma):
+        self.lock, self.clip_lock = threading.Lock(), threading.Lock()
+        self.sigma = sigma
+        f = OUT / "state.json"
+        self.s = json.loads(f.read_text()) if f.exists() else {"worlds": [], "archive": [], "next": 0}
+        self.clip = None
+
+    def save(self):
+        (OUT / "state.json").write_text(json.dumps(self.s))
+
+    def candidate(self):
+        with self.lock:
+            wid = f"w{self.s['next']:05d}"
+            self.s["next"] += 1
+            n = self.s["next"] - 1
+            arch = self.s["archive"]
+            if n < len(SEEDS):
+                p, parent = dict(SEEDS[n]), "seed"
+            elif not arch or random.random() < 0.1:
+                p, parent = denorm([random.random() for _ in PARAMS]), "random"
+            else:
+                par = random.choice(arch)
+                p, parent = mutate(par["params"], self.sigma), par["id"]
+            self.save()
+        return wid, p, parent, random.randrange(1, 10 ** 6)
+
+    def threshold(self):
+        Z = [a["z"] for a in self.s["archive"]]
+        if len(Z) < MIN_ARCHIVE:
+            return 0.0
+        nn = sorted(1 - max(dot(z, y) for j, y in enumerate(Z) if j != i) for i, z in enumerate(Z))
+        return max(0.005, nn[int(NN_QUANTILE * (len(nn) - 1))])
+
+    def consider(self, rec, ev):
+        with self.lock:
+            arch = self.s["archive"]
+            rec.update({k: ev[k] for k in ("oe", "score")})
+            if arch:
+                sims = [dot(ev["z"], a["z"]) for a in arch]
+                j = max(range(len(arch)), key=lambda i: sims[i])
+                rec["nn"], rec["dist"] = arch[j]["id"], round(1 - sims[j], 4)
+            else:
+                j, rec["dist"] = None, 1.0
+            thr = self.threshold()
+            entry = {"id": rec["id"], "params": rec["params"], "z": ev["z"], "score": ev["score"], "oe": ev["oe"],
+                     "stats": rec["stats"]}
+            if len(arch) < MIN_ARCHIVE or rec["dist"] > thr:
+                arch.append(entry)
+                rec["fate"] = "new"
+                if len(arch) > MAX_ARCHIVE:  # drop the lowest scorer
+                    arch.remove(min(arch, key=lambda a: a["score"]))
+            elif ev["score"] > arch[j]["score"]:
+                rec["fate"] = f"replaced {arch[j]['id']}"
+                arch[j] = entry
+            else:
+                rec["fate"] = f"lost to {arch[j]['id']}"
+            rec["thr"] = round(thr, 4)
+            self.s["worlds"].append(rec)
+            self.save()
+
+    def work(self, slot, deadline):
+        while time.time() < deadline:
+            wid, p, parent, seed = self.candidate()
+            d = OUT / "worlds" / wid
+            try:
+                ok, secs = slot.run(wid, lambda v: world_args(p, seed, v), d)
+            except Exception as e:  # keep the other slots going
+                ok, secs = False, 0
+                (d / "error.txt").write_text(repr(e))
+            log = (d / "log.txt").read_text(errors="replace") if (d / "log.txt").exists() else ""
+            st = stats(log)
+            rec = {"id": wid, "parent": parent, "params": p, "seed": seed, "gpu": slot.name, "secs": secs, "stats": st}
+            ev = None
+            if ok:
+                with self.clip_lock:
+                    if self.clip is None:
+                        self.clip = Clip()
+                    ev = evaluate(self.clip, d / "tl.mp4", st)
+            if ev is None:
+                rec["fate"] = "dead" if ok else "failed"
+                with self.lock:
+                    self.s["worlds"].append(rec)
+                    self.save()
+            else:
+                self.consider(rec, ev)
+            print(f"{time.strftime('%H:%M')} {wid} {slot.name:>14} {secs:5d}s pop {st['pop']:6d} swim {st['swimmers']:4.0f} "
+                  f"{rec.get('fate')}  dist {rec.get('dist', '-')} thr {rec.get('thr', '-')} score {rec.get('score', '-')}"
+                  f"  [archive {len(self.s['archive'])}]", flush=True)
+            if len(self.s["worlds"]) % 6 == 0:
+                with self.lock:
+                    sheets(self.s)
+
+
+def last_frame(mp4, size=240):
+    from PIL import Image
+    raw = subprocess.run(["ffmpeg", "-loglevel", "error", "-sseof", "-0.2", "-i", str(mp4), "-frames:v", "1",
+                          "-vf", f"scale={size}:{size}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+    return Image.frombytes("RGB", (size, size), raw[:size * size * 3]) if len(raw) >= size * size * 3 else None
+
+
+def grid(items, path, cols=8, size=240):
+    from PIL import Image, ImageDraw
+    tiles = []
+    for wid, label in items:
+        im = last_frame(OUT / "worlds" / wid / "tl.mp4", size)
+        if im is None:
+            continue
+        ImageDraw.Draw(im).text((4, size - 14), label, fill=(255, 255, 0))
+        tiles.append(im)
+    if not tiles:
+        return
+    rows = (len(tiles) + cols - 1) // cols
+    out = Image.new("RGB", (size * cols, size * rows))
+    for i, t in enumerate(tiles):
+        out.paste(t, ((i % cols) * size, (i // cols) * size))
+    out.save(path, quality=85)
+
+
+def sheets(s):
+    arch = sorted(s["archive"], key=lambda a: -a["score"])
+    grid([(a["id"], f"{a['id']} s{a['score']:.2f} sw{a['stats']['swimmers']:.0f}") for a in arch[:64]], OUT / "archive.jpg")
+    recent = [w for w in s["worlds"] if w.get("fate") not in ("failed",)][-32:]
+    grid([(w["id"], f"{w['id']} {w.get('fate', '')[:12]}") for w in recent], OUT / "recent.jpg")
+
+
+def main():
+    global TICKS, OUT, EXE
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
+    ap.add_argument("--hours", type=float, default=6)
+    ap.add_argument("--ticks", type=int, default=TICKS)
+    ap.add_argument("--sigma", type=float, default=0.12)
+    ap.add_argument("--out", default=str(OUT))
+    ap.add_argument("--exe", default=str(EXE))
+    ap.add_argument("--remote-exe", default="~/alife/target/release/alife")
+    ap.add_argument("--remote-dir", default="alife/wsearch")
+    ap.add_argument("--sheet", action="store_true")
+    a = ap.parse_args()
+    TICKS, OUT, EXE = a.ticks, Path(a.out), Path(a.exe)
+    OUT.mkdir(parents=True, exist_ok=True)
+    srch = Search(a.sigma)
+    if a.sheet:
+        sheets(srch.s)
+        return
+    slots = []
+    for spec in a.gpus.split(","):
+        *head, n = spec.split(":")
+        slots += [Slot(":".join(head), a.remote_exe, a.remote_dir) for _ in range(int(n))]
+    deadline = time.time() + a.hours * 3600
+    ts = [threading.Thread(target=srch.work, args=(s, deadline)) for s in slots]
+    for i, t in enumerate(ts):
+        t.start()
+        time.sleep(2)
+    for t in ts:
+        t.join()
+    sheets(srch.s)
+    print("done:", len(srch.s["worlds"]), "worlds,", len(srch.s["archive"]), "in archive")
+
+
+if __name__ == "__main__":
+    main()
