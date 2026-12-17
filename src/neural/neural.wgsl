@@ -1222,7 +1222,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   if (REC_SCALE != 1.0) { g1 *= REC_SCALE; g2 *= REC_SCALE; g3 *= REC_SCALE; }
   let units = h_act + n2 + n3;
   // Evolved ageing: rate = age_rate * sigm(logit) per tick; the net fades as exp(-rate * age).
-  if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age)); }
+  if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age) * select(1.0, tempo(i), TEMPO > 0.0)); }   // --tempo: fast lives age fast
 
   // Sense channel c: value here, gradient at the evolved range (one per channel with --sense-ch).
   // Sense channel c: value here, gradient at the evolved range.
