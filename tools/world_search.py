@@ -80,13 +80,13 @@ WILD = [
     ("noise", 0.0, 0.3, False, False), ("steric-blur", 0.0, 0.8, False, False), ("push-sharp", 0.3, 4.0, True, False),
     ("push-free", 2.0, 80.0, True, False), ("coop-abs", 0.0, 1.0, False, False), ("age-rate", 0.0, 0.5, False, False),
     ("sun-decay", 0.002, 0.2, True, False), ("wrap", 0, 1, False, True),
-    ("poop", 0.0, 3.0, False, False), ("poop-dist", 1.0, 8.0, False, False),
+    ("poop", 0.0, 3.0, False, False), ("poop-dist", 1.0, 8.0, False, False), ("poop-ch", -2, -1, False, True),
 ]
 WILD_DEFAULT = {"sun-channels": 4, "sun-jump": 0, "season-flip": 0.0, "field-force": 0.0, "signed-writes": 0.0,
                 "write-force": 0.0, "push-grad": 0.0, "catalyst": 0.0, "mineral-frac": 0.0, "merge": 0.0, "hgt": 0.0,
                 "signal-pull": 0.0, "corpse": 0.65, "satiety": 1.9, "lifespan": 3000, "noise": 0.05,
                 "steric-blur": 0.22, "push-sharp": 1.0, "push-free": 24.0, "coop-abs": 0.0, "age-rate": 0.0,
-                "sun-decay": 0.021, "wrap": 1, "poop": 0.0, "poop-dist": 2.0}
+                "sun-decay": 0.021, "wrap": 1, "poop": 0.0, "poop-dist": 2.0, "poop-ch": -1}
 SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
              "season-flip": 0.5, "field-force": 1.0, "signed-writes": 0.5, "write-force": 1.0, "push-grad": 1.0,
              "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,

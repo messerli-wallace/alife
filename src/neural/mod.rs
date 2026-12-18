@@ -674,6 +674,11 @@ impl Default for Cfg {
 }
 
 impl Cfg {
+    /// --poop-ch resolved: -2 = the first food channel after the suns; -1 = none (waste channels).
+    pub fn dung_ch(&self) -> i32 {
+        if self.poop_ch == -2 { self.sun_channels as i32 } else { self.poop_ch }
+    }
+
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Self> {
         let mut c = Self::default();
         let v: Vec<String> = args.collect();
@@ -836,7 +841,7 @@ impl Cfg {
             "write_trail" => self.write_trail = f()?,
             "poop" => self.poop = f()?,
             "poop_dist" => self.poop_dist = f()?,
-            "poop_ch" => self.poop_ch = f()? as i32,
+            "poop_ch" => self.poop_ch = f()? as i32,   // -1: waste channels; -2: the first food channel (after the suns)
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
             "store_leak" => self.store_leak = f()?,
@@ -994,6 +999,11 @@ impl World {
             }
             if c.signal_decay > 0.0 && k >= F - c.signals as usize {
                 decay[k] = c.signal_decay;
+            }
+            // --poop-ch: dung is a slow channel (least diffusion, least decay), so droppings stay put as pellets.
+            if c.poop > 0.0 && c.dung_ch() >= 0 && k == c.dung_ch() as usize {
+                diff[k] = c.diff_min.max(1e-5);
+                decay[k] = c.decay_min.max(1e-5);
             }
             if c.sun_diff > 0.0 && k < c.sun_channels as usize {
                 diff[k] = c.sun_diff;
@@ -1280,7 +1290,7 @@ impl Engine {
             ("WRITE_TRAIL", cfg.write_trail as f64),
             ("POOP", cfg.poop.max(0.0) as f64),
             ("POOP_DIST", cfg.poop_dist as f64),
-            ("POOP_CH", cfg.poop_ch.min(F as i32 - 1) as f64),
+            ("POOP_CH", cfg.dung_ch().min(F as i32 - 1) as f64),
             ("GUT_OFF", (n * (ACT as u64 + 8)) as f64),
             ("CULL", cfg.cull as f64),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
@@ -3077,7 +3087,31 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
                                 a[1] += crgb[k][1] * v;
                                 a[2] += crgb[k][2] * v;
                             }
-                            [a[0].min(0.55), a[1].min(0.55), a[2].min(0.55)]
+                            let mut a = [a[0].min(0.55), a[1].min(0.55), a[2].min(0.55)];
+                            // --poop with --poop-ch: the dung channel is drawn as brown pellets over the field.
+                            if cfg.poop > 0.0 && cfg.dung_ch() >= 0 {
+                                // a pellet = a dung spike above its surroundings (old dung spreads into a flat haze)
+                                let dc = (cfg.dung_ch() as usize).min(F - 1);
+                                let at = |x: i32, y: i32| {
+                                    let (x, y) = (x.rem_euclid(res as i32) as usize, y.rem_euclid(res as i32) as usize);
+                                    field[(y * res + x) * F + dc].max(0.0)
+                                };
+                                let (ix, iy) = (gx as i32, gy as i32);
+                                let ring = (at(ix + 2, iy) + at(ix - 2, iy) + at(ix, iy + 2) + at(ix, iy - 2)) * 0.25;
+                                let d = at(ix, iy) - ring;
+                                let mut t = ((d - 0.08 * cfg.poop) / (0.15 * cfg.poop)).clamp(0.0, 1.0);
+                                // round pellet in the middle of its grid square, darker towards the rim
+                                let ux = (wx + 1.0) * 0.5 * res as f32 - gx as f32 - 0.5;
+                                let uy = (wy + 1.0) * 0.5 * res as f32 - gy as f32 - 0.5;
+                                let rr = (ux * ux + uy * uy).sqrt() / (0.45 + 0.25 * t);
+                                t *= (1.0 - rr).clamp(0.0, 0.25) * 4.0;
+                                let shade = 1.15 - 0.5 * rr.min(1.0);
+                                let brown = [0.42 * shade, 0.25 * shade, 0.09 * shade];
+                                for k in 0..3 {
+                                    a[k] += (brown[k] - a[k]) * t;
+                                }
+                            }
+                            a
                         };
                         row[o] = (rgb[0].clamp(0.0, 1.0) * 255.0) as u8;
                         row[o + 1] = (rgb[1].clamp(0.0, 1.0) * 255.0) as u8;
