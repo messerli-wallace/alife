@@ -1,4 +1,5 @@
-"""World search v2: a novelty archive over `alife neural` universes, run on several GPUs at once.
+"""World search v2/v3: a novelty archive over `alife neural` universes, run on several GPUs at once.
+v3 = `--physics`: the physics is mutated too, not only the ecology.
 
 After Fraser Price's Dec 11 thread (his project `holon`) and Sakana AI's ASAL (arXiv 2412.17799):
   1. pick a parent from the archive (or a seed / a random point) and mutate its world parameters;
@@ -44,7 +45,25 @@ PARAMS = [
     ("cohere", 0.0, 1.0, False, False), ("kin-bite", 0.002, 0.05, True, False),
     ("clock", 0, 1, False, True), ("tempo", 0.0, 1.0, False, False), ("plast", 0.0, 2.0, False, False),
 ]
-SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1}  # below this, off
+# --physics adds the universe's physics too (Fraser varies these across his searches): how chemicals spread and fade,
+# how hard and how far cells push, top speed, wave-like signal channels, crowding, density and cell size.
+PHYS = [
+    ("diff-min", 0.003, 0.12, True, False), ("diff-max", 0.04, 0.24, True, False),
+    ("decay-min", 0.002, 0.06, True, False), ("decay-max", 0.03, 0.4, True, False),
+    ("push-scale", 4.0, 80.0, True, False), ("push-r", 1.2, 4.0, False, False),
+    ("max-speed", 0.2, 2.0, True, False), ("field-scale", 0.8, 4.0, True, False),
+    ("range-max", 3.0, 12.0, False, False), ("steric-r", 1, 2, False, True),
+    ("write-max", 0.04, 0.4, True, False), ("e-move", 0.015, 0.2, True, False),
+    ("kin-cohere", 0.0, 4.0, False, False), ("sun-elong", 1.0, 6.0, True, False),
+    ("sig-wave", 0.0, 0.5, False, False), ("n-init", 4000, 24000, True, True),
+    ("cell-r", 0.6, 2.4, True, False),
+]
+PHYS_DEFAULT = {"diff-min": 0.04, "diff-max": 0.22, "decay-min": 0.015, "decay-max": 0.16, "push-scale": 20.0,
+                "push-r": 2.2, "max-speed": 0.6, "field-scale": 2.0, "range-max": 6.5, "steric-r": 1,
+                "write-max": 0.14, "e-move": 0.06, "kin-cohere": 2.0, "sun-elong": 1.0, "sig-wave": 0.0,
+                "n-init": 24000, "cell-r": 1.25}
+SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08}  # below this, off
+RANDOM_FRAC, SWIM_BONUS = 0.1, 0.004
 
 RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
           "recycle": 0.25, "chem-push": 1.0, "bite-ahead": 1.5, "pain": 1.0, "brain-cost": 1e-5,
@@ -62,7 +81,7 @@ MAX_ARCHIVE = 400
 def norm(p):
     out = []
     for name, lo, hi, lg, _ in PARAMS:
-        v = float(p[name])
+        v = float(p.get(name, PHYS_DEFAULT.get(name, lo)))
         out.append((math.log(max(v, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) if lg else (v - lo) / (hi - lo))
     return out
 
@@ -92,6 +111,9 @@ def world_args(p, seed, video):
     d = base_args()
     d.update({k: str(v) for k, v in FIXED.items()})
     d.update({k: str(v) for k, v in p.items()})
+    for lo_k, hi_k in (("diff-min", "diff-max"), ("decay-min", "decay-max")):
+        if lo_k in p:  # keep each range the right way round
+            d[hi_k] = str(max(float(d[hi_k]), float(d[lo_k]) + 0.005))
     fe = max(1, TICKS // 25)  # 25 frames across the run, whatever its length
     d.update({"seed": str(seed), "ticks": str(TICKS), "frames": str(TICKS // fe + 1),
               "frame-every": str(fe), "size": str(SIZE), "video": video})
@@ -192,7 +214,7 @@ def evaluate(clip, mp4, st):
     late = Z[len(Z) // 2:]
     # ASAL open-endedness: 1 - mean over t of the best match among earlier frames (higher = keeps changing)
     oe = 1 - sum(max(dot(Z[t], Z[s]) for s in range(t)) for t in range(1, len(Z))) / (len(Z) - 1)
-    score = oe + min(0.3, 0.004 * st["swimmers"])
+    score = oe + min(75 * SWIM_BONUS, SWIM_BONUS * st["swimmers"])
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4)}
 
 
@@ -217,7 +239,7 @@ class Search:
             arch = self.s["archive"]
             if n < len(SEEDS):
                 p, parent = dict(SEEDS[n]), "seed"
-            elif not arch or random.random() < 0.1:
+            elif not arch or random.random() < RANDOM_FRAC:
                 p, parent = denorm([random.random() for _ in PARAMS]), "random"
             else:
                 par = random.choice(arch)
@@ -325,7 +347,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, OUT, EXE
+    global TICKS, OUT, EXE, PARAMS, SEEDS, RANDOM_FRAC, SWIM_BONUS
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -336,7 +358,20 @@ def main():
     ap.add_argument("--remote-exe", default="~/alife/target/release/alife")
     ap.add_argument("--remote-dir", default="alife/wsearch")
     ap.add_argument("--sheet", action="store_true")
+    ap.add_argument("--physics", action="store_true", help="also mutate the physics (PHYS)")
+    ap.add_argument("--random", type=float, default=RANDOM_FRAC, help="share of fully random candidates")
+    ap.add_argument("--swim-bonus", type=float, default=SWIM_BONUS, help="score per swimmer (capped at 75 swimmers)")
+    ap.add_argument("--seed-from", help="state.json of an earlier search: its best archive worlds become seeds")
+    ap.add_argument("--n-seeds", type=int, default=8)
     a = ap.parse_args()
+    RANDOM_FRAC, SWIM_BONUS = a.random, a.swim_bonus
+    if a.physics:
+        PARAMS = PARAMS + PHYS
+        SEEDS = [{**PHYS_DEFAULT, **s} for s in SEEDS]
+    if a.seed_from:
+        old = json.loads(Path(a.seed_from).read_text())["archive"]
+        best = sorted(old, key=lambda w: -w["score"])[:a.n_seeds]
+        SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **w["params"]} for w in best] + SEEDS
     TICKS, OUT, EXE = a.ticks, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
