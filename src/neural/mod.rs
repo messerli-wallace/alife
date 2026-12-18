@@ -308,6 +308,8 @@ pub struct Cfg {
     pub poop: f32,
     pub poop_dist: f32,
     pub poop_ch: i32,
+    /// --poop-decay k: the dung channel's decay per tick (default 0.0005: pellets last ~1400 ticks unless eaten)
+    pub poop_decay: f32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
     pub cull: f32,
     /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
@@ -534,6 +536,7 @@ impl Default for Cfg {
             poop: 0.0,
             poop_dist: 2.0,
             poop_ch: -1,
+            poop_decay: 0.0005,
             cull: 0.0,
             conserve: 0.0,
             store_leak: 0.0,
@@ -841,6 +844,7 @@ impl Cfg {
             "write_trail" => self.write_trail = f()?,
             "poop" => self.poop = f()?,
             "poop_dist" => self.poop_dist = f()?,
+            "poop_decay" => self.poop_decay = f()?,
             "poop_ch" => self.poop_ch = f()? as i32,   // -1: waste channels; -2: the first food channel (after the suns)
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
@@ -1002,8 +1006,8 @@ impl World {
             }
             // --poop-ch: dung is a slow channel (least diffusion, least decay), so droppings stay put as pellets.
             if c.poop > 0.0 && c.dung_ch() >= 0 && k == c.dung_ch() as usize {
-                diff[k] = c.diff_min.max(1e-5);
-                decay[k] = c.decay_min.max(1e-5);
+                diff[k] = c.diff_min.min(0.002).max(1e-5);
+                decay[k] = c.poop_decay.max(1e-6);
             }
             if c.sun_diff > 0.0 && k < c.sun_channels as usize {
                 diff[k] = c.sun_diff;
