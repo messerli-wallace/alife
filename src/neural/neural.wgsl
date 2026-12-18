@@ -449,6 +449,25 @@ override POOP: f32 = 0.0;
 override POOP_DIST: f32 = 2.0;
 override POOP_CH: i32 = -1;
 override GUT_OFF: u32 = 0u;
+// --flow X,Y: a current (grid squares per tick) that carries every field channel across the world (upwind
+// advection), like a river or a wind. --drift K: the share of it that also carries the cells. Off (0) = bit-identical.
+override FLOW_X: f32 = 0.0;
+override FLOW_Y: f32 = 0.0;
+override DRIFT: f32 = 0.0;
+// --biome S: regions of the world where each chemical lasts longer or shorter. A channel's decay is multiplied by
+// 2^(S * b) with b in [-1, 1] a smooth map that tiles the wrapped world (--biome-k K waves across it), a different map
+// per channel, so one world holds many habitats. Off (0) = bit-identical.
+override BIOME: f32 = 0.0;
+override BIOME_K: f32 = 1.0;
+fn biome_f(c: u32, wp: vec2f) -> f32 {
+  if (BIOME == 0.0) { return 1.0; }
+  let fc = f32(c);
+  let px = fract(fc * 0.6180339) * 6.2831853;
+  let py = fract(fc * 0.4142136 + 0.37) * 6.2831853;
+  let k = BIOME_K * 3.14159265;
+  let b = 0.5 * (sin(k * (wp.x + 1.0) + px) + sin(k * (wp.y + 1.0) + py)) * cos(k * (wp.x - wp.y) + px - py);
+  return exp2(BIOME * b);
+}
 fn flush_trail(g: vec2f, vel: vec2f, c: u32, v: i32) {
   if (v == 0) { return; }
   let sp = length(vel);
@@ -524,9 +543,16 @@ fn field_cell(id: u32) -> vec3f {
   for (var c = 0u; c < F; c++) {
     let v = field[base + c];
     let lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
-    var out = v + diff_of(c) * lap - decay_of(c) * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
-    if (SUN_DECAY > 0.0 && c < SUN_CH) { out = v + diff_of(c) * lap - SUN_DECAY * v + f32(atomicLoad(&delta[base + c])) * INV_FIX; }
-    if (RECYCLE && c < nfood) { rec.x += select(decay_of(c), SUN_DECAY, SUN_DECAY > 0.0 && c < SUN_CH) * v; }
+    let bf = biome_f(c, wp);
+    var out = v + diff_of(c) * lap - decay_of(c) * bf * v + f32(atomicLoad(&delta[base + c])) * INV_FIX;
+    if (SUN_DECAY > 0.0 && c < SUN_CH) { out = v + diff_of(c) * lap - SUN_DECAY * bf * v + f32(atomicLoad(&delta[base + c])) * INV_FIX; }
+    // --flow: a current carries the chemicals across the world (first-order upwind advection)
+    if (FLOW_X != 0.0 || FLOW_Y != 0.0) {
+      let ux = select(field[n1 + c], field[n0 + c], FLOW_X > 0.0);
+      let uy = select(field[n3 + c], field[n2 + c], FLOW_Y > 0.0);
+      out -= abs(FLOW_X) * (v - ux) + abs(FLOW_Y) * (v - uy);
+    }
+    if (RECYCLE && c < nfood) { rec.x += select(decay_of(c), SUN_DECAY, SUN_DECAY > 0.0 && c < SUN_CH) * bf * v; }
     if (MINERAL && SKY_SINK > 0.0 && c == MIN_CH && wp.y > 0.0) { out *= 1.0 - SKY_SINK; }
     if (SIG_WAVE > 0.0 && p.signals >= 2u && c >= F - p.signals) {
       let sidx = c - (F - p.signals);
@@ -2316,6 +2342,8 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   let sp = length(v);
   if (sp > p.max_speed) { v *= p.max_speed / sp; }
   var pos = pt.pos + v * p.cell;
+  // --drift: the share of the --flow current that also carries the cells (0 = they hold still in it)
+  if (DRIFT != 0.0) { pos += vec2f(FLOW_X, FLOW_Y) * DRIFT * p.cell; }
   if (WRAP_POS) {
     if (pos.x >= 1.0) { pos.x -= 2.0; }
     if (pos.x < -1.0) { pos.x += 2.0; }

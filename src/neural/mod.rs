@@ -310,6 +310,16 @@ pub struct Cfg {
     pub poop_ch: i32,
     /// --poop-decay k: the dung channel's decay per tick (default 0.0005: pellets last ~1400 ticks unless eaten)
     pub poop_decay: f32,
+    /// --flow-x / --flow-y: a current (grid squares per tick) carrying the field across the world; --drift K: the share
+    /// of it that also carries the cells. 0 = off.
+    pub flow_x: f32,
+    pub flow_y: f32,
+    pub drift: f32,
+    /// --biome S: habitats -- each channel's decay is x2^(S*b) over a smooth per-channel map b; --biome-k K: waves across the world
+    pub biome: f32,
+    pub biome_k: f32,
+    /// --diff-cap D: cap every channel's diffusion (0.125 = no checkerboard artefacts); 0 = off
+    pub diff_cap: f32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
     pub cull: f32,
     /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
@@ -439,6 +449,9 @@ pub struct Cfg {
     pub rate_min: f32,
     pub aim_gain: f32,
     pub colour_mode: u32,
+    /// --render 1: "tissue" render like Fraser's light videos: Voronoi tiles fill the space on a pale ground, tile
+    /// edges drawn dark, so packed particles (nuclei, membranes) read dark and sparse ones (cytoplasm) light.
+    pub render: u32,
     pub waste_mode: u32,
     pub phys: f32,
     pub poison_gain: f32,
@@ -537,6 +550,12 @@ impl Default for Cfg {
             poop_dist: 2.0,
             poop_ch: -1,
             poop_decay: 0.0005,
+            flow_x: 0.0,
+            flow_y: 0.0,
+            drift: 0.0,
+            biome: 0.0,
+            biome_k: 1.0,
+            diff_cap: 0.0,
             cull: 0.0,
             conserve: 0.0,
             store_leak: 0.0,
@@ -621,6 +640,7 @@ impl Default for Cfg {
             rate_min: 0.0,
             aim_gain: 1.0,
             colour_mode: 0,
+            render: 0,
             waste_mode: 0,
             phys: 0.0,
             poison_gain: 1.0,
@@ -845,6 +865,12 @@ impl Cfg {
             "poop" => self.poop = f()?,
             "poop_dist" => self.poop_dist = f()?,
             "poop_decay" => self.poop_decay = f()?,
+            "flow_x" => self.flow_x = f()?,
+            "flow_y" => self.flow_y = f()?,
+            "drift" => self.drift = f()?,
+            "biome" => self.biome = f()?,
+            "biome_k" => self.biome_k = f()?,
+            "diff_cap" => self.diff_cap = f()?,
             "poop_ch" => self.poop_ch = f()? as i32,   // -1: waste channels; -2: the first food channel (after the suns)
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
@@ -930,6 +956,7 @@ impl Cfg {
             "rate_min" => self.rate_min = f()?,
             "aim_gain" => self.aim_gain = f()?,
             "colour_mode" => self.colour_mode = f()? as u32,
+            "render" => self.render = f()? as u32,
             "waste_mode" => self.waste_mode = f()? as u32,
             "phys" => self.phys = f()?,
             "poison_gain" => self.poison_gain = f()?,
@@ -1011,6 +1038,11 @@ impl World {
             }
             if c.sun_diff > 0.0 && k < c.sun_channels as usize {
                 diff[k] = c.sun_diff;
+            }
+            // --diff-cap D: no channel diffuses faster than D per tick. Above 0.125 the explicit step overshoots on the
+            // finest (checkerboard) mode and clamping at 0 rectifies it into a persistent checker pattern.
+            if c.diff_cap > 0.0 {
+                diff[k] = diff[k].min(c.diff_cap);
             }
         }
         if c.n_mineral() > 0 {
@@ -1294,6 +1326,11 @@ impl Engine {
             ("WRITE_TRAIL", cfg.write_trail as f64),
             ("POOP", cfg.poop.max(0.0) as f64),
             ("POOP_DIST", cfg.poop_dist as f64),
+            ("FLOW_X", cfg.flow_x.clamp(-0.45, 0.45) as f64),
+            ("FLOW_Y", cfg.flow_y.clamp(-0.45, 0.45) as f64),
+            ("DRIFT", cfg.drift as f64),
+            ("BIOME", cfg.biome as f64),
+            ("BIOME_K", cfg.biome_k.round().max(1.0) as f64),
             ("POOP_CH", cfg.dung_ch().min(F as i32 - 1) as f64),
             ("GUT_OFF", (n * (ACT as u64 + 8)) as f64),
             ("CULL", cfg.cull as f64),
@@ -3003,7 +3040,10 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
     let half = 1.0 / view.zoom;
     let scale = w as f32 / (2.0 * half);
     let rmax = (cfg.cell_r * 2.0 / cfg.res as f32 * scale).max(1.2);
-    let bs = rmax.ceil().max(2.0) as usize;
+    let tissue = cfg.render == 1;
+    // tissue: tiles reach much further, so empty space between cells is still tiled (pale, large tiles)
+    let rv = if tissue { rmax * 2.5 } else { rmax };
+    let bs = rv.ceil().max(2.0) as usize;
     let (bw, bh) = (w / bs + 1, h / bs + 1);
     // Bucket the visible particles by pixel position.
     let mut head = vec![u32::MAX; bw * bh];
@@ -3015,7 +3055,7 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
         }
         let x = (p.pos[0] - (view.cx - half)) * scale;
         let y = (p.pos[1] - (view.cy - half)) * scale;
-        if x < -rmax || y < -rmax || x >= w as f32 + rmax || y >= h as f32 + rmax {
+        if x < -rv || y < -rv || x >= w as f32 + rv || y >= h as f32 + rv {
             continue;
         }
         px[i] = [x, y];
@@ -3064,7 +3104,57 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
                         }
                         let o = x * 4;
                         let (r1, r2) = (d1.sqrt(), d2.sqrt());
-                        let rgb = if best != u32::MAX && r1 < rmax {
+                        let rgb = if tissue {
+                            // pale ground, faintly tinted (darkened) by the chemistry under it
+                            let wx = (view.cx - half) + fx / scale;
+                            let wy = (view.cy - half) + fy / scale;
+                            let gx = (((wx + 1.0) * 0.5 * res as f32) as usize).min(res - 1);
+                            let gy = (((wy + 1.0) * 0.5 * res as f32) as usize).min(res - 1);
+                            let cell = &field[(gy * res + gx) * F..(gy * res + gx + 1) * F];
+                            let mut bg = [0.95f32, 0.93, 0.88];
+                            for (k, v) in cell.iter().enumerate() {
+                                let v = (v.max(0.0) * 0.025).min(0.05);
+                                for j in 0..3 {
+                                    bg[j] -= (1.0 - crgb[k][j]) * v;
+                                }
+                            }
+                            if best != u32::MAX && r1 < rv {
+                                let c = parts[best as usize].colour;
+                                let base = [(c & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, ((c >> 16) & 255) as f32 / 255.0];
+                                // tile colour: strong near the particle, fading into the ground at the tile's reach
+                                let t = r1 / rv;
+                                let a = 0.8 * (1.0 - t) * (1.0 - t);
+                                let mut col = [0f32; 3];
+                                for j in 0..3 {
+                                    col[j] = bg[j] + (base[j] * 0.9 - bg[j]) * a;
+                                }
+                                // Voronoi edge between two particles: a thin dark line. Packed particles = many lines =
+                                // dark (nucleus, membrane); sparse ones = few lines = light (cytoplasm).
+                                // packing: the closer the neighbours, the darker (keeps the hue), so dense cores and
+                                // rims read as nuclei and membranes even when tiles are too small to see
+                                let pack = (r2.min(rv) / (1.3 * rmax)).clamp(0.0, 1.0);
+                                for j in 0..3 {
+                                    col[j] *= 0.5 + 0.5 * pack;
+                                }
+                                // Voronoi walls once tiles are big enough on screen (zoomed in)
+                                let ew = 0.8f32;
+                                if r2 > 3.0 && r1 < 0.8 * rmax && r2 < 1.6 * rmax && r2 - r1 < ew {
+                                    let e = 0.30 + 0.70 * (r2 - r1) / ew;
+                                    for j in 0..3 {
+                                        col[j] *= e;
+                                    }
+                                }
+                                // the particle itself: a small dark dot (zoomed in)
+                                if rmax > 4.0 && r1 < 0.3 * rmax {
+                                    for j in 0..3 {
+                                        col[j] *= 0.55;
+                                    }
+                                }
+                                col
+                            } else {
+                                bg
+                            }
+                        } else if best != u32::MAX && r1 < rmax {
                             let c = parts[best as usize].colour;
                             let base = [(c & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, ((c >> 16) & 255) as f32 / 255.0];
                             // Squishy cell: bright middle, dark Voronoi border and outer rim.

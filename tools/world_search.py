@@ -90,7 +90,26 @@ WILD_DEFAULT = {"sun-channels": 4, "sun-jump": 0, "season-flip": 0.0, "field-for
                 "signal-pull": 0.0, "corpse": 0.65, "satiety": 1.9, "lifespan": 3000, "noise": 0.05,
                 "steric-blur": 0.22, "push-sharp": 1.0, "push-free": 24.0, "coop-abs": 0.0, "age-rate": 0.0,
                 "sun-decay": 0.021, "wrap": 1, "poop": 0.0, "poop-dist": 2.0, "poop-ch": -1, "poop-decay": 0.0005, "signals": 16, "mut-scale": 0.15, "div-cost": 0.2, "cull": 0.0005, "think-every": 2}
-SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
+# --crazy (implies --wild): more of the engine's own switches -- waste routing, inherited net state, shared energy
+# with kin, write recoil, Physarum-like write trails, other push laws, signed signals, diet focus, extra field
+# diffusion substeps (bigger rings/vacuoles), brain depth, softmax gates, one-channel writes, spawning, copy cost.
+# Colour mode stays fixed: novelty is judged on the frames, so recolouring would count as "new".
+CRAZY = [
+    ("waste-mode", 0, 3, False, True), ("inherit", 0, 1, False, True), ("kin-share", 0.0, 0.5, False, False),
+    ("recoil", 0.0, 1.0, False, False), ("write-trail", 0.0, 6.0, False, False), ("push-lin", 0.0, 1.0, False, False),
+    ("push-prop", 0.0, 1.0, False, False), ("signed-sig", 0.0, 1.0, False, False), ("focus", 0.0, 1.5, False, False),
+    ("field-substeps", 0, 8, False, True), ("brain-layers", 1, 3, False, True), ("diet-k", 0, 4, False, True),
+    ("gate-softmax", 0.0, 3.0, False, False), ("aim-hard", 0.0, 1.0, False, False), ("excrete", 0.1, 1.0, False, False),
+    ("cohere-r", 1.0, 6.0, False, False), ("spawn-n", 20, 2000, True, True), ("sky-sink", 0.0, 0.05, False, False),
+    ("bite-tax", 0.1, 0.8, False, False), ("fid-cost", 0.0, 0.2, False, False),
+]
+CRAZY_DEFAULT = {"waste-mode": 0, "inherit": 0, "kin-share": 0.0, "recoil": 0.0, "write-trail": 0.0, "push-lin": 0.0,
+                 "push-prop": 0.0, "signed-sig": 0.0, "focus": 0.0, "field-substeps": 3, "brain-layers": 3,
+                 "diet-k": 0, "gate-softmax": 0.0, "aim-hard": 0.0, "excrete": 0.5, "cohere-r": 2.0, "spawn-n": 200,
+                 "sky-sink": 0.0, "bite-tax": 0.45, "fid-cost": 0.05}
+SNAP_ZERO = {"kin-share": 0.25, "recoil": 0.5, "write-trail": 3.0, "push-lin": 0.5, "push-prop": 0.5,
+             "signed-sig": 0.5, "focus": 0.75, "gate-softmax": 1.5, "aim-hard": 0.5, "sky-sink": 0.025,
+             "tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
              "season-flip": 0.5, "field-force": 1.0, "signed-writes": 0.5, "write-force": 1.0, "push-grad": 1.0,
              "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,
              "coop-abs": 0.5, "age-rate": 0.25, "poop": 1.5}
@@ -112,7 +131,7 @@ MAX_ARCHIVE = 400
 def norm(p):
     out = []
     for name, lo, hi, lg, _ in PARAMS:
-        v = float(p.get(name, PHYS_DEFAULT.get(name, WILD_DEFAULT.get(name, lo))))
+        v = float(p.get(name, PHYS_DEFAULT.get(name, WILD_DEFAULT.get(name, CRAZY_DEFAULT.get(name, lo)))))
         out.append((math.log(max(v, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) if lg else (v - lo) / (hi - lo))
     return out
 
@@ -401,6 +420,7 @@ def main():
     ap.add_argument("--physics", action="store_true", help="also mutate the physics (PHYS)")
     ap.add_argument("--wild", action="store_true",
                     help="much wider physics ranges plus whole mechanics switched on/off (implies --physics)")
+    ap.add_argument("--crazy", action="store_true", help="--wild plus more engine switches (CRAZY)")
     ap.add_argument("--random", type=float, default=RANDOM_FRAC, help="share of fully random candidates")
     ap.add_argument("--swim-bonus", type=float, default=SWIM_BONUS, help="score per swimmer (capped at 75 swimmers)")
     ap.add_argument("--tadpole", type=float, default=TADPOLE_W,
@@ -409,6 +429,7 @@ def main():
     ap.add_argument("--n-seeds", type=int, default=8)
     a = ap.parse_args()
     RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = a.random, a.swim_bonus, a.tadpole
+    a.wild = a.wild or a.crazy
     if a.wild:
         a.physics = True
         PHYS = [(n, *WILD_PHYS.get(n, (lo, hi)), lg, it) for n, lo, hi, lg, it in PHYS]
@@ -418,6 +439,9 @@ def main():
     if a.wild:
         PARAMS = PARAMS + WILD
         SEEDS = [{**WILD_DEFAULT, **s} for s in SEEDS]
+    if a.crazy:
+        PARAMS = PARAMS + CRAZY
+        SEEDS = [{**CRAZY_DEFAULT, **s} for s in SEEDS]
     if a.seed_from:
         old = json.loads(Path(a.seed_from).read_text())["archive"]
         best = sorted(old, key=lambda w: -w["score"])[:a.n_seeds]
