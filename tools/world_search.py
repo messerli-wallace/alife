@@ -102,13 +102,18 @@ CRAZY = [
     ("gate-softmax", 0.0, 3.0, False, False), ("aim-hard", 0.0, 1.0, False, False), ("excrete", 0.1, 1.0, False, False),
     ("cohere-r", 1.0, 6.0, False, False), ("spawn-n", 20, 2000, True, True), ("sky-sink", 0.0, 0.05, False, False),
     ("bite-tax", 0.1, 0.8, False, False), ("fid-cost", 0.0, 0.2, False, False),
+    # habitats, currents (Fraser Dec 14/15: many ecosystems in one world, comets with wakes)
+    ("biome", 0.0, 2.5, False, False), ("biome-k", 1, 4, False, True), ("flow-x", 0.0, 0.2, False, False),
+    ("flow-y", 0.0, 0.2, False, False), ("drift", 0.0, 1.0, False, False), ("diff-cap", 0.06, 0.25, False, False),
 ]
 CRAZY_DEFAULT = {"waste-mode": 0, "inherit": 0, "kin-share": 0.0, "recoil": 0.0, "write-trail": 0.0, "push-lin": 0.0,
                  "push-prop": 0.0, "signed-sig": 0.0, "focus": 0.0, "field-substeps": 3, "brain-layers": 3,
                  "diet-k": 0, "gate-softmax": 0.0, "aim-hard": 0.0, "excrete": 0.5, "cohere-r": 2.0, "spawn-n": 200,
-                 "sky-sink": 0.0, "bite-tax": 0.45, "fid-cost": 0.05}
+                 "sky-sink": 0.0, "bite-tax": 0.45, "fid-cost": 0.05,
+                 "biome": 0.0, "biome-k": 1, "flow-x": 0.0, "flow-y": 0.0, "drift": 0.0, "diff-cap": 0.25}
 SNAP_ZERO = {"kin-share": 0.25, "recoil": 0.5, "write-trail": 3.0, "push-lin": 0.5, "push-prop": 0.5,
              "signed-sig": 0.5, "focus": 0.75, "gate-softmax": 1.5, "aim-hard": 0.5, "sky-sink": 0.025,
+             "biome": 0.3, "flow-x": 0.03, "flow-y": 0.03, "drift": 0.1,
              "tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
              "season-flip": 0.5, "field-force": 1.0, "signed-writes": 0.5, "write-force": 1.0, "push-grad": 1.0,
              "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,
