@@ -1,0 +1,73 @@
+# Wild world search: what the parameters did (Dec 17â€“18 2026)
+
+Two overnight runs of `tools/world_search.py --wild`:
+
+| run | GPUs | world size | ticks | worlds | kept in archive |
+|---|---|---|---|---|---|
+| local, 256 | 1 desktop GPU + 2 T4s | 256Â² (â‰ˆ24k cells) | 25 000 | 664 | 198 |
+| Colab, 768 | A100 40 GB, 4 at a time | 768Â² (â‰ˆ60â€“220k cells) | 30 000 | 71 | 46 |
+
+Each world drew 72 parameters at random or mutated a good one (physics plus the extra mechanics, including poop).
+Score = how unlike the archive it looks, how alive it is, swimmers and tadpoles.
+Across the 735 worlds, 230 died or failed and 505 lived to be scored.
+
+## Best worlds
+
+| world | run | score | what it does |
+|---|---|---|---|
+| w00069 | 768 | 0.53 | **554 swimmers, 2 tadpoles**: the most swimmers yet, all poop off |
+| w00477 | 256 | 0.53 | cross-shaped colony, a tadpole, 132 swimmers, poop 4.4 into the waste chemicals |
+| w00595 | 256 | 0.49 | round colonies with dark rims, tadpole |
+| w00294 | 256 | 0.49 | membrane-ringed colonies, tadpole |
+| w00003 | 256 | 0.48 | first world with a full tadpole (tadpole-best 1.0) |
+| w00168 | 256 | 0.48 | 265 swimmers in groups of 3â€“5 cells, tadpole |
+| w00552, w00177 | 256 | 0.38 | poop into the separate dung chemical: brown pellets among the colonies |
+| w00076 / w00673 / w00262 | 256 | 0.37â€“0.39 | about 300 swimmers each |
+
+Tadpoles (round head plus tail) turned up in 7 worlds: w00003, w00168, w00224, w00294, w00477, w00595 (256) and w00069 (768).
+
+## What helps (good worlds compared with all living worlds)
+
+How to read the table: "pos" is where the middle value sits in the parameter's range across all worlds (0 = low end, 1 = high end).
+The top worlds are the best 15% by score.
+
+| parameter | top 15% pos | all-alive pos | top worlds' middle value | reading |
+|---|---|---|---|---|
+| `n-init` | 0.71 | 0.31 | 17 700 (on 256Â²) | **start dense.** Sparse starts die more often and rarely get interesting |
+| `sig-wave` | 0.00 | 0.33 | 0 | waves on the signal channels never appear in a top world |
+| `chem-push` | 0.72 | 0.52 | 1.46 | strong chemical push helps (bodies and swimming) |
+| `noise` | 0.20 | 0.38 | 0.06 | keep motion noise low |
+| `diff-max` | 0.42 | 0.26 | 0.16 | some fast-spreading channels help |
+| `push-free` | 0.39 | 0.25 | 30 | |
+| `sun-elong` | 0.07 | 0.19 | 1.7 | round suns beat long stripes |
+| `signals` | 0.73 | 0.67 | 16 | fewer than about 8 signal channels: worlds die more often |
+
+## What kills worlds (death rate at the low or high third of a range)
+
+- `recycle` low: 55% die, compared with 18% when it is high. Recycling waste is a big survival factor.
+- `absorb-max` low: 42% die.
+- `merge` on: 52% die, `age-rate` > 0: 43%, `push-grad` > 0: 39%, `sun-jump` = 1: 38%. The dead worlds' middle value is "on" for these; the top worlds all have them off.
+- `wrap` = 0 (walls): the dead worlds' middle value is walls, the living worlds' is wrap-around.
+- `brain-cost` high: 41% die. `lifespan` short: 40% die. `satiety` high: 42% die.
+- `signals` few: 45% die.
+
+## Poop
+
+| | worlds | alive | mean score | in the top 15% |
+|---|---|---|---|---|
+| poop off | 347 | 74% | 0.123 | 47 |
+| poop on | 356 | 63% | 0.101 | 24 |
+| into the waste chemicals (`poop-ch -1`) | 180 | 56% | 0.094 | |
+| into its own dung chemical (`poop-ch -2`) | 176 | 70% | 0.107 | |
+
+- Poop costs a little survival on average, but the single best 256Â² world (w00477) poops.
+- Sending it to its own dung chemical is safer than dumping it into the waste chemicals. Only that version shows visible pellets.
+- Fast dung decay (`poop-decay` high) goes with more deaths (41%). Slow decay (around 0.0005â€“0.001) keeps the pellets on screen and the worlds alive.
+
+## Next things to try
+
+- Seed the next search from w00069, w00477, w00168 and w00595. Fix `n-init` high, `sig-wave` 0, `wrap` 1 and `recycle` â‰¥ 0.3, and spend the randomness on the rest.
+- Large worlds pay off: the only 768Â² world with tadpoles had 4Ã— the swimmers of any 256Â² world. Spend A100 time on 768â€“1024Â² worlds seeded from the winners above, not on random draws.
+- Poop: keep `poop-ch -2`, with `poop-decay` 0.0003â€“0.001.
+
+Raw data: `runs/wsearch4/state.json`, `runs/wild768/.../state.json` (not in git). Regenerate the tables with `python tools/search/param_findings.py <state.json> ...`.
