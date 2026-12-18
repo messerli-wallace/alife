@@ -3096,16 +3096,32 @@ pub fn render(cfg: &Cfg, parts: &[Particle], field: &[f32], view: &View, w: usiz
                                     let (x, y) = (x.rem_euclid(res as i32) as usize, y.rem_euclid(res as i32) as usize);
                                     field[(y * res + x) * F + dc].max(0.0)
                                 };
-                                let (ix, iy) = (gx as i32, gy as i32);
-                                let ring = (at(ix + 2, iy) + at(ix - 2, iy) + at(ix, iy + 2) + at(ix, iy - 2)) * 0.25;
-                                let d = at(ix, iy) - ring;
-                                let mut t = ((d - 0.08 * cfg.poop) / (0.15 * cfg.poop)).clamp(0.0, 1.0);
-                                // round pellet in the middle of its grid square, darker towards the rim
-                                let ux = (wx + 1.0) * 0.5 * res as f32 - gx as f32 - 0.5;
-                                let uy = (wy + 1.0) * 0.5 * res as f32 - gy as f32 - 0.5;
-                                let rr = (ux * ux + uy * uy).sqrt() / (0.45 + 0.25 * t);
-                                t *= (1.0 - rr).clamp(0.0, 0.25) * 4.0;
-                                let shade = 1.15 - 0.5 * rr.min(1.0);
+                                // Each local dung peak is a round pellet up to 3 squares wide (bigger lump, bigger
+                                // pellet), darker towards its rim; the nearest/biggest pellet wins at each pixel.
+                                let (fxg, fyg) = ((wx + 1.0) * 0.5 * res as f32, (wy + 1.0) * 0.5 * res as f32);
+                                let (mut t, mut rr) = (0.0f32, 1.0f32);
+                                for oy in -1..=1 {
+                                    for ox in -1..=1 {
+                                        let (ix, iy) = (gx as i32 + ox, gy as i32 + oy);
+                                        let v = at(ix, iy);
+                                        if v < at(ix + 1, iy) || v < at(ix - 1, iy) || v < at(ix, iy + 1) || v < at(ix, iy - 1) {
+                                            continue; // not a peak
+                                        }
+                                        let ring = (at(ix + 2, iy) + at(ix - 2, iy) + at(ix, iy + 2) + at(ix, iy - 2)) * 0.25;
+                                        let s = ((v - ring - 0.06 * cfg.poop) / (0.15 * cfg.poop)).clamp(0.0, 1.0);
+                                        if s <= 0.0 {
+                                            continue;
+                                        }
+                                        let (ux, uy) = (fxg - ix as f32 - 0.5, fyg - iy as f32 - 0.5);
+                                        let r = (ux * ux + uy * uy).sqrt() / (0.6 + 0.9 * s);
+                                        let cov = (1.0 - r).clamp(0.0, 0.15) / 0.15;
+                                        if cov > t {
+                                            t = cov;
+                                            rr = r;
+                                        }
+                                    }
+                                }
+                                let shade = 1.2 - 0.6 * rr.min(1.0);
                                 let brown = [0.42 * shade, 0.25 * shade, 0.09 * shade];
                                 for k in 0..3 {
                                     a[k] += (brown[k] - a[k]) * t;
