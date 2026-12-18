@@ -63,7 +63,7 @@ PHYS_DEFAULT = {"diff-min": 0.04, "diff-max": 0.22, "decay-min": 0.015, "decay-m
                 "write-max": 0.14, "e-move": 0.06, "kin-cohere": 2.0, "sun-elong": 1.0, "sig-wave": 0.0,
                 "n-init": 24000, "cell-r": 1.25}
 SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08}  # below this, off
-RANDOM_FRAC, SWIM_BONUS = 0.1, 0.004
+RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
 
 RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
           "recycle": 0.25, "chem-push": 1.0, "bite-ahead": 1.5, "pain": 1.0, "brain-cost": 1e-5,
@@ -200,7 +200,9 @@ def stats(log):
     pops = [int(m) for m in re.findall(r"pop +(\d+)", log)]
     g = re.findall(r"groups (\d+)  mean (\d+)  largest (\d+)  in-groups (\d+)%  pol ([\d.]+)  swimmers (\d+)  comets (\d+)", log)
     last = [float(x) for x in g[-1]] if g else [0] * 7
-    return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last))}
+    tp = re.findall(r"tadpoles (\d+)  tadpole-best ([\d.]+)", log)
+    tad = {"tadpoles": float(tp[-1][0]), "tadpole_best": float(tp[-1][1])} if tp else {}
+    return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
 def evaluate(clip, mp4, st):
@@ -215,6 +217,9 @@ def evaluate(clip, mp4, st):
     # ASAL open-endedness: 1 - mean over t of the best match among earlier frames (higher = keeps changing)
     oe = 1 - sum(max(dot(Z[t], Z[s]) for s in range(t)) for t in range(1, len(Z))) / (len(Z) - 1)
     score = oe + min(75 * SWIM_BONUS, SWIM_BONUS * st["swimmers"])
+    # tadpole/jellyfish-shaped swimmers (a round head going first, a thin tail behind): a smooth 0..1 "how close is
+    # the best one" term to climb on, plus a bonus per body that passes every test
+    score += TADPOLE_W * st.get("tadpole_best", 0.0) + min(0.3, 0.05 * st.get("tadpoles", 0))
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4)}
 
 
@@ -347,7 +352,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, OUT, EXE, PARAMS, SEEDS, RANDOM_FRAC, SWIM_BONUS
+    global TICKS, OUT, EXE, PARAMS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -361,10 +366,12 @@ def main():
     ap.add_argument("--physics", action="store_true", help="also mutate the physics (PHYS)")
     ap.add_argument("--random", type=float, default=RANDOM_FRAC, help="share of fully random candidates")
     ap.add_argument("--swim-bonus", type=float, default=SWIM_BONUS, help="score per swimmer (capped at 75 swimmers)")
+    ap.add_argument("--tadpole", type=float, default=TADPOLE_W,
+                    help="weight of the tadpole-shape score (needs an engine that logs tadpole-best)")
     ap.add_argument("--seed-from", help="state.json of an earlier search: its best archive worlds become seeds")
     ap.add_argument("--n-seeds", type=int, default=8)
     a = ap.parse_args()
-    RANDOM_FRAC, SWIM_BONUS = a.random, a.swim_bonus
+    RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = a.random, a.swim_bonus, a.tadpole
     if a.physics:
         PARAMS = PARAMS + PHYS
         SEEDS = [{**PHYS_DEFAULT, **s} for s in SEEDS]

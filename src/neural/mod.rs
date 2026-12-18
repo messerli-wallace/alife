@@ -2782,6 +2782,12 @@ pub struct Groups {
     /// Groups that swim as one (pol > 0.5) and groups that also are elongated (axis ratio > 2).
     pub swimmers: usize,
     pub comets: usize,
+    /// Swimmers shaped like a tadpole or a jellyfish: long along the heading, a wide head in front and a thin tail
+    /// trailing behind (see `tadpole_score`).
+    pub tadpoles: usize,
+    pub tadpole: Vec<(f32, f32, usize)>,
+    /// The most tadpole-like swimmer's score, 0..1 (1 = passes every test).
+    pub tadpole_best: f32,
     /// Centres of groups that move as one (pol > 0.5), largest first.
     pub swim: Vec<(f32, f32, usize)>,
     /// Centres of the elongated swimmers (comets), for --follow 2.
@@ -2806,6 +2812,49 @@ pub fn body_cell(p: &Particle) -> usize {
     let x = (((p.pos[0] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
     let y = (((p.pos[1] + 1.0) * 0.5 * G as f32) as usize).min(G - 1);
     y * G + x
+}
+
+/// A swimming body with a head and a tail: measured along its direction of travel, it is at least twice as long as it
+/// is wide, the part behind the centre reaches at least 1.4x as far as the part in front (a trailing tail), and the
+/// front half is at least 1.4x as wide as the back half (a round head, thin string behind).
+fn tadpole_score(members: &[usize], cnt: &[u32], g: usize, mx: f32, my: f32, vx: f32, vy: f32) -> f32 {
+    let n = (vx * vx + vy * vy).sqrt();
+    if n < 1e-9 {
+        return 0.0;
+    }
+    let (ux, uy) = (vx / n, vy / n);
+    let (mut w, mut sa, mut sp) = (0f32, 0f32, 0f32);
+    let (mut front, mut back) = (0f32, 0f32);
+    let (mut wf, mut wb, mut pf, mut pb) = (0f32, 0f32, 0f32, 0f32);
+    for &c in members {
+        let k = cnt[c] as f32;
+        let (dx, dy) = ((c % g) as f32 - mx, (c / g) as f32 - my);
+        let (a, p) = (dx * ux + dy * uy, -dx * uy + dy * ux);
+        w += k;
+        sa += a * a * k;
+        sp += p * p * k;
+        if a >= 0.0 {
+            front = front.max(a);
+            wf += k;
+            pf += p * p * k;
+        } else {
+            back = back.max(-a);
+            wb += k;
+            pb += p * p * k;
+        }
+    }
+    if wf < 1.0 || wb < 1.0 {
+        return 0.0;
+    }
+    // Each test as a fraction of its threshold; the body's score is the weakest one, capped at 1 (1 = a tadpole).
+    let long = (sa / w).sqrt() / (2.0 * (sp / w).sqrt().max(0.5));
+    let tail = back / (1.4 * front.max(1.0));
+    let head = (pf / wf).sqrt() / (1.4 * (pb / wb).sqrt().max(0.3));
+    if std::env::var_os("ALIFE_TADPOLE_DEBUG").is_some() {
+        eprintln!("tadpole? size {:.0} long {:.2} tail {:.2} head {:.2}", w, (sa / w).sqrt() / (sp / w).sqrt().max(0.5),
+                  back / front.max(1.0), (pf / wf).sqrt() / (pb / wb).sqrt().max(0.3));
+    }
+    long.min(tail).min(head).min(1.0)
 }
 
 /// Connected clusters of particles on a 512^2 grid (cells holding >= 2).
@@ -2890,6 +2939,12 @@ pub fn groups(parts: &[Particle]) -> Groups {
                 if ratio > 2.0 {
                     out.comet.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
                     out.comets += 1;
+                }
+                let tp = if size >= 60 { tadpole_score(&members, &cnt, G, mx, my, vx, vy) } else { 0.0 };
+                out.tadpole_best = out.tadpole_best.max(tp);
+                if tp >= 1.0 {
+                    out.tadpoles += 1;
+                    out.tadpole.push((mx / G as f32 * 2.0 - 1.0, my / G as f32 * 2.0 - 1.0, size));
                 }
             }
             out.centres.push((sx / f / G as f32 * 2.0 - 1.0, sy / f / G as f32 * 2.0 - 1.0, size));
@@ -3143,7 +3198,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         if eng.tick % (cfg.report_every * 5) == 0 || eng.tick >= end {
             let parts = eng.particles();
             let g = groups(&parts);
-            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets);
+            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}  tadpoles {}  tadpole-best {:.2}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets, g.tadpoles, g.tadpole_best);
             println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
             if cfg.clock != 0.0 || cfg.tempo > 0.0 || cfg.plast > 0.0 {
@@ -3347,7 +3402,13 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     if cfg.follow != 0 && cfg.zoom > 1.0 {
         // Start on the biggest group that moves as one body.
         let g = groups(&parts);
-        let first = if cfg.follow == 2 && !g.comet.is_empty() { g.comet.iter().max_by_key(|c| c.2) } else { g.swim.first() };
+        let first = if cfg.follow == 4 && !g.tadpole.is_empty() {
+            g.tadpole.iter().max_by_key(|c| c.2)
+        } else if (cfg.follow == 2 || cfg.follow == 4) && !g.comet.is_empty() {
+            g.comet.iter().max_by_key(|c| c.2)
+        } else {
+            g.swim.first()
+        };
         if let Some(&(x, y, _)) = first {
             let lim = 1.0 - 1.0 / cfg.zoom;
             view.cx = x.clamp(-lim, lim);
@@ -3401,7 +3462,16 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
         if cfg.zoom > 1.0 && cfg.follow != 3 && f % every == every - 1 {
             // Follow the nearest big group (with --follow 1: the nearest swimmer).
             let g = groups(&parts);
-            let pool = if cfg.follow == 2 && !g.comet.is_empty() { &g.comet } else if cfg.follow != 0 { &g.swim } else { &g.centres };
+            // --follow 4: tadpole-shaped swimmers (head + tail), else comets, else swimmers.
+            let pool = if cfg.follow == 4 && !g.tadpole.is_empty() {
+                &g.tadpole
+            } else if (cfg.follow == 2 || cfg.follow == 4) && !g.comet.is_empty() {
+                &g.comet
+            } else if cfg.follow != 0 {
+                &g.swim
+            } else {
+                &g.centres
+            };
             let min = if cfg.follow != 0 { 30 } else { 100 };
             if let Some(&(x, y, _)) = pool.iter().filter(|c| c.2 >= min).min_by(|a, b| {
                 ((a.0 - tx).powi(2) + (a.1 - ty).powi(2)).total_cmp(&((b.0 - tx).powi(2) + (b.1 - ty).powi(2)))
