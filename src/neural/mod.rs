@@ -51,7 +51,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 50; // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 52; // 50: poops dropped this report // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -303,6 +303,11 @@ pub struct Cfg {
     pub sky_sink: f32,
     /// --write-trail D: writes land D grid squares behind the cell along its velocity (Physarum trails).
     pub write_trail: f32,
+    /// --poop G: waste collects in a gut and is dropped as one lump --poop-dist squares behind the cell when it holds G
+    /// (--poop-ch K: all of it into channel K). 0 = off
+    pub poop: f32,
+    pub poop_dist: f32,
+    pub poop_ch: i32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
     pub cull: f32,
     /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
@@ -526,6 +531,9 @@ impl Default for Cfg {
             kin_share: 0.0,
             sky_sink: 0.0,
             write_trail: 0.0,
+            poop: 0.0,
+            poop_dist: 2.0,
+            poop_ch: -1,
             cull: 0.0,
             conserve: 0.0,
             store_leak: 0.0,
@@ -826,6 +834,9 @@ impl Cfg {
             "kin_share" => self.kin_share = f()?,
             "sky_sink" => self.sky_sink = f()?,
             "write_trail" => self.write_trail = f()?,
+            "poop" => self.poop = f()?,
+            "poop_dist" => self.poop_dist = f()?,
+            "poop_ch" => self.poop_ch = f()? as i32,
             "cull" => self.cull = f()?,
             "conserve" => self.conserve = f()?,
             "store_leak" => self.store_leak = f()?,
@@ -1091,6 +1102,8 @@ pub struct Stats {
     pub clock_h: [u32; 5],
     pub tempo_h: [u32; 5],
     pub plast_h: [u32; 4],
+    /// --poop: lumps dropped per cell per tick
+    pub poops: f32,
 }
 
 impl Engine {
@@ -1146,7 +1159,7 @@ impl Engine {
         if (cfg.clock != 0.0 || cfg.tempo > 0.0 || cfg.plast > 0.0) && cfg.sense_ch != 0.0 {
             bail!("--clock/--tempo/--plast keep their genes in the sense-range words: they need --sense-ch 0");
         }
-        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 8 + if cfg.plast > 0.0 { 112 } else { 0 }) * 4);
+        let act = storage_init(device, queue, "act", &[], n * (ACT as u64 + 10 + if cfg.plast > 0.0 { 112 } else { 0 }) * 4);
         let field = storage_init(device, queue, "field", &[], fsize);
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
@@ -1265,6 +1278,10 @@ impl Engine {
             ("KIN_SHARE", cfg.kin_share as f64),
             ("SKY_SINK", cfg.sky_sink as f64),
             ("WRITE_TRAIL", cfg.write_trail as f64),
+            ("POOP", cfg.poop.max(0.0) as f64),
+            ("POOP_DIST", cfg.poop_dist as f64),
+            ("POOP_CH", cfg.poop_ch.min(F as i32 - 1) as f64),
+            ("GUT_OFF", (n * (ACT as u64 + 8)) as f64),
             ("CULL", cfg.cull as f64),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
             ("STORE_LEAK", cfg.store_leak as f64),
@@ -1320,7 +1337,7 @@ impl Engine {
             ("CLOCK", if cfg.clock != 0.0 { 1.0 } else { 0.0 }),
             ("TEMPO", cfg.tempo.max(0.0) as f64),
             ("PLAST", cfg.plast.max(0.0) as f64),
-            ("PLAST_OFF", if cfg.plast > 0.0 { (n * (ACT as u64 + 8)) as f64 } else { 0.0 }),
+            ("PLAST_OFF", if cfg.plast > 0.0 { (n * (ACT as u64 + 10)) as f64 } else { 0.0 }),
             ("PLAST_DECAY", cfg.plast_decay as f64),
             ("PLAST_NOISE", cfg.plast_noise as f64),
             ("PLAST_LAMBDA", cfg.plast_lambda.clamp(0.0, 0.99) as f64),
@@ -1877,6 +1894,7 @@ impl Engine {
             clock_h: [s[36], s[37], s[38], s[39], s[40]],
             tempo_h: [s[41], s[42], s[43], s[44], s[45]],
             plast_h: [s[46], s[47], s[48], s[49]],
+            poops: s[50] as f32 / a,
         }
     }
 
@@ -3175,7 +3193,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving) ovf {}{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
             (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf,
-            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
+            if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.poop > 0.0 { format!("  poops {:.1e}", s.poops) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
         );
         last = Instant::now();
         last_tick = eng.tick;

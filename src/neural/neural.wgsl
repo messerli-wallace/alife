@@ -441,6 +441,14 @@ fn flush_delta(g: vec2f, c: u32, v: i32) {
 // velocity (D < 0: ahead), so a moving cell lays a line instead of a round cloud on its own square. A still cell
 // writes on its own square. Off (0) = bit-identical.
 override WRITE_TRAIL: f32 = 0.0;
+// --poop G: a cell's waste (everything it would release each tick) collects in a gut instead; once the gut holds G
+// it is dropped as one lump --poop-dist D squares behind the cell (along its velocity), into the waste channels or,
+// with --poop-ch K >= 0, all into channel K (dung that only some chemistries eat). A dying cell spills its gut on
+// its own square, so energy stays conserved. Off (0) = bit-identical.
+override POOP: f32 = 0.0;
+override POOP_DIST: f32 = 2.0;
+override POOP_CH: i32 = -1;
+override GUT_OFF: u32 = 0u;
 fn flush_trail(g: vec2f, vel: vec2f, c: u32, v: i32) {
   if (v == 0) { return; }
   let sp = length(vel);
@@ -2345,19 +2353,40 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     wdir = wx / s_red[0].x;
   }
   if (MINERAL && c == MIN_CH) { wdir = 0.0; }
-  var waste = wdir * (cost * p.excrete + bal_lost * BAL_PASS);
+  // ws: this tick's waste amount (the same in every lane); each lane releases wdir * ws on its channel.
+  var ws = cost * p.excrete + bal_lost * BAL_PASS;
   if (CONSERVE) {
     // and (alive) whatever the energy cap clips off
     var clip = 0.0;
     if (!NO_ECAP && e > 0.0) { clip = max(e - p.div_min * 8.0, 0.0); }
     let spent = cost + bal_lost * BAL_PASS + cons_loss + pred_loss + clip;
-    waste = wdir * spent;
+    ws = spent;
     // --recycle-waste W: a share W of what a cell spends goes to the pool (back as sunlight at the suns), not to its square
     if (RECYCLE && RECYCLE_WASTE > 0.0) {
-      waste *= 1.0 - RECYCLE_WASTE;
+      ws *= 1.0 - RECYCLE_WASTE;
       if (l == 0u) { atomicAdd(&delta[RECYCLE_OFF + 4u], fx(spent * RECYCLE_WASTE)); }
     }
   }
+  // --poop: hold the waste in the gut; drop it all as one lump behind the cell when the gut is full.
+  var gut = 0.0;
+  var pdir = wdir;
+  if (POOP > 0.0) {
+    if (POOP_CH >= 0) { pdir = select(0.0, 1.0, i32(c) == POOP_CH); }
+    if (pt.age > 0u) { gut = act[GUT_OFF + i]; }   // a newborn's slot may hold a dead cell's gut
+    workgroupBarrier();
+    gut += ws;
+    ws = 0.0;
+    if (gut >= POOP) {
+      let sp = length(v);
+      var back = vec2f(0.0);
+      if (sp > 1e-6) { back = -v / sp * POOP_DIST; }
+      let lump = pdir * gut;
+      if (lump > 1e-7) { flush_delta(grid_of(pos) + back, c, fx(lump)); }
+      if (l == 0u) { atomicAdd(&stats[50], 1u); }
+      gut = 0.0;
+    }
+  }
+  let waste = wdir * ws;
   if (waste > 1e-7) { dacc += fx(waste); }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
@@ -2369,6 +2398,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // (--conserve with --corpse: the corpse already holds what was left, so no spill as well)
     let spill = select(wdir * max(e, 0.0) * p.write_eff, 0.0, CONSERVE && CORPSE > 0.0);
     if (spill > 1e-6) { dacc += fx(spill); }
+    if (POOP > 0.0 && pdir * gut > 1e-7) { dacc += fx(pdir * gut); }   // the gut spills where it dies
     var left = max(e, 0.0);
     if (CONSERVE && !NO_ECAP) { left = min(left, p.div_min * 8.0); }   // the clipped rest already went out as waste
     if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + left); }
@@ -2387,6 +2417,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   flush_delta(g, c, dacc);
   flush_trail(g, pt.vel, c, wacc);
   if (l != 0u) { return; }
+  if (POOP > 0.0) { act[GUT_OFF + i] = gut; }
   if (MINERAL) {
     let ns = nslot(i);
     act[ns] = max(act[ns] + nut_in + nut_sh - nut_out, 0.0);
