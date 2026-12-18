@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BASE = ROOT / "tools" / "search" / "small-base.txt"
 OUT = ROOT / "runs" / "wsearch"
 EXE = ROOT / "target" / "release" / ("alife.exe" if os.name == "nt" else "alife")
-TICKS, SIZE = 25000, 384
+TICKS, SIZE, RES = 25000, 384, 256
 
 # Every world: energy conservation on, no free sun floor, behaviour colours, no HUD.
 FIXED = {"conserve": 1, "sun-base": 0, "colour-mode": 4, "hud": 0, "report-every": 1000, "crf": 23,
@@ -62,7 +62,34 @@ PHYS_DEFAULT = {"diff-min": 0.04, "diff-max": 0.22, "decay-min": 0.015, "decay-m
                 "push-r": 2.2, "max-speed": 0.6, "field-scale": 2.0, "range-max": 6.5, "steric-r": 1,
                 "write-max": 0.14, "e-move": 0.06, "kin-cohere": 2.0, "sun-elong": 1.0, "sig-wave": 0.0,
                 "n-init": 24000, "cell-r": 1.25}
-SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08}  # below this, off
+# --wild: much wider physics and whole mechanics switched on or off -- extra sun channels, jumping suns, seasons,
+# field forces, signed writes, catalysts, minerals, merging, gene transfer, signal pull, ageing, no wrap.
+WILD_PHYS = {  # replaces the PHYS ranges
+    "diff-min": (0.0005, 0.2), "diff-max": (0.01, 0.4), "decay-min": (0.0005, 0.1), "decay-max": (0.01, 0.6),
+    "push-scale": (1.0, 200.0), "push-r": (1.0, 6.0), "max-speed": (0.05, 4.0), "field-scale": (0.5, 6.0),
+    "range-max": (2.0, 20.0), "write-max": (0.01, 0.8), "e-move": (0.005, 0.4), "kin-cohere": (0.0, 8.0),
+    "sun-elong": (1.0, 12.0), "sig-wave": (0.0, 1.0), "n-init": (2000, 24000), "cell-r": (0.4, 3.5),
+}
+WILD = [
+    ("sun-channels", 1, 8, False, True), ("sun-jump", 0, 1, False, True), ("season-flip", 0.0, 1.0, False, False),
+    ("field-force", 0.0, 2.0, False, False), ("signed-writes", 0.0, 1.0, False, False),
+    ("write-force", 0.0, 2.0, False, False), ("push-grad", 0.0, 2.0, False, False),
+    ("catalyst", 0.0, 1.0, False, False), ("mineral-frac", 0.0, 0.6, False, False),
+    ("merge", 0.0, 1.0, False, False), ("hgt", 0.0, 0.05, False, False), ("signal-pull", 0.0, 2.0, False, False),
+    ("corpse", 0.0, 1.0, False, False), ("satiety", 0.8, 4.0, False, False), ("lifespan", 500, 20000, True, True),
+    ("noise", 0.0, 0.3, False, False), ("steric-blur", 0.0, 0.8, False, False), ("push-sharp", 0.3, 4.0, True, False),
+    ("push-free", 2.0, 80.0, True, False), ("coop-abs", 0.0, 1.0, False, False), ("age-rate", 0.0, 0.5, False, False),
+    ("sun-decay", 0.002, 0.2, True, False), ("wrap", 0, 1, False, True),
+]
+WILD_DEFAULT = {"sun-channels": 4, "sun-jump": 0, "season-flip": 0.0, "field-force": 0.0, "signed-writes": 0.0,
+                "write-force": 0.0, "push-grad": 0.0, "catalyst": 0.0, "mineral-frac": 0.0, "merge": 0.0, "hgt": 0.0,
+                "signal-pull": 0.0, "corpse": 0.65, "satiety": 1.9, "lifespan": 3000, "noise": 0.05,
+                "steric-blur": 0.22, "push-sharp": 1.0, "push-free": 24.0, "coop-abs": 0.0, "age-rate": 0.0,
+                "sun-decay": 0.021, "wrap": 1}
+SNAP_ZERO = {"tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
+             "season-flip": 0.5, "field-force": 1.0, "signed-writes": 0.5, "write-force": 1.0, "push-grad": 1.0,
+             "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,
+             "coop-abs": 0.5, "age-rate": 0.25}
 RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
 
 RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
@@ -81,7 +108,7 @@ MAX_ARCHIVE = 400
 def norm(p):
     out = []
     for name, lo, hi, lg, _ in PARAMS:
-        v = float(p.get(name, PHYS_DEFAULT.get(name, lo)))
+        v = float(p.get(name, PHYS_DEFAULT.get(name, WILD_DEFAULT.get(name, lo))))
         out.append((math.log(max(v, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) if lg else (v - lo) / (hi - lo))
     return out
 
@@ -114,7 +141,10 @@ def world_args(p, seed, video):
     for lo_k, hi_k in (("diff-min", "diff-max"), ("decay-min", "decay-max")):
         if lo_k in p:  # keep each range the right way round
             d[hi_k] = str(max(float(d[hi_k]), float(d[lo_k]) + 0.005))
-    fe = max(1, TICKS // 25)  # 25 frames across the run, whatever its length
+    if RES != int(d["res"]):  # bigger world, same density: cells scale with the area
+        n = str(int(float(d["n-init"]) * (RES / int(d["res"])) ** 2))
+        d.update({"res": str(RES), "n-init": n, "particles": n, "n-max": n})
+    fe =max(1, TICKS // 25)  # 25 frames across the run, whatever its length
     d.update({"seed": str(seed), "ticks": str(TICKS), "frames": str(TICKS // fe + 1),
               "frame-every": str(fe), "size": str(SIZE), "video": video})
     return ["neural"] + [x for k, v in d.items() for x in (f"--{k}", v)]
@@ -148,7 +178,7 @@ class Slot:
         if self.kind == "local":
             args = args_fn((d / "tl.mp4").as_posix())
             with open(d / "log.txt", "w") as f:
-                r = subprocess.run([str(EXE)] + args[0:], stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, timeout=5400)
+                r = subprocess.run([str(EXE)] + args[0:], stdout=f, stderr=subprocess.STDOUT, cwd=ROOT, timeout=14400)
             ok = r.returncode == 0
         else:
             rd = f"{self.remote_dir}/{wid}"
@@ -352,18 +382,21 @@ def sheets(s):
 
 
 def main():
-    global TICKS, OUT, EXE, PARAMS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W
+    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
     ap.add_argument("--ticks", type=int, default=TICKS)
     ap.add_argument("--sigma", type=float, default=0.12)
+    ap.add_argument("--res", type=int, default=RES, help="world size; cell counts scale with the area")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--exe", default=str(EXE))
     ap.add_argument("--remote-exe", default="~/alife/target/release/alife")
     ap.add_argument("--remote-dir", default="alife/wsearch")
     ap.add_argument("--sheet", action="store_true")
     ap.add_argument("--physics", action="store_true", help="also mutate the physics (PHYS)")
+    ap.add_argument("--wild", action="store_true",
+                    help="much wider physics ranges plus whole mechanics switched on/off (implies --physics)")
     ap.add_argument("--random", type=float, default=RANDOM_FRAC, help="share of fully random candidates")
     ap.add_argument("--swim-bonus", type=float, default=SWIM_BONUS, help="score per swimmer (capped at 75 swimmers)")
     ap.add_argument("--tadpole", type=float, default=TADPOLE_W,
@@ -372,14 +405,20 @@ def main():
     ap.add_argument("--n-seeds", type=int, default=8)
     a = ap.parse_args()
     RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = a.random, a.swim_bonus, a.tadpole
+    if a.wild:
+        a.physics = True
+        PHYS = [(n, *WILD_PHYS.get(n, (lo, hi)), lg, it) for n, lo, hi, lg, it in PHYS]
     if a.physics:
         PARAMS = PARAMS + PHYS
         SEEDS = [{**PHYS_DEFAULT, **s} for s in SEEDS]
+    if a.wild:
+        PARAMS = PARAMS + WILD
+        SEEDS = [{**WILD_DEFAULT, **s} for s in SEEDS]
     if a.seed_from:
         old = json.loads(Path(a.seed_from).read_text())["archive"]
         best = sorted(old, key=lambda w: -w["score"])[:a.n_seeds]
         SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **w["params"]} for w in best] + SEEDS
-    TICKS, OUT, EXE = a.ticks, Path(a.out), Path(a.exe)
+    TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
     if a.sheet:
