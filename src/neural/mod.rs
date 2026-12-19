@@ -471,6 +471,8 @@ pub struct Cfg {
     pub cohere_bias: f32,
     pub cohere_r: f32,
     pub follow: u32,
+    /// --look-x/--look-y: fix the zoomed camera on this world point (-1..1) instead of following anything.
+    pub look: [f32; 2],
     /// 0: no tick/pop overlay on rendered videos (clean shots for edits)
     pub hud: u32,
     pub push_mode: u32,
@@ -681,6 +683,7 @@ impl Default for Cfg {
             cohere_bias: 0.0,
             cohere_r: 2.0,
             follow: 0,
+            look: [f32::NAN, f32::NAN],
             hud: 1,
             push_mode: 0,
             brain_layers: 1,
@@ -1012,6 +1015,8 @@ impl Cfg {
             "cohere_bias" => self.cohere_bias = f()?,
             "cohere_r" => self.cohere_r = f()?,
             "follow" => self.follow = f()? as u32,
+            "look_x" => self.look[0] = f()?,
+            "look_y" => self.look[1] = f()?,
             "hud" => self.hud = f()? as u32,
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
@@ -3709,6 +3714,12 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     // Smooth camera: the target is re-picked every few frames, but the view glides toward it
     // with eased, speed-limited steps, and small target wobble (group centroids jitter as
     // members come and go) is ignored, so the picture never jerks.
+    let fixed = !cfg.look[0].is_nan() && !cfg.look[1].is_nan();
+    if fixed {
+        let lim = 1.0 - 1.0 / cfg.zoom.max(1.0);
+        view.cx = cfg.look[0].clamp(-lim, lim);
+        view.cy = cfg.look[1].clamp(-lim, lim);
+    }
     let (mut tx, mut ty) = (view.cx, view.cy);
     let (mut vx, mut vy) = (0f32, 0f32);
     let screen = 2.0 / cfg.zoom.max(1.0); // view width in world units
@@ -3754,7 +3765,7 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
             }
         }
         let every = if cfg.follow != 0 { 5 } else { 30 };
-        if cfg.zoom > 1.0 && cfg.follow != 3 && f % every == every - 1 {
+        if cfg.zoom > 1.0 && cfg.follow != 3 && !fixed && f % every == every - 1 {
             // Follow the nearest big group (with --follow 1: the nearest swimmer).
             let g = groups(&parts);
             // --follow 4: tadpole-shaped swimmers (head + tail), else comets, else swimmers.
@@ -3881,12 +3892,14 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let n = n as usize;
     let mut vel: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
     let mut ok: Vec<bool> = Vec::new();
+    let mut last_pos: Vec<[f32; 2]> = Vec::new();
     for _ in 0..n {
         eng.step(1);
         let p = eng.particles();
         if ok.is_empty() { ok = p.iter().map(|q| q.alive != 0).collect(); }
         for (o, q) in ok.iter_mut().zip(&p) { *o &= q.alive != 0; }
         vel.push(p.iter().map(|q| q.vel).collect());
+        last_pos = p.iter().map(|q| q.pos).collect();
     }
     let idx: Vec<usize> = (0..ok.len()).filter(|&i| ok[i]).collect();
     let kmax = (n / 2).min(160);
@@ -3894,6 +3907,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let mut den = vec![0f64; kmax + 1];
     let (mut rockers, mut mean_sp, mut res_sp) = (0usize, 0f64, 0f64);
     let mut r = vec![[0f32; 2]; n];
+    let mut beaters: Vec<(f64, usize, [f32; 2], f64)> = Vec::new();
     for &i in &idx {
         let (mut mx, mut my) = (0f32, 0f32);
         for t in 0..n { mx += vel[t][i][0]; my += vel[t][i][1]; }
@@ -3911,6 +3925,38 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
             if e > 0.0 { best = best.min(s / (e * (n - k) as f64 / n as f64)); }
         }
         if best < -0.3 && (e / n as f64).sqrt() > 0.02 { rockers += 1; }
+        // Per-particle beat: a tail can be a few % of the cells, which the pooled C above averages away. A beater's
+        // own C dips (< -0.35), swings back positive by the full period (> +0.15) and dips again at 1.5 periods.
+        // Noise or milling rarely does all three.
+        if e > 0.0 && kmax >= 50 {
+            let ci = |k: usize| -> f64 {
+                let mut s = 0f64;
+                for t in 0..n - k { s += (r[t][0] * r[t + k][0] + r[t][1] * r[t + k][1]) as f64; }
+                s / (e * (n - k) as f64 / n as f64)
+            };
+            let cc: Vec<f64> = (1..=50).map(ci).collect();
+            let sm = |j: usize| (cc[j.saturating_sub(1)] + cc[j] + cc[(j + 1).min(cc.len() - 1)]) / 3.0;
+            for j in 2..16 {
+                let (a, b) = (sm(j), sm(j + 1));
+                if a < -0.35 && a <= sm(j - 1) && a <= b {
+                    let h = j + 1;  // half period in ticks
+                    let up = (h + h / 2..(2 * h + h / 2).min(49)).map(sm).fold(f64::MIN, f64::max);
+                    let dn = (2 * h + h / 2..(3 * h + h / 2).min(49)).map(sm).fold(f64::MAX, f64::min);
+                    let sw = (e / n as f64).sqrt() * (2 * h) as f64 / std::f64::consts::TAU;
+                    if up > 0.15 && dn < -0.1 && sw > 0.3 {
+                        // flat: smaller / larger axis of the residual-velocity spread (0 = a straight
+                        // side-to-side swing, 1 = going round in a circle)
+                        let (mut sxx, mut syy, mut sxy) = (0f64, 0f64, 0f64);
+                        for t in 0..n { sxx += (r[t][0] * r[t][0]) as f64; syy += (r[t][1] * r[t][1]) as f64; sxy += (r[t][0] * r[t][1]) as f64; }
+                        let (tr, dt) = (sxx + syy, sxx * syy - sxy * sxy);
+                        let disc = (tr * tr / 4.0 - dt).max(0.0).sqrt();
+                        let flat = ((tr / 2.0 - disc).max(0.0) / (tr / 2.0 + disc).max(1e-12)).sqrt();
+                        beaters.push((sw, 2 * h, last_pos[i], flat));
+                    }
+                    break;
+                }
+            }
+        }
     }
     let m = idx.len().max(1) as f64;
     let c: Vec<f64> = (1..=kmax).map(|k| if den[k] > 0.0 { num[k] / den[k] } else { 0.0 }).collect();
@@ -3931,8 +3977,21 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     // swing: how far a rocking particle goes each way, in grid squares (rms residual speed x period / 2 pi). Crowd
     // jitter in a jammed body rings too but moves ~0.1 square; a tail beat moves several.
     let amp = res_sp / m * bper as f64 / std::f64::consts::TAU;
+    beaters.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    let nb = beaters.len() as f64;
+    let (bsw, bpd) = if nb > 0.0 {
+        (beaters.iter().map(|b| b.0).sum::<f64>() / nb, beaters.iter().map(|b| b.1 as f64).sum::<f64>() / nb)
+    } else { (0.0, 0.0) };
+    let bfl = if nb > 0.0 { beaters.iter().map(|b| b.3).sum::<f64>() / nb } else { 0.0 };
+    let lines_n = beaters.iter().filter(|b| b.3 < 0.5).count();
+    let at: Vec<String> = beaters.iter().take(8).map(|b| format!("({:.3},{:.3}) sw {:.2} T {} flat {:.2}", b.2[0], b.2[1], b.0, b.1, b.3)).collect();
     format!(
-        "beat {beat:.3} period {bper} swing {amp:.2}\nosc-probe {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
+        "beaters {:.2}% n {} line-swingers {} period {bpd:.1} swing {bsw:.2} flat {bfl:.2} | {}\nbeat",
+        100.0 * nb / m, beaters.len(), lines_n, at.join("; ")
+    ) + &format!(
+        " {beat:.3} period {bper} swing {amp:.2}\nosc-probe"
+    ) + &format!(
+        " {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
         idx.len(), 2 * kmin, 100.0 * rockers as f64 / m, mean_sp / m, res_sp / m, line.join(" ")
     )
 }

@@ -304,6 +304,12 @@ def stats(log):
         swing = float(bt[-1][2] or 0.0)
         tad.update({"beat": float(bt[-1][0]) * min(1.0, swing), "beat_raw": float(bt[-1][0]), "swing": swing,
                     "beat_period": float(bt[-1][1])})
+    bb = re.findall(r"^beaters ([\d.]+)% n (\d+) line-swingers (\d+) period ([\d.]+) swing ([\d.]+) flat ([\d.]+)", log, re.M)
+    if bb:  # per-cell beaters (a tail is a few % of the cells; the pooled beat above averages it away)
+        frac, n, nl, per, sw, fl = (float(x) for x in bb[-1])
+        # full marks at 2% of cells beating, swinging >= 1 square, along a line (flat 0) rather than round in loops
+        tad.update({"beat": min(1.0, frac / 2.0) * min(1.0, sw) * (1.0 - fl), "beaters": frac, "line_swingers": nl,
+                    "beat_period": per, "swing": sw, "flat": fl})
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
@@ -333,7 +339,8 @@ def evaluate(clip, mp4, st):
     # the best one" term to climb on, plus a bonus per body that passes every test
     score += TADPOLE_W * st.get("tadpole_best", 0.0) + min(0.3, 0.05 * st.get("tadpoles", 0))
     # --osc: Fraser's side-to-side seesaw (particles rocking in the energy basins they dig)
-    score += OSC_W * st.get("beat", 0.0)
+    # a beat counts most in worlds that also swim (Fraser's: a tail beating while the body moves)
+    score += OSC_W * st.get("beat", 0.0) * (0.3 + 0.7 * min(1.0, st.get("swimmers", 0) / 20.0))
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4), "beat": st.get("beat", 0.0),
             "oe_late": round(oe_late, 4), "body": round(body, 4), "tgt": round(tgt, 4)}
 
