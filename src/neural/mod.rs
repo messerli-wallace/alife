@@ -224,6 +224,8 @@ pub struct Cfg {
     pub recycle_rate: f32,
     /// --recycle: share of what cells spend (upkeep, waste) that goes straight to the pool instead of their square.
     pub recycle_waste: f32,
+    /// --recycle-regions R: R x R separate pools, each paying only its own block of suns (1 = one world pool).
+    pub recycle_regions: u32,
     /// Front mouth (0 = off): a moving cell bites the grid square this many squares ahead of it along its velocity, not
     /// its own (needs --predation). A still cell bites its own square.
     pub bite_ahead: f32,
@@ -715,6 +717,7 @@ impl Default for Cfg {
             recycle: 0.0,
             recycle_rate: 1.0,
             recycle_waste: 0.0,
+            recycle_regions: 1,
             bite_ahead: 0.0,
             pain: 0.0,
             clock: 0.0,
@@ -756,6 +759,9 @@ impl Cfg {
             c.spawn_n = m(c.spawn_n);
             c.n_src = m(c.n_src).min(N_SRC as u32);
             c.sun_radius /= s;
+        }
+        if c.recycle > 0.0 && c.recycle_regions > 1 && c.res % (64 * c.recycle_regions) != 0 {
+            anyhow::bail!("--recycle-regions {}: the field side {} must be a multiple of {}", c.recycle_regions, c.res, 64 * c.recycle_regions);
         }
         Ok(c)
     }
@@ -844,6 +850,7 @@ impl Cfg {
             "recycle" => self.recycle = f()?,
             "recycle_rate" => self.recycle_rate = f()?,
             "recycle_waste" => self.recycle_waste = f()?,
+            "recycle_regions" => self.recycle_regions = u()?.max(1),
             "bite_ahead" => self.bite_ahead = f()?,
             "pain" => self.pain = f()?,
             "clock" => self.clock = f()?,
@@ -1440,6 +1447,7 @@ impl Engine {
             ("RECYCLE_KMAX", (cfg.sun_cap / cfg.sun_amp.max(1e-6)).max(1.0) as f64),
             ("RECYCLE_RATE", cfg.recycle_rate.clamp(0.0, 1.0) as f64),
             ("RECYCLE_WASTE", cfg.recycle_waste.clamp(0.0, 1.0) as f64),
+            ("RECYCLE_REG", if cfg.recycle > 0.0 { cfg.recycle_regions as f64 } else { 1.0 }),
             ("BITE_AHEAD", cfg.bite_ahead as f64),
             ("CLOCK", if cfg.clock != 0.0 { 1.0 } else { 0.0 }),
             ("TEMPO", cfg.tempo.max(0.0) as f64),
@@ -1483,7 +1491,7 @@ impl Engine {
         };
         let p_seed = mk("seed_pass");
         let p_field = mk("field_step");
-        let p_recycle = mk("recycle_step");
+        let p_recycle = mk(if cfg.recycle_regions > 1 { "recycle_step_reg" } else { "recycle_step" });
         let p_diffuse = mk("field_diffuse");
         let p_spawn = mk("spawn");
         let p_agents = mk("agents");
@@ -1698,10 +1706,25 @@ impl Engine {
             let founders = self.cfg.n_init.min(self.cfg.n_max) as f32 * self.cfg.spawn_e;
             let pool = (self.cfg.recycle * (self.cfg.res * self.cfg.res) as f32 - founders).max(0.0);
             self.gpu.queue.write_buffer(&self.field, self.recycle_off * 4, bytemuck::cast_slice(&[pool, 0.0f32, 0.0, 0.0]));
+            let nr = (self.cfg.recycle_regions * self.cfg.recycle_regions) as usize;
+            if nr > 1 {
+                let regs: Vec<f32> = (0..nr).flat_map(|_| [pool / nr as f32, 0.0]).collect();
+                self.gpu.queue.write_buffer(&self.field, (self.recycle_off + 8) * 4, bytemuck::cast_slice(&regs));
+            }
         }
     }
 
     pub fn set_pool(&self, v: f32) {
+        let nr = (self.cfg.recycle_regions * self.cfg.recycle_regions) as usize;
+        if nr > 1 {
+            // spread the correction evenly over the region pools
+            let mut regs: Vec<f32> = bytemuck::cast_slice(&self.read_at(&self.field, (self.recycle_off + 8) * 4, (nr * 8) as u64)).to_vec();
+            let d = (v - (0..nr).map(|r| regs[2 * r]).sum::<f32>()) / nr as f32;
+            for r in 0..nr {
+                regs[2 * r] += d;
+            }
+            self.gpu.queue.write_buffer(&self.field, (self.recycle_off + 8) * 4, bytemuck::cast_slice(&regs));
+        }
         self.gpu.queue.write_buffer(&self.field, self.recycle_off * 4, bytemuck::cast_slice(&[v]));
     }
 

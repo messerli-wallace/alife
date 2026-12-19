@@ -581,6 +581,16 @@ override RECYCLE_OFF: u32 = 0u;
 override RECYCLE_KMAX: f32 = 4.0;
 override RECYCLE_RATE: f32 = 1.0;
 override RECYCLE_WASTE: f32 = 0.0;
+// --recycle-regions R: R x R pools, one per block of the world, each paying its own suns (k = its pool / its
+// demand), so a lineage that hoards light drains only its own region. Region pools and payout factors are
+// (pool, k) pairs at field[RECYCLE_OFF + REC_RP + 2r]; the per-tick sums are atomics at delta[RECYCLE_OFF + REC_RA + 3r].
+// Needs res to be a multiple of 64 R (a 64-square workgroup then lies in one region).
+override RECYCLE_REG: u32 = 1u;
+const REC_RP: u32 = 8u;
+const REC_RA: u32 = 16u;
+fn rec_region(id: u32) -> u32 {
+  return ((id / p.res) * RECYCLE_REG / p.res) * RECYCLE_REG + (id % p.res) * RECYCLE_REG / p.res;
+}
 const REC_ST: u32 = 30u;          // stats words: removed, paid out, sun demand (x REC_FIX, summed per workgroup)
 const REC_FIX: f32 = 4096.0;
 var<workgroup> s_rec: array<atomic<i32>, 3>;
@@ -598,6 +608,7 @@ fn field_step(@builtin(global_invocation_id) gid: vec3u, @builtin(local_invocati
     if (l < 3u) {
       let v = i32(round(f32(atomicLoad(&s_rec[l])) * (REC_FIX / 65536.0)));
       atomicAdd(&stats[REC_ST + l], bitcast<u32>(v));
+      if (RECYCLE_REG > 1u) { atomicAdd(&delta[RECYCLE_OFF + REC_RA + 3u * rec_region(gid.x - l) + l], v); }
     }
   }
 }
@@ -616,11 +627,41 @@ fn recycle_step() {
   field_next[RECYCLE_OFF + 3u] = paid;
 }
 
+// --recycle-regions: settle each region's pool and set its payout factor; words 0..3 keep the world totals.
+@compute @workgroup_size(1)
+fn recycle_step_reg() {
+  let nr = RECYCLE_REG * RECYCLE_REG;
+  let resp = f32(atomicLoad(&delta[RECYCLE_OFF + 4u])) * INV_FIX / f32(nr);
+  var tp = 0.0;
+  var tr = 0.0;
+  var tq = 0.0;
+  var td = 0.0;
+  for (var r = 0u; r < nr; r++) {
+    let a = RECYCLE_OFF + REC_RA + 3u * r;
+    let removed = f32(atomicExchange(&delta[a], 0)) / REC_FIX;
+    let paid = f32(atomicExchange(&delta[a + 1u], 0)) / REC_FIX;
+    let demand = f32(atomicExchange(&delta[a + 2u], 0)) / REC_FIX;
+    let w = RECYCLE_OFF + REC_RP + 2u * r;
+    let pool = field[w] + removed - paid + resp;
+    field_next[w] = pool;
+    field_next[w + 1u] = clamp(max(pool, 0.0) * RECYCLE_RATE / max(demand, 1e-6), 0.0, RECYCLE_KMAX);
+    tp += pool;
+    tr += removed;
+    tq += paid;
+    td += demand;
+  }
+  field_next[RECYCLE_OFF] = tp;
+  field_next[RECYCLE_OFF + 1u] = clamp(max(tp, 0.0) * RECYCLE_RATE / max(td, 1e-6), 0.0, RECYCLE_KMAX);
+  field_next[RECYCLE_OFF + 2u] = tr;
+  field_next[RECYCLE_OFF + 3u] = tq;
+}
+
 // Returns (energy removed from the food channels by decay and the clamp, light paid out, light demand) for --recycle.
 fn field_cell(id: u32) -> vec3f {
   var rec = vec3f(0.0);
   let nfood = F - p.signals;
-  let kpay = select(1.0, field[RECYCLE_OFF + 1u], RECYCLE);
+  var kpay = select(1.0, field[RECYCLE_OFF + 1u], RECYCLE);
+  if (RECYCLE && RECYCLE_REG > 1u) { kpay = field[RECYCLE_OFF + REC_RP + 2u * rec_region(id) + 1u]; }
   let x = i32(id % p.res);
   let y = i32(id / p.res);
   let wp = (vec2f(f32(x), f32(y)) + 0.5) * p.cell - vec2f(1.0);
