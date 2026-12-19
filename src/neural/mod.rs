@@ -39,10 +39,12 @@ impl Lay {
         let off_t2 = off_trait + 4 + 2 * h * l2rw;
         let off_abs = off_t2 + 3;
         let off_sense = off_abs + F * l2w;
-        let gw = off_sense + 16 + 3 * l2w;
+        // + bite row + 2 motor rows + 50 sense genes (one f16 per net input, --sense-mut)
+        let gw = off_sense + 16 + 3 * l2w + SENSE_GENE_WORDS;
         Self { h, gw, off_chem, off_trait, off_t2, off_sense }
     }
 }
+const SENSE_GENE_WORDS: usize = 50;
 const GW_V4: usize = 5451;
 const GW_V3: usize = 5435;
 const GW_V1: usize = 2776;
@@ -51,7 +53,7 @@ const ACT_V2: usize = 36;
 const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
-const STATS: usize = 52; // 50: poops dropped this report // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
+const STATS: usize = 128; // 52: inputs held (--sense-mut); 53: brain params / 16; 64..127: --div-reg genome-kind counts // 50: poops dropped this report // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
 const NBUF: usize = 8;
 const N_SRC: usize = 256;
 
@@ -124,6 +126,7 @@ struct Params {
     diff: [[f32; 4]; 8],
     decay: [[f32; 4]; 8],
     src_dir: [[f32; 4]; N_SRC / 2], // unit direction each source moves (two per vec4), for --sun-elong
+    dreg: [[f32; 4]; 16], // --div-reg: living-cost multiplier of each of the 64 genome kinds
 }
 
 #[repr(C)]
@@ -470,6 +473,25 @@ pub struct Cfg {
     pub brain_layers: u32,
     /// max hidden units per layer (32 = the v5 brain, ~10.8k parameters; 64 = ~31.8k; multiples of 32)
     pub brain_width: u32,
+    /// --sense-mut P: which net inputs a cell has is heritable (Fraser: "so do the senses"). One gene per input,
+    /// on when >= 0; newborn random cells have each input with probability P; genes drift by ordinary mutation,
+    /// so inputs switch on and off across generations. 0 = off (every cell reads every input).
+    pub sense_mut: f32,
+    /// --sense-cost C: energy per tick for each input a cell has (with --sense-mut)
+    pub sense_cost: f32,
+    /// --grow G: chance per division that a layer gains or loses units = G x mut_rate (4 = the old rate)
+    pub grow: f32,
+    /// --grow-step S: an architecture mutation changes a layer by 1..S units (1 = the old +-1)
+    pub grow_step: f32,
+    /// --units-lo/--units-hi: random newcomers start with this many layer-1 units (and 0..hi in deeper layers);
+    /// 0/0 = the old 4..width. Small starts with a wide --brain-width let brains grow.
+    pub units_lo: f32,
+    pub units_hi: f32,
+    /// --div-reg K: diversity regularization. Genomes are hashed into 64 kinds by their genome projection
+    /// (grid of --div-reg-w); a kind holding a share f of the population pays (1 + K f) x its living costs,
+    /// updated every 32 ticks. Rare kinds live cheaper: negative frequency dependence. 0 = off.
+    pub div_reg: f32,
+    pub div_reg_w: f32,
     /// brain read by all 32 lanes together (coalesced, subgroup sum; same results to float rounding):
     /// 2 = auto (on for --brain-width > 32, where it is 1.8-2.6x faster; off at 32, where it is slower), 1 = on, 0 = off
     pub coop: u32,
@@ -657,6 +679,14 @@ impl Default for Cfg {
             push_mode: 0,
             brain_layers: 1,
             brain_width: 32,
+            sense_mut: 0.0,
+            sense_cost: 0.0,
+            grow: 4.0,
+            grow_step: 1.0,
+            units_lo: 0.0,
+            units_hi: 0.0,
+            div_reg: 0.0,
+            div_reg_w: 0.5,
             coop: 2,
             signals: 0,
             signal_cost: 0.05,
@@ -974,6 +1004,14 @@ impl Cfg {
             "push_mode" => self.push_mode = f()? as u32,
             "brain_layers" => self.brain_layers = (f()? as u32).clamp(1, 3),
             "brain_width" => self.brain_width = ((f()? as u32).clamp(32, 128) + 31) / 32 * 32,
+            "sense_mut" => self.sense_mut = f()?.clamp(0.0, 1.0),
+            "sense_cost" => self.sense_cost = f()?,
+            "grow" => self.grow = f()?.max(0.0),
+            "grow_step" => self.grow_step = f()?.max(1.0),
+            "units_lo" => self.units_lo = f()?.max(0.0),
+            "units_hi" => self.units_hi = f()?.max(0.0),
+            "div_reg" => self.div_reg = f()?.max(0.0),
+            "div_reg_w" => self.div_reg_w = f()?.max(1e-4),
             "coop" => self.coop = u()?.min(2),
             "signals" => self.signals = u()?.min(16),
             "signal_cost" => self.signal_cost = f()?,
@@ -1107,6 +1145,7 @@ pub struct Engine {
     free_off: u64,
     /// colour mode 6: population mean (row 0) and 1/sd (row 1) of the genome projection
     gnorm: [[f32; 4]; 2],
+    dreg: [[f32; 4]; 16],
 }
 
 #[derive(Debug, Default, Clone)]
@@ -1155,6 +1194,12 @@ pub struct Stats {
     pub plast_h: [u32; 4],
     /// --poop: lumps dropped per cell per tick
     pub poops: f32,
+    /// mean net inputs a cell has (100 without --sense-mut) and mean brain parameters
+    pub senses: f32,
+    pub params: f32,
+    /// living-cost multiplier of the commonest genome kind (--div-reg) and the effective number of kinds (1 / sum f^2, max 64)
+    pub dreg_max: f32,
+    pub kinds: f32,
 }
 
 impl Engine {
@@ -1408,6 +1453,14 @@ impl Engine {
             ("MRG_JOBS", mrg_jobs as f64),
             ("STEER_PROBE", if cfg.steer_probe != 0.0 { 1.0 } else { 0.0 }),
             ("NO_ECAP", if cfg.e_cap == 0.0 { 1.0 } else { 0.0 }),
+            ("SENSE_MUT", cfg.sense_mut as f64),
+            ("SENSE_COST", cfg.sense_cost as f64),
+            ("GROW", cfg.grow as f64),
+            ("GROW_STEP", cfg.grow_step as f64),
+            ("UNITS_LO", cfg.units_lo as f64),
+            ("UNITS_HI", cfg.units_hi as f64),
+            ("DIV_REG", cfg.div_reg as f64),
+            ("DIV_REG_W", cfg.div_reg_w as f64),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
             // all genomes in one buffer: gw()/gw_set() skip the buffer switch and division
             ("ONE_GBUF", if nbuf == 1 { 1.0 } else { 0.0 }),
@@ -1472,6 +1525,7 @@ impl Engine {
             p_free,
             free_off,
             gnorm: [[0.0; 4], [1.0, 1.0, 1.0, 0.0]],
+            dreg: [[1.0; 4]; 16],
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
@@ -1611,6 +1665,7 @@ impl Engine {
             diff,
             decay,
             src_dir,
+            dreg: self.dreg,
         }
     }
 
@@ -1859,6 +1914,15 @@ impl Engine {
             if self.cfg.colour_mode == 6 && (self.tick < 8 || self.tick % 32 == 0) {
                 self.gnorm = self.next_gnorm();
             }
+            // --div-reg: a kind with share f of the population pays (1 + K f) x living costs (this tick's counts)
+            if self.cfg.div_reg > 0.0 && self.tick % 32 == 0 {
+                let raw = self.read_at(&self.stats, 64 * 4, 64 * 4);
+                let cnt: &[u32] = bytemuck::cast_slice(&raw);
+                let tot = cnt.iter().map(|&x| x as f64).sum::<f64>().max(1.0);
+                for b in 0..64 {
+                    self.dreg[b / 4][b % 4] = 1.0 + self.cfg.div_reg * (cnt[b] as f64 / tot) as f32;
+                }
+            }
             if t % 16 == 15 {
                 if let Some(p) = pending.take() {
                     let _ = device.poll(wgpu::PollType::Wait { submission_index: Some(p), timeout: None });
@@ -1951,6 +2015,10 @@ impl Engine {
             tempo_h: [s[41], s[42], s[43], s[44], s[45]],
             plast_h: [s[46], s[47], s[48], s[49]],
             poops: s[50] as f32 / a,
+            senses: if self.cfg.sense_mut > 0.0 { s[52] as f32 / a } else { 99.0 },
+            params: s[53] as f32 * 16.0 / a,
+            dreg_max: { let t = s[64..128].iter().map(|&x| x as f32).sum::<f32>().max(1.0); 1.0 + self.cfg.div_reg * s[64..128].iter().map(|&x| x as f32 / t).fold(0.0, f32::max) },
+            kinds: { let t = s[64..128].iter().map(|&x| x as f32).sum::<f32>().max(1.0); 1.0 / s[64..128].iter().map(|&x| (x as f32 / t).powi(2)).sum::<f32>().max(1e-9) },
         }
     }
 
@@ -2052,8 +2120,8 @@ impl Engine {
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
         let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
-        // v7 = brain with 2D RNN motor rows (stores width in header)
-        f.write_all(b"NEUR0007")?;
+        // v7 = brain with 2D RNN motor rows (stores width in header); v8 = + sense genes
+        f.write_all(b"NEUR0008")?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -2098,6 +2166,7 @@ impl Engine {
             b"NEUR0005" => 5,
             b"NEUR0006" => 6,
             b"NEUR0007" => 7,
+            b"NEUR0008" => 8,
             _ => bail!("{path} is not a neural checkpoint"),
         };
         let v1 = ver == 1;
@@ -2162,7 +2231,9 @@ impl Engine {
         }
         let parts: Vec<Particle> = bytemuck::cast_slice(&praw).to_vec();
         let l2w = self.lay.h / 2 + 1;
-        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW_V5, gwl - 2 * l2w, gwl][ver];
+        // genomes from before v8 load with zero sense genes = every input on
+        let g7 = gwl - SENSE_GENE_WORDS;
+        let stored = [0, GW_V1, GW_V2, GW_V3, GW_V4, GW_V5, g7 - 2 * l2w, g7, gwl][ver];
         // The field's extra planes (demand, predation) depend on the run's options and are rebuilt every tick:
         // a checkpoint written with fewer planes loads into the leading planes, the rest start at zero.
         {
@@ -3323,6 +3394,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     }
     const STALL_TICKS: f32 = 50_000.0;
     let mut slow = 0u32;
+    let mut gens = 0f64;
     while eng.tick < end {
         let n = cfg.report_every.min(end - eng.tick);
         if rw.is_some() || vw.is_some() {
@@ -3346,10 +3418,17 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         }
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
+        // Generation time = ticks for the births to replace the population (last tick's births; noisy at small pops).
+        // Generations so far: each report interval adds interval x births / population.
+        let gen_t = if s.births > 0 { s.alive as f32 / s.births as f32 } else { f32::INFINITY };
+        gens += n as f64 * s.births as f64 / s.alive.max(1) as f64;
+        let brain = format!("  gen {:.0}t ({:.1} gens)  params {:.0}{}{}", gen_t, gens, s.params,
+            if cfg.sense_mut > 0.0 { format!("  senses {:.1}", s.senses) } else { String::new() },
+            if cfg.div_reg > 0.0 { format!("  kinds {:.1} dreg-max {:.2}", s.kinds, s.dreg_max) } else { String::new() });
         println!(
-            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving) ovf {}{}",
+            "tick {:>7}  pop {:>8}  born {:>5}  died {:>5}  spawn {:>4}  E {:.2}  gain {:.4}  write {:.4}  dig {:.1e}  eat {:.1e}  speed {:.2}  hid {:.1}  range {:.1}  fid {:.2}  split {:.2}  {:.0} t/s  turn {:.0}deg ({:.0}% moving) ovf {}{}{}",
             eng.tick, s.alive, s.births, s.deaths, s.spawns, s.energy, s.gain, s.write, s.dig, s.eat, s.speed, s.hidden, s.range, s.fidelity, s.split,
-            (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf,
+            (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf, brain,
             if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.poop > 0.0 { format!("  poops {:.1e}", s.poops) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
         );
         last = Instant::now();

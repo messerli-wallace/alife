@@ -38,6 +38,20 @@ const OFF_SENSE: u32 = OFF_ABS + F * L2W;  // 5435
 // A pipeline constant, not a uniform: without --sense-ch the branch is compiled out, so old runs
 // keep exactly their old arithmetic (a uniform branch here changed the compiler's float code).
 override SENSE_CH: bool = false;
+// --sense-mut P: heritable inputs. Genes at OFF_SMASK, one f16 per net input (input k on when its gene >= 0;
+// all-zero = all on, so older genomes read everything). Random newcomers hold each input with chance P.
+override SENSE_MUT: f32 = 0.0;
+override SENSE_COST: f32 = 0.0;   // energy per tick per input held
+// --grow G / --grow-step S: a layer gains or loses 1..S units with chance G x mut_rate per division.
+override GROW: f32 = 4.0;
+override GROW_STEP: f32 = 1.0;
+// --units-lo/--units-hi: layer-1 units of random newcomers (0 = the old 4..H); deeper layers 0..hi.
+override UNITS_LO: f32 = 0.0;
+override UNITS_HI: f32 = 0.0;
+// --div-reg K: genome kinds (hashed cells of width DIV_REG_W in genome-projection space, 64 buckets);
+// a kind with population share f pays (1 + K f) x living costs (p.dreg, set by the CPU).
+override DIV_REG: f32 = 0.0;
+override DIV_REG_W: f32 = 0.5;
 // --crowd-share 2 (field-only competition), compiled in only when on, like SENSE_CH.
 override FIELD_COMPETE: bool = false;
 // Fraser-spec switches, compiled in only when on (runs without them keep their old arithmetic):
@@ -244,7 +258,8 @@ override FREEZE_PARITY: bool = false;   // --gate-static 5 (6 = sham): odd slots
 const OFF_BITE: u32 = OFF_SENSE + 16u;     // 5451
 // Direct 2D RNN motor output rows (brain v7, --nn-motor): fx, fy (2 * L2W words).
 const OFF_MOTOR: u32 = OFF_BITE + L2W;     // 5468
-const GW: u32 = OFF_MOTOR + 2u * L2W;      // words per genome (two f16 per word): 5502 at H 32
+const OFF_SMASK: u32 = OFF_MOTOR + 2u * L2W;  // 50 words: sense genes, one f16 per net input (--sense-mut)
+const GW: u32 = OFF_SMASK + 50u;           // words per genome (two f16 per word): 5552 at H 32
 const NL: u32 = 3u;          // hidden-state slots per particle: NL * H
 const FIX: f32 = 65536.0;
 const INV_FIX: f32 = 1.0 / 65536.0;
@@ -272,6 +287,7 @@ struct Params {
   diff: array<vec4f, 8>,
   decay: array<vec4f, 8>,
   src_dir: array<vec4f, 128>,   // unit direction each source moves, two per vec4 (--sun-elong)
+  dreg: array<vec4f, 16>,       // --div-reg: living-cost multiplier of each of the 64 genome kinds
 };
 
 struct Particle {
@@ -737,6 +753,10 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_TRAIT) {
       a = a * 2.0;                       // sense range logit
       b = 4.0 + rnd(k ^ 77u) * f32(H - 4u);  // active hidden units, 4..H
+      if (UNITS_HI > 0.0) {
+        let lo = clamp(UNITS_LO, 1.0, f32(H));
+        b = lo + rnd(k ^ 77u) * (clamp(UNITS_HI, lo, f32(H)) - lo);
+      }
     } else if (w == OFF_TRAIT + 1u) {
       a = rnd(k) * 2.0;                  // copy fidelity q (mutation scale 2^-q)
       b = rnd(k ^ 99u);                  // lineage hue
@@ -748,16 +768,23 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a *= p.init_w / sqrt(f32(H)); b *= p.init_w / sqrt(f32(H));   // deeper layers
     } else if (w == OFF_T2) {
       a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
+      if (UNITS_HI > 0.0) { a = rnd(k ^ 31u) * min(UNITS_HI, f32(H)); }
       b = rnd(k ^ 32u) * 1.5 - 1.0;      // layer-1 recurrence gate: clamp(1 + b, 0, 1)
       if (MLP_START) { a = 0.0; b = -1.2; }
     } else if (w == OFF_T2 + 1u) {
       a = rnd(k ^ 33u) * f32(H);         // layer-3 units, 0..H
+      if (UNITS_HI > 0.0) { a = rnd(k ^ 33u) * min(UNITS_HI, f32(H)); }
       b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
       if (MLP_START) { a = 0.0; b = -1.2; }
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
       if (MLP_START) { a = -1.2; }
+    } else if (w >= OFF_SMASK) {
+      // sense genes: uniform in [P - 1, P], so each input is held (gene >= 0) with chance P;
+      // ordinary mutation moves them, so genes near 0 switch their input on and off
+      if (SENSE_MUT > 0.0) { a = rnd(k) - (1.0 - SENSE_MUT); b = rnd(k ^ 0x5bd1e995u) - (1.0 - SENSE_MUT); }
+      else { a = 0.0; b = 0.0; }
     } else if (w >= OFF_MOTOR) {
       // 2D motor output rows (fx, fy): zero-centered bias, responsive hidden weights so random RNNs steer from tick 1
       if ((w - OFF_MOTOR) % L2W == H / 2u) { a = a * 0.25; b = 0.0; }
@@ -1804,6 +1831,17 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
         s_x[99] = tanh(f32(pt.age) / 1000.0);
       }
     }
+    if (SENSE_MUT > 0.0) {
+      // --sense-mut: inputs this genome does not hold read 0 (the bias input 98 is always held)
+      if (!sense_on(i, c)) { s_x[c] = 0.0; }
+      if (!sense_on(i, 32u + 2u * c)) { s_x[32u + 2u * c] = 0.0; }
+      if (!sense_on(i, 33u + 2u * c)) { s_x[33u + 2u * c] = 0.0; }
+      if (l == 0u) {
+        if (!sense_on(i, 96u)) { s_x[96] = 0.0; }
+        if (!sense_on(i, 97u)) { s_x[97] = 0.0; }
+        if (!sense_on(i, 99u)) { s_x[99] = 0.0; }
+      }
+    }
     for (var t = 0u; t < HU; t++) { let u = c + 32u * t; s_x[NIN + u] = hidden[i * NL * H + u] * g1; }
     workgroupBarrier();
     if (COOP) {
@@ -2004,14 +2042,14 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
     // genome projected by fixed random signs onto 3 axes, then z-scored against the population
     // (mean and sd from earlier ticks, kept by the CPU from stats 19..24).
     var gz = vec3f(0.0);
-    if (p.colour_mode == 6u) {
+    if (p.colour_mode == 6u || DIV_REG > 0.0) {
       // The projection only changes when the genome does: computed in a cell's first ticks (and
       // after loading an old checkpoint, or every tick when genes can be swapped), then cached in
       // the spare act slots 69..71.
       var proj = vec3f(act[i * ACT + 69u], act[i * ACT + 70u], act[i * ACT + 71u]);
       if (pt.age <= 1u || HGT || MERGE || all(proj == vec3f(0.0))) {
         var gp = vec3f(0.0);
-        for (var w = l; w < GW; w += 32u) {
+        for (var w = l; w < OFF_SMASK; w += 32u) {   // (sense genes left out: same colours as before they existed)
           let v = unpack2x16float(gw(i, w));
           let h = pcg(w * 0x9E3779B9u + 0x51u);
           let sa = vec3f(f32(h & 1u), f32((h >> 1u) & 1u), f32((h >> 2u) & 1u)) * 2.0 - 1.0;
@@ -2025,7 +2063,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
           if (l < s) { s_red[l] += s_red[l + s]; }
           workgroupBarrier();
         }
-        proj = s_red[0].xyz * inverseSqrt(f32(2u * GW));
+        proj = s_red[0].xyz * inverseSqrt(f32(2u * OFF_SMASK));
         workgroupBarrier();
         if (l < 3u) { act[i * ACT + 69u + l] = proj[l]; }
       }
@@ -2362,6 +2400,10 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   // --store-leak k: holding energy costs energy (a fraction k of the store per tick, like heat loss), so hoarding
   // has a price. Under --conserve it goes back to the field, where decay is the sink.
   if (STORE_LEAK > 0.0) { cost += STORE_LEAK * max(e, 0.0); }
+  // --sense-cost: every input held costs energy (Fraser: "everything costs energy")
+  if (SENSE_MUT > 0.0 && SENSE_COST > 0.0) { cost += SENSE_COST * f32(senses_held(i)); }
+  // --div-reg: common genome kinds live dearer (negative frequency dependence)
+  if (DIV_REG > 0.0) { let dk = dreg_kind(i); cost *= p.dreg[dk / 4u][dk % 4u]; }
   e -= cost;
   // Everything spent goes back into the field (a share of it), along the aim:
   // every living cell is a source that others can eat, follow or avoid.
@@ -2467,6 +2509,17 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   atomicAdd(&stats[0], 1u);
   atomicAdd(&stats[4], u32(clamp(pt.energy, 0.0, 40.0) * 100.0));
   atomicAdd(&stats[5], units);
+  {
+    // brain parameters (weights + biases actually used), /16 so 3M cells fit a u32
+    var nin = NIN;
+    if (SENSE_MUT > 0.0) { let sh = senses_held(i); nin = sh + 1u; atomicAdd(&stats[52], sh); }
+    var top = h_act;
+    if (n2 > 0u) { top = n2; }
+    if (n3 > 0u) { top = n3; }
+    let prm = h_act * (nin + h_act) + n2 * (h_act + n2 + 1u) + n3 * (n2 + n3 + 1u) + (top + 1u) * NOUT;
+    atomicAdd(&stats[53], prm / 16u);
+  }
+  if (DIV_REG > 0.0) { atomicAdd(&stats[64u + dreg_kind(i)], 1u); }
   if (CLOCK) { atomicAdd(&stats[36u + u32(round(log2(f32(think_t(i)))))], 1u); }
   if (TEMPO > 0.0) { atomicAdd(&stats[41u + u32(clamp(floor((log2(tempo(i)) / TEMPO + 1.0) * 2.5), 0.0, 4.0))], 1u); }
   if (PLAST > 0.0) { atomicAdd(&stats[46u + u32(clamp(ceil(eta_of(i) / PLAST * 3.0), 0.0, 3.0))], 1u); }
@@ -2748,7 +2801,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
           }
           o = res;
         }
-      } else if (w < OFF_CHEM || (w >= OFF_ABS && w < OFF_SENSE) || w >= OFF_BITE) {
+      } else if (w < OFF_CHEM || (w >= OFF_ABS && w < OFF_SENSE) || (w >= OFF_BITE && w < OFF_SMASK)) {
         // output rows (split/share/writes/aim, absorb gates, bite): H top-layer weights + bias
         var base = OFF_W2;
         if (w >= OFF_ABS && w < OFF_SENSE) { base = OFF_ABS; }
@@ -2877,6 +2930,35 @@ fn macro_src(i: u32, w: u32, mac: vec3u, key: u32) -> vec2f {
   return v;
 }
 
+// --sense-mut: does genome i hold net input k (0..99)?
+fn sense_on(i: u32, k: u32) -> bool {
+  return gh(i, 2u * OFF_SMASK + k) >= 0.0;
+}
+
+// inputs held, of the 99 that can be lost (not the bias)
+fn senses_held(i: u32) -> u32 {
+  var n = 0u;
+  for (var w = 0u; w < 50u; w++) {
+    let v = unpack2x16float(gw(i, OFF_SMASK + w));
+    n += select(0u, 1u, v.x >= 0.0) + select(0u, 1u, v.y >= 0.0);
+  }
+  if (gh(i, 2u * OFF_SMASK + 98u) >= 0.0) { n -= 1u; }
+  return n;
+}
+
+// --div-reg: which of 64 genome kinds cell i is (hashed grid cell of its cached genome projection)
+fn dreg_kind(i: u32) -> u32 {
+  let pj = vec3f(act[i * ACT + 69u], act[i * ACT + 70u], act[i * ACT + 71u]);
+  let q = vec3i(floor(pj / DIV_REG_W));
+  return pcg(bitcast<u32>(q.x) * 0x9E3779B9u ^ bitcast<u32>(q.y) * 0x85EBCA6Bu ^ bitcast<u32>(q.z) * 0xC2B2AE35u) & 63u;
+}
+
+// --grow-step S: an architecture mutation moves a layer by 1..S units (exactly 1 without it)
+fn arch_step(kh: u32) -> f32 {
+  if (GROW_STEP <= 1.0) { return 1.0; }
+  return 1.0 + floor(rnd(pcg(kh ^ 0x7F4A7C15u)) * GROW_STEP);
+}
+
 fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32, mac: vec3u) {
   {
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
@@ -2887,13 +2969,13 @@ fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32, mac: vec3u) {
       // Brain size: occasionally gain or lose a unit (an architecture mutation).
       let kh = pcg(kw ^ 0xB5297A4Du);
       b = v.y;
-      if (rnd(kh) < p.mut_rate * 4.0) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5), 1.0, f32(H)); }
+      if (rnd(kh) < p.mut_rate * GROW) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 1.0, f32(H)); }
     }
     if (w == OFF_T2 || w == OFF_T2 + 1u) {
       // Deeper layers gain or lose a unit at a time, like layer 1.
       let kh = pcg(kw ^ 0x2C1B3C6Du);
       a = v.x;
-      if (rnd(kh) < p.mut_rate * 4.0) { a = clamp(v.x + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5), 0.0, f32(H)); }
+      if (rnd(kh) < p.mut_rate * GROW) { a = clamp(v.x + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 0.0, f32(H)); }
     }
     if (w == OFF_TRAIT + 1u) {
       // Fidelity mutates at the base scale (else high fidelity would freeze itself).

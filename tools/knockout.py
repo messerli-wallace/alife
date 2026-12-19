@@ -23,12 +23,12 @@ OFF_CHEM = 2724
 T = 1.0
 
 
-def layout(h, v7=False):
+def layout(h, v7=False, v8=False):
     """(genome words, OFF_CHEM) for brain width h, as in neural.wgsl / Lay::new."""
     l1w, l2w, l2rw = (100 + h) // 2, h // 2 + 1, h + 1
     off_chem = h * l1w + 36 * l2w
     off_t2 = off_chem + 48 + 4 + 2 * h * l2rw
-    gw = off_t2 + 3 + F * l2w + 16 + l2w + (2 * l2w if v7 else 0)
+    gw = off_t2 + 3 + F * l2w + 16 + l2w + (2 * l2w if v7 or v8 else 0) + (50 if v8 else 0)
     return gw, off_chem
 
 
@@ -36,13 +36,13 @@ class Ckpt:
     def __init__(self, path):
         raw = np.fromfile(path, dtype=np.uint8)
         magic = raw[:8].tobytes()
-        assert magic in (b"NEUR0005", b"NEUR0006", b"NEUR0007"), "not a NEUR0005/6/7 checkpoint"
+        assert magic in (b"NEUR0005", b"NEUR0006", b"NEUR0007", b"NEUR0008"), "not a NEUR0005-8 checkpoint"
         # v6+: one more header word, the brain width
-        self.hl = 28 if magic in (b"NEUR0006", b"NEUR0007") else 24
+        self.hl = 28 if magic in (b"NEUR0006", b"NEUR0007", b"NEUR0008") else 24
         hdr = np.frombuffer(raw[8:self.hl], dtype=np.uint32)
         self.n, self.res = int(hdr[0]), int(hdr[1])
         self.h = int(hdr[4]) if self.hl == 28 else H
-        self.gw, self.off_chem = layout(self.h, v7=(magic == b"NEUR0007"))
+        self.gw, self.off_chem = layout(self.h, v7=(magic == b"NEUR0007"), v8=(magic == b"NEUR0008"))
         self.raw = raw
         hl = self.hl
         self.parts = np.frombuffer(raw[hl:hl + self.n * 32], dtype=np.float32).reshape(self.n, 8).copy()

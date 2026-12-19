@@ -117,7 +117,19 @@ SNAP_ZERO = {"kin-share": 0.25, "recoil": 0.5, "write-trail": 3.0, "push-lin": 0
              "tempo": 0.15, "plast": 0.3, "cohere": 0.1, "sig-wave": 0.08,  # below this, off
              "season-flip": 0.5, "field-force": 1.0, "signed-writes": 0.5, "write-force": 1.0, "push-grad": 1.0,
              "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,
-             "coop-abs": 0.5, "age-rate": 0.25, "poop": 1.5}
+             "coop-abs": 0.5, "age-rate": 0.25, "poop": 1.5,
+             "sense-mut": 0.3, "div-reg": 1.0}
+# --brain (Dec 19 audit, Fraser's spec): heritable senses (which net inputs a cell has, and their cost), brains that
+# grow (wide layers, small newcomers, architecture mutation rate and step) and diversity regularization (common
+# genome kinds pay more to live). Runs at --brain-width 64 (set by --brain).
+BRAIN = [
+    ("sense-mut", 0.0, 1.0, False, False), ("sense-cost", 1e-6, 3e-4, True, False),
+    ("grow", 2.0, 24.0, True, False), ("grow-step", 1, 4, False, True),
+    ("units-lo", 1, 8, False, True), ("units-hi", 8, 64, True, True),
+    ("div-reg", 0.0, 8.0, False, False), ("div-reg-w", 0.2, 2.0, True, False),
+]
+BRAIN_DEFAULT = {"sense-mut": 0.6, "sense-cost": 2e-5, "grow": 8.0, "grow-step": 2, "units-lo": 2, "units-hi": 16,
+                 "div-reg": 0.0, "div-reg-w": 0.5}
 RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
 # v4 (Dec 19), from the v2 findings (docs/wild-search-findings.md):
 #  --tight   drift <= 0.3 and diff-cap >= 0.125 (drift kills swimmers, low caps die more); random worlds start with no
@@ -153,7 +165,7 @@ MAX_ARCHIVE = 400
 def norm(p):
     out = []
     for name, lo, hi, lg, _ in PARAMS:
-        v = float(p.get(name, PHYS_DEFAULT.get(name, WILD_DEFAULT.get(name, CRAZY_DEFAULT.get(name, lo)))))
+        v = float(p.get(name, PHYS_DEFAULT.get(name, WILD_DEFAULT.get(name, CRAZY_DEFAULT.get(name, BRAIN_DEFAULT.get(name, lo))))))
         out.append((math.log(max(v, lo)) - math.log(lo)) / (math.log(hi) - math.log(lo)) if lg else (v - lo) / (hi - lo))
     return out
 
@@ -181,8 +193,8 @@ def base_args():
 
 def world_args(p, seed, video, ticks=None, frames=25):
     d = base_args()
-    d.update({k: str(v) for k, v in FIXED.items()})
     d.update({k: str(v) for k, v in p.items()})
+    d.update({k: str(v) for k, v in FIXED.items()})   # last: --motor-off must win over a seed's own nn-motor
     for lo_k, hi_k in (("diff-min", "diff-max"), ("decay-min", "decay-max")):
         if lo_k in p:  # keep each range the right way round
             d[hi_k] = str(max(float(d[hi_k]), float(d[lo_k]) + 0.005))
@@ -570,6 +582,10 @@ def main():
     ap.add_argument("--target", default="", help="comma list of reference timelapses to score likeness to")
     ap.add_argument("--graft", type=float, default=GRAFT, help="with --tight: chance a candidate is a habitat graft")
     ap.add_argument("--seed-ids", default="", help="world ids from --seed-from's worlds to seed first (e.g. w00354)")
+    ap.add_argument("--brain", action="store_true",
+                    help="heritable senses, growing brains (width 64) and diversity regularization (BRAIN)")
+    ap.add_argument("--motor-off", action="store_true",
+                    help="nn-motor 0 in every world: no movement output, cells move only by what they absorb (Fraser)")
     a = ap.parse_args()
     TIGHT, SCREEN, GRAFT = a.tight, a.screen, a.graft
     if TIGHT:
@@ -598,6 +614,14 @@ def main():
             byid = {w["id"]: w for w in st0.get("worlds", []) + old}
             SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **byid[i]["params"]}
                      for i in a.seed_ids.split(",") if i in byid] + SEEDS
+    if a.brain:
+        PARAMS = PARAMS + BRAIN
+        FIXED["brain-width"] = 64
+        SEEDS = [{**BRAIN_DEFAULT, **s} for s in SEEDS]
+    if a.motor_off:
+        PARAMS = [q for q in PARAMS if q[0] != "nn-motor"]
+        FIXED["nn-motor"] = 0
+        SEEDS = [{k: v for k, v in s.items() if k != "nn-motor"} for s in SEEDS]
     TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
