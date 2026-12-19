@@ -318,9 +318,34 @@ struct Particle {
 // Division jobs for this tick: [0] = count, then (parent, child, key, sigma bits) per job.
 // `divide` decides and records; `divide_copy` copies the genomes with many threads each.
 @group(0) @binding(16) var<storage, read_write> jobs: array<atomic<u32>>;
+// more genome buffers (a binding caps at 2 GB on some drivers): slots past 8 buffers, for 1M+ cells
+@group(0) @binding(17) var<storage, read_write> g8: array<u32>;
+@group(0) @binding(18) var<storage, read_write> g9: array<u32>;
+@group(0) @binding(19) var<storage, read_write> g10: array<u32>;
+@group(0) @binding(20) var<storage, read_write> g11: array<u32>;
+@group(0) @binding(21) var<storage, read_write> g12: array<u32>;
+@group(0) @binding(22) var<storage, read_write> g13: array<u32>;
+@group(0) @binding(23) var<storage, read_write> g14: array<u32>;
+@group(0) @binding(24) var<storage, read_write> g15: array<u32>;
+@group(0) @binding(25) var<storage, read_write> g16: array<u32>;
+@group(0) @binding(26) var<storage, read_write> g17: array<u32>;
+@group(0) @binding(27) var<storage, read_write> g18: array<u32>;
+@group(0) @binding(28) var<storage, read_write> g19: array<u32>;
+@group(0) @binding(29) var<storage, read_write> g20: array<u32>;
+@group(0) @binding(30) var<storage, read_write> g21: array<u32>;
+@group(0) @binding(31) var<storage, read_write> g22: array<u32>;
+@group(0) @binding(32) var<storage, read_write> g23: array<u32>;
+@group(0) @binding(33) var<storage, read_write> g24: array<u32>;
+@group(0) @binding(34) var<storage, read_write> g25: array<u32>;
+@group(0) @binding(35) var<storage, read_write> g26: array<u32>;
+@group(0) @binding(36) var<storage, read_write> g27: array<u32>;
+@group(0) @binding(37) var<storage, read_write> g28: array<u32>;
+@group(0) @binding(38) var<storage, read_write> g29: array<u32>;
+@group(0) @binding(39) var<storage, read_write> g30: array<u32>;
+@group(0) @binding(40) var<storage, read_write> g31: array<u32>;
 const MAX_JOBS: u32 = 16384u;
 
-// --- genome storage: slots are spread over 8 buffers (a binding caps at 2 GB) ---
+// --- genome storage: slots are spread over up to 32 buffers (a binding caps at 2 GB) ---
 // One genome buffer (the usual case up to ~90k slots): plain indexing, no switch or division,
 // so the compiler can issue the weight loads of a loop together.
 override ONE_GBUF: bool = false;
@@ -337,7 +362,31 @@ fn gw(slot: u32, w: u32) -> u32 {
     case 4u: { return g4[o]; }
     case 5u: { return g5[o]; }
     case 6u: { return g6[o]; }
-    default: { return g7[o]; }
+    case 7u: { return g7[o]; }
+    case 8u: { return g8[o]; }
+    case 9u: { return g9[o]; }
+    case 10u: { return g10[o]; }
+    case 11u: { return g11[o]; }
+    case 12u: { return g12[o]; }
+    case 13u: { return g13[o]; }
+    case 14u: { return g14[o]; }
+    case 15u: { return g15[o]; }
+    case 16u: { return g16[o]; }
+    case 17u: { return g17[o]; }
+    case 18u: { return g18[o]; }
+    case 19u: { return g19[o]; }
+    case 20u: { return g20[o]; }
+    case 21u: { return g21[o]; }
+    case 22u: { return g22[o]; }
+    case 23u: { return g23[o]; }
+    case 24u: { return g24[o]; }
+    case 25u: { return g25[o]; }
+    case 26u: { return g26[o]; }
+    case 27u: { return g27[o]; }
+    case 28u: { return g28[o]; }
+    case 29u: { return g29[o]; }
+    case 30u: { return g30[o]; }
+    default: { return g31[o]; }
   }
 }
 
@@ -353,7 +402,31 @@ fn gw_set(slot: u32, w: u32, v: u32) {
     case 4u: { g4[o] = v; }
     case 5u: { g5[o] = v; }
     case 6u: { g6[o] = v; }
-    default: { g7[o] = v; }
+    case 7u: { g7[o] = v; }
+    case 8u: { g8[o] = v; }
+    case 9u: { g9[o] = v; }
+    case 10u: { g10[o] = v; }
+    case 11u: { g11[o] = v; }
+    case 12u: { g12[o] = v; }
+    case 13u: { g13[o] = v; }
+    case 14u: { g14[o] = v; }
+    case 15u: { g15[o] = v; }
+    case 16u: { g16[o] = v; }
+    case 17u: { g17[o] = v; }
+    case 18u: { g18[o] = v; }
+    case 19u: { g19[o] = v; }
+    case 20u: { g20[o] = v; }
+    case 21u: { g21[o] = v; }
+    case 22u: { g22[o] = v; }
+    case 23u: { g23[o] = v; }
+    case 24u: { g24[o] = v; }
+    case 25u: { g25[o] = v; }
+    case 26u: { g26[o] = v; }
+    case 27u: { g27[o] = v; }
+    case 28u: { g28[o] = v; }
+    case 29u: { g29[o] = v; }
+    case 30u: { g30[o] = v; }
+    default: { g31[o] = v; }
   }
 }
 

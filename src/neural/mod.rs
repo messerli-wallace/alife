@@ -54,7 +54,7 @@ const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
 const STATS: usize = 128; // 52: inputs held (--sense-mut); 53: brain params / 16; 64..127: --div-reg genome-kind counts // 50: poops dropped this report // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
-const NBUF: usize = 8;
+const NBUF: usize = 32;
 const N_SRC: usize = 256;
 
 #[repr(C)]
@@ -1210,7 +1210,11 @@ impl Engine {
         let n = cfg.n_max as u64;
         let cells = (cfg.res as u64) * (cfg.res as u64);
         let lim = device.limits();
-        let cap = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size);
+        let mut cap = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size);
+        // ALIFE_GBUF_CAP=bytes: smaller genome buffers (to test the many-buffer path on a small world)
+        if let Some(c) = std::env::var("ALIFE_GBUF_CAP").ok().and_then(|v| v.parse::<u64>().ok()) {
+            cap = cap.min(c);
+        }
         let lay = Lay::new(cfg.brain_width as usize);
         let gwl = lay.gw;
         let per_buf = (cap / (gwl as u64 * 4)).min(n).max(1);
@@ -1278,7 +1282,7 @@ impl Engine {
 
         let vis = wgpu::ShaderStages::COMPUTE;
         let mut entries = vec![uniform_entry(0, vis)];
-        for b in 1..17u32 {
+        for b in 1..(17 + NBUF as u32 - 8) {
             entries.push(storage_entry(b, b == 4, vis));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("neural"), entries: &entries });
@@ -1293,7 +1297,9 @@ impl Engine {
             wgpu::BindGroupEntry { binding: 7, resource: stats.as_entire_binding() },
         ];
         for (b, g) in genomes.iter().enumerate() {
-            be.push(wgpu::BindGroupEntry { binding: 8 + b as u32, resource: g.as_entire_binding() });
+            // buffers 0-7 at bindings 8-15, the rest after jobs (16): 17..
+            let bi = if b < 8 { 8 + b as u32 } else { 9 + b as u32 };
+            be.push(wgpu::BindGroupEntry { binding: bi, resource: g.as_entire_binding() });
         }
         be.push(wgpu::BindGroupEntry { binding: 16, resource: jobs.as_entire_binding() });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("neural"), layout: &layout, entries: &be });
