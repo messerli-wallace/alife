@@ -604,6 +604,9 @@ def main():
         srch.clip = Clip()
         zs = []
         for f in a.target.split(","):
+            if f.endswith(".json"):  # a saved embedding (videos are not in git)
+                zs.append(json.loads(Path(f).read_text())["z"])
+                continue
             fr = frames_of(f)
             zs += srch.clip.img(fr[len(fr) // 2:])
         TARGET_Z = unit([sum(c) / len(zs) for c in zip(*zs)])
