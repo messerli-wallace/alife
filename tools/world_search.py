@@ -540,7 +540,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY, TARGET_Z
+    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY, TARGET_Z, GRAFT
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -568,9 +568,10 @@ def main():
     ap.add_argument("--surrogate", action="store_true", help="XGBoost picks which candidates to simulate")
     ap.add_argument("--train-from", default="", help="comma list of older state.json files for the surrogate")
     ap.add_argument("--target", default="", help="comma list of reference timelapses to score likeness to")
+    ap.add_argument("--graft", type=float, default=GRAFT, help="with --tight: chance a candidate is a habitat graft")
     ap.add_argument("--seed-ids", default="", help="world ids from --seed-from's worlds to seed first (e.g. w00354)")
     a = ap.parse_args()
-    TIGHT, SCREEN = a.tight, a.screen
+    TIGHT, SCREEN, GRAFT = a.tight, a.screen, a.graft
     if TIGHT:
         CRAZY = [("drift", 0.0, 0.3, False, False) if c[0] == "drift" else
                  ("diff-cap", 0.125, 0.25, False, False) if c[0] == "diff-cap" else c for c in CRAZY]
