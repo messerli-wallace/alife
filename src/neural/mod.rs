@@ -417,6 +417,9 @@ pub struct Cfg {
     pub snap: Option<String>,
     pub snap_zoom: f32,
     pub video: Option<String>,
+    /// --trace PATH (with --follow 3): one JSON line per frame for the followed cell: position, energy, age,
+    /// the 32 field values and gradients where it sits, its hidden units (NL x H) and its net outputs (ACT).
+    pub trace: Option<String>,
     /// stream rendered Voronoi frames directly to ffmpeg during the run (every `frame_every` ticks from tick 0 to end)
     pub video_during: bool,
     /// with video_during: append N real-time frames (3 ticks apart) after `end` so the timelapse ends in smooth motion
@@ -618,6 +621,7 @@ impl Default for Cfg {
             snap: None,
             snap_zoom: 6.0,
             video: None,
+            trace: None,
             video_during: false,
             video_tail: 0,
             replay: None,
@@ -937,6 +941,7 @@ impl Cfg {
             "video_during" => self.video_during = u()? != 0,
             "video_tail" => self.video_tail = u()?,
             "replay" => self.replay = Some(v.to_string()),
+            "trace" => self.trace = Some(v.to_string()),
             "replay_during" => self.replay_during = u()? != 0,
             "replay_bursts" => self.replay_bursts = u()?,
             "replay_life" => self.replay_life = u()?,
@@ -1947,6 +1952,14 @@ impl Engine {
             plast_h: [s[46], s[47], s[48], s[49]],
             poops: s[50] as f32 / a,
         }
+    }
+
+    /// One particle's hidden state (NL x H) and cached net outputs (ACT), for --trace.
+    pub fn brain_of(&self, k: usize) -> (Vec<f32>, Vec<f32>) {
+        let h = self.lay.h as u64 * NL as u64;
+        let hid = bytemuck::cast_slice(&self.read_at(&self.hidden, k as u64 * h * 4, h * 4)).to_vec();
+        let act = bytemuck::cast_slice(&self.read_at(&self.act, k as u64 * ACT as u64 * 4, ACT as u64 * 4)).to_vec();
+        (hid, act)
     }
 
     pub fn particles(&self) -> Vec<Particle> {
@@ -3585,7 +3598,11 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
     let screen = 2.0 / cfg.zoom.max(1.0); // view width in world units
     // --follow 3: follow one being: a fast cell in a small clump outside the big bodies (re-picked if it dies)
     let mut track: Option<usize> = None;
-    let pick = |parts: &[Particle], salt: u64| -> Option<usize> {
+    let mut trace = match &cfg.trace {
+        Some(p) => Some(std::io::BufWriter::new(std::fs::File::create(p).context("trace file")?)),
+        None => None,
+    };
+    let pick =|parts: &[Particle], salt: u64| -> Option<usize> {
         let g = groups(parts);
         let gg = body_g();
         let mut cnt = vec![0u16; gg * gg];
@@ -3662,6 +3679,22 @@ fn record(eng: &mut Engine, out: &str) -> Result<()> {
             view.cy += vy;
         }
         let fld = eng.field();
+        if let (Some(tw), Some(k)) = (trace.as_mut(), track) {
+            let p = &parts[k];
+            let r = cfg.res as usize;
+            let gx = (((p.pos[0] + 1.0) * 0.5 * r as f32) as usize).min(r - 1);
+            let gy = (((p.pos[1] + 1.0) * 0.5 * r as f32) as usize).min(r - 1);
+            let at = |x: usize, y: usize, c: usize| fld[(y * r + x) * F as usize + c];
+            let (xm, xp, ym, yp) = ((gx + r - 1) % r, (gx + 1) % r, (gy + r - 1) % r, (gy + 1) % r);
+            let val: Vec<f32> = (0..F as usize).map(|c| at(gx, gy, c)).collect();
+            let gxv: Vec<f32> = (0..F as usize).map(|c| 0.5 * (at(xp, gy, c) - at(xm, gy, c))).collect();
+            let gyv: Vec<f32> = (0..F as usize).map(|c| 0.5 * (at(gx, yp, c) - at(gx, ym, c))).collect();
+            let (hid, act) = eng.brain_of(k);
+            let js = |v: &[f32]| v.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(",");
+            writeln!(tw, "{{\"f\":{f},\"tick\":{},\"id\":{k},\"pos\":[{:.5},{:.5}],\"vel\":[{:.5},{:.5}],\"e\":{:.4},\"age\":{},\"colour\":{},\"view\":[{:.5},{:.5},{:.3}],\"val\":[{}],\"gx\":[{}],\"gy\":[{}],\"hid\":[{}],\"act\":[{}]}}",
+                eng.tick, p.pos[0], p.pos[1], p.vel[0], p.vel[1], p.energy, p.age, p.colour, view.cx, view.cy, view.zoom,
+                js(&val), js(&gxv), js(&gyv), js(&hid), js(&act))?;
+        }
         let alive = parts.iter().filter(|p| p.alive != 0).count();
         let mut img = render(&cfg, &parts, &fld, &view, w, h);
         if cfg.hud != 0 { hud(&mut img, w, h, &format!("tick {}  pop {}  zoom {:.1}x", eng.tick, alive, view.zoom)); }

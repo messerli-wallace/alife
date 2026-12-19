@@ -1,11 +1,11 @@
-# Wild world search: what the parameters did (Dec 17â€“18 2026)
+# Wild world search: what the parameters did (Dec 17–18 2026)
 
 Two overnight runs of `tools/world_search.py --wild`:
 
 | run | GPUs | world size | ticks | worlds | kept in archive |
 |---|---|---|---|---|---|
-| local, 256 | 1 desktop GPU + 2 T4s | 256Â² (â‰ˆ24k cells) | 25 000 | 664 | 198 |
-| Colab, 768 | A100 40 GB, 4 at a time | 768Â² (â‰ˆ60â€“220k cells) | 30 000 | 71 | 46 |
+| local, 256 | 1 desktop GPU + 2 T4s | 256² (≈24k cells) | 25 000 | 664 | 198 |
+| Colab, 768 | A100 40 GB, 4 at a time | 768² (≈60–220k cells) | 30 000 | 71 | 46 |
 
 Each world drew 72 parameters at random or mutated a good one (physics plus the extra mechanics, including poop).
 Score = how unlike the archive it looks, how alive it is, swimmers and tadpoles.
@@ -20,9 +20,9 @@ Across the 735 worlds, 230 died or failed and 505 lived to be scored.
 | w00595 | 256 | 0.49 | round colonies with dark rims, tadpole |
 | w00294 | 256 | 0.49 | membrane-ringed colonies, tadpole |
 | w00003 | 256 | 0.48 | first world with a full tadpole (tadpole-best 1.0) |
-| w00168 | 256 | 0.48 | 265 swimmers in groups of 3â€“5 cells, tadpole |
+| w00168 | 256 | 0.48 | 265 swimmers in groups of 3–5 cells, tadpole |
 | w00552, w00177 | 256 | 0.38 | poop into the separate dung chemical: brown pellets among the colonies |
-| w00076 / w00673 / w00262 | 256 | 0.37â€“0.39 | about 300 swimmers each |
+| w00076 / w00673 / w00262 | 256 | 0.37–0.39 | about 300 swimmers each |
 
 Tadpoles (round head plus tail) turned up in 7 worlds: w00003, w00168, w00224, w00294, w00477, w00595 (256) and w00069 (768).
 
@@ -33,7 +33,7 @@ The top worlds are the best 15% by score.
 
 | parameter | top 15% pos | all-alive pos | top worlds' middle value | reading |
 |---|---|---|---|---|
-| `n-init` | 0.71 | 0.31 | 17 700 (on 256Â²) | **start dense.** Sparse starts die more often and rarely get interesting |
+| `n-init` | 0.71 | 0.31 | 17 700 (on 256²) | **start dense.** Sparse starts die more often and rarely get interesting |
 | `sig-wave` | 0.00 | 0.33 | 0 | waves on the signal channels never appear in a top world |
 | `chem-push` | 0.72 | 0.52 | 1.46 | strong chemical push helps (bodies and swimming) |
 | `noise` | 0.20 | 0.38 | 0.06 | keep motion noise low |
@@ -60,14 +60,34 @@ The top worlds are the best 15% by score.
 | into the waste chemicals (`poop-ch -1`) | 180 | 56% | 0.094 | |
 | into its own dung chemical (`poop-ch -2`) | 176 | 70% | 0.107 | |
 
-- Poop costs a little survival on average, but the single best 256Â² world (w00477) poops.
+- Poop costs a little survival on average, but the single best 256² world (w00477) poops.
 - Sending it to its own dung chemical is safer than dumping it into the waste chemicals. Only that version shows visible pellets.
-- Fast dung decay (`poop-decay` high) goes with more deaths (41%). Slow decay (around 0.0005â€“0.001) keeps the pellets on screen and the worlds alive.
+- Fast dung decay (`poop-decay` high) goes with more deaths (41%). Slow decay (around 0.0005–0.001) keeps the pellets on screen and the worlds alive.
+
+## Habitats, currents and drift (crazy search v2, Dec 18)
+
+`--crazy` added six physics settings: `biome` / `biome-k` (habitats: each place decays each chemical at its own rate), `flow-x` / `flow-y` (a current that carries the chemicals), `drift` (the current also carries the cells) and `diff-cap` (a ceiling on diffusion). 505 worlds at 256², 25k ticks, scored as before (`runs/wsearch5/state.json`, archive of 138).
+
+| | worlds | alive | mean pop | archive rate (all) | archive rate (living) | swimmers (living) |
+|---|---|---|---|---|---|---|
+| habitats off | 180 | 86% | 13,496 | 46% | 54% | 37.9 |
+| habitats on | 325 | 44% | 6,190 | 29% | 66% | 11.4 |
+| no current | 123 | 93% | 13,925 | 42% | 46% | 35.3 |
+| current on | 382 | 48% | 7,142 | 33% | 68% | 18.7 |
+| no drift | 179 | – | – | 49% | 56% | 31.6 |
+| drift > 0.5 | 146 | – | – | 22% | 74% | 3.8 |
+
+- On random parameters, habitats and currents kill about half the worlds. The survivors are more often new, and more of them enter the archive.
+- Hand-picked worlds go the other way. Same seed (w00168, 256²): uniform physics crashed to 3,487 cells, and `biome 1.5` held 23,967. Habitats rescue worlds that are already good; they don't rescue random ones.
+- Drift (cells carried by the current) all but removes swimmers. Keep `drift` ≤ 0.3, or 0.
+- `diff-cap 0.125` removes the checkerboard pattern in the tissue render. Worlds with a lower cap (< 0.125) died more often (50% vs 38%).
+- Fraser-like 1024² films with several species bodies in one world: w00069 with `biome 1.5`, w00168 with `biome 1.5`, w00477 with `biome 2 --biome-k 2`, and the foam variant (`kin-cohere 0.5 steric 0.6 steric-r 2`). These are in `runs/fr/films1024` (not in git).
+- Next: start habitats from known-good worlds (seed + `biome 1–2`) instead of drawing them at random, and keep currents without drift.
 
 ## Next things to try
 
-- Seed the next search from w00069, w00477, w00168 and w00595. Fix `n-init` high, `sig-wave` 0, `wrap` 1 and `recycle` â‰¥ 0.3, and spend the randomness on the rest.
-- Large worlds pay off: the only 768Â² world with tadpoles had 4Ã— the swimmers of any 256Â² world. Spend A100 time on 768â€“1024Â² worlds seeded from the winners above, not on random draws.
-- Poop: keep `poop-ch -2`, with `poop-decay` 0.0003â€“0.001.
+- Seed the next search from w00069, w00477, w00168 and w00595. Fix `n-init` high, `sig-wave` 0, `wrap` 1 and `recycle` ≥ 0.3, and spend the randomness on the rest.
+- Large worlds pay off: the only 768² world with tadpoles had 4× the swimmers of any 256² world. Spend A100 time on 768–1024² worlds seeded from the winners above, not on random draws.
+- Poop: keep `poop-ch -2`, with `poop-decay` 0.0003–0.001.
 
 Raw data: `runs/wsearch4/state.json`, `runs/wild768/.../state.json` (not in git). Regenerate the tables with `python tools/search/param_findings.py <state.json> ...`.
