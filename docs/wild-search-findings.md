@@ -100,6 +100,7 @@ The T4 run agrees: grafts 25% over 0.9, mutants 12.5%.
 - Grafting habitats (`biome` 0.5–1, `biome-k` 1–4, light currents) onto a good world is the best way found so far to make more worlds like it.
 - The early screen (3,000 ticks) dropped 33 of 423 worlds, most of them random draws.
 - At 1024² (same parameters, cells scaled with the area), w00223, w00057 and wsearch7/w00090 keep their look: oval cells with a clear membrane, some with a dark core (w00223); dark striated bodies next to pale loose ones (w00057); big striped cells (w00090). w00137 changes at 1024²: the green sheet becomes lumpy, grainy amoeba-like bodies. Films: `runs/finds` (not in git).
+- Follow-up (`runs/wsearch8-graft`, 56 worlds in an hour on the R9700): `--graft 0.8 --random 0`, seeded from the 6 best worlds of the night. 29 of 45 grafts (64%) scored over 0.9, mean likeness 0.908, against 27% and 0.857 in the night run. This run also started from a better archive and had no random draws, so not all of the gain comes from grafting. To make more cell-like worlds, use `--graft 0.8` with seeds from this family.
 
 ## Next things to try
 
