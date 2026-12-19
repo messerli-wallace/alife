@@ -615,6 +615,10 @@ def main():
             SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **byid[i]["params"]}
                      for i in a.seed_ids.split(",") if i in byid] + SEEDS
     if a.brain:
+        # brains must be cheap enough to grow (w00223's 9e-4/unit pruned them to ~1k params), and ~30% of worlds
+        # have no movement output (nn-motor snaps to 0 below 0.2): Fraser's chemistry-only motion
+        PARAMS = [(n, lo, 1e-4, lg, it) if n == "brain-cost" else q for q in PARAMS for (n, lo, hi, lg, it) in [q]]
+        SNAP_ZERO["nn-motor"] = 0.2
         PARAMS = PARAMS + BRAIN
         FIXED["brain-width"] = 64
         SEEDS = [{**BRAIN_DEFAULT, **s} for s in SEEDS]
