@@ -3928,8 +3928,11 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
             break;
         }
     }
+    // swing: how far a rocking particle goes each way, in grid squares (rms residual speed x period / 2 pi). Crowd
+    // jitter in a jammed body rings too but moves ~0.1 square; a tail beat moves several.
+    let amp = res_sp / m * bper as f64 / std::f64::consts::TAU;
     format!(
-        "beat {beat:.3} period {bper}\nosc-probe {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
+        "beat {beat:.3} period {bper} swing {amp:.2}\nosc-probe {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
         idx.len(), 2 * kmin, 100.0 * rockers as f64 / m, mean_sp / m, res_sp / m, line.join(" ")
     )
 }

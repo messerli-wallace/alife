@@ -298,9 +298,12 @@ def stats(log):
     last = [float(x) for x in g[-1]] if g else [0] * 7
     tp = re.findall(r"tadpoles (\d+)  tadpole-best ([\d.]+)", log)
     tad = {"tadpoles": float(tp[-1][0]), "tadpole_best": float(tp[-1][1])} if tp else {}
-    bt = re.findall(r"^beat ([\d.]+) period (\d+)", log, re.M)
+    bt = re.findall(r"^beat ([\d.]+) period (\d+)(?: swing ([\d.]+))?", log, re.M)
     if bt:  # --osc: the engine's tail-beat score (velocity autocorrelation dip + rebound)
-        tad.update({"beat": float(bt[-1][0]), "beat_period": float(bt[-1][1])})
+        # a rhythm only counts at full weight once particles swing >= 1 grid square each way (crowd jitter: ~0.1)
+        swing = float(bt[-1][2] or 0.0)
+        tad.update({"beat": float(bt[-1][0]) * min(1.0, swing), "beat_raw": float(bt[-1][0]), "swing": swing,
+                    "beat_period": float(bt[-1][1])})
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
