@@ -442,6 +442,9 @@ pub struct Cfg {
     pub replay_life: u32,
     /// after the run: time N more ticks, per kernel (GPU timestamps) and wall clock
     pub profile: u32,
+    /// after the run: step N more ticks reading every velocity, and print the velocity autocorrelation
+    /// (oscillation test: a seesaw makes it negative at half its period)
+    pub osc_probe: u32,
     pub frames: u32,
     pub frame_every: u32,
     pub size: u32,
@@ -653,6 +656,7 @@ impl Default for Cfg {
             replay_bursts: 0,
             replay_life: 0,
             profile: 0,
+            osc_probe: 0,
             frames: 600,
             frame_every: 4,
             size: 1080,
@@ -983,6 +987,7 @@ impl Cfg {
             "replay_bursts" => self.replay_bursts = u()?,
             "replay_life" => self.replay_life = u()?,
             "profile" => self.profile = u()?,
+            "osc_probe" => self.osc_probe = u()?,
             "frames" => self.frames = u()?,
             "frame_every" => self.frame_every = u()?.max(1),
             "size" => self.size = u()?,
@@ -3549,6 +3554,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     if cfg.profile > 0 {
         println!("{}", eng.profile(cfg.profile));
     }
+    if cfg.osc_probe > 1 {
+        println!("{}", osc_probe(&mut eng, cfg.osc_probe));
+    }
     if let Some(path) = &cfg.save {
         eng.save(path)?;
         println!("saved {path}");
@@ -3864,4 +3872,64 @@ impl VideoWriter {
         println!("wrote {} ({} frames)", self.out, self.frames);
         Ok(())
     }
+}
+
+/// Velocity autocorrelation over `n` ticks of every particle alive throughout, each particle's mean
+/// velocity removed (so steady swimming does not count). A seesaw in an energy basin makes C(k)
+/// negative near half its period; damped or noisy motion only decays towards 0.
+fn osc_probe(eng: &mut Engine, n: u32) -> String {
+    let n = n as usize;
+    let mut vel: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
+    let mut ok: Vec<bool> = Vec::new();
+    for _ in 0..n {
+        eng.step(1);
+        let p = eng.particles();
+        if ok.is_empty() { ok = p.iter().map(|q| q.alive != 0).collect(); }
+        for (o, q) in ok.iter_mut().zip(&p) { *o &= q.alive != 0; }
+        vel.push(p.iter().map(|q| q.vel).collect());
+    }
+    let idx: Vec<usize> = (0..ok.len()).filter(|&i| ok[i]).collect();
+    let kmax = (n / 2).min(160);
+    let mut num = vec![0f64; kmax + 1];
+    let mut den = vec![0f64; kmax + 1];
+    let (mut rockers, mut mean_sp, mut res_sp) = (0usize, 0f64, 0f64);
+    let mut r = vec![[0f32; 2]; n];
+    for &i in &idx {
+        let (mut mx, mut my) = (0f32, 0f32);
+        for t in 0..n { mx += vel[t][i][0]; my += vel[t][i][1]; }
+        mx /= n as f32; my /= n as f32;
+        mean_sp += ((mx * mx + my * my) as f64).sqrt();
+        let mut e = 0f64;
+        for t in 0..n { r[t] = [vel[t][i][0] - mx, vel[t][i][1] - my]; e += (r[t][0] * r[t][0] + r[t][1] * r[t][1]) as f64; }
+        res_sp += (e / n as f64).sqrt();
+        let mut best = 0f64;
+        for k in 1..=kmax {
+            let mut s = 0f64;
+            for t in 0..n - k { s += (r[t][0] * r[t + k][0] + r[t][1] * r[t + k][1]) as f64; }
+            num[k] += s;
+            den[k] += e * (n - k) as f64 / n as f64;
+            if e > 0.0 { best = best.min(s / (e * (n - k) as f64 / n as f64)); }
+        }
+        if best < -0.3 && (e / n as f64).sqrt() > 0.02 { rockers += 1; }
+    }
+    let m = idx.len().max(1) as f64;
+    let c: Vec<f64> = (1..=kmax).map(|k| if den[k] > 0.0 { num[k] / den[k] } else { 0.0 }).collect();
+    let (kmin, cmin) = c.iter().enumerate().fold((0, 0f64), |a, (j, &v)| if v < a.1 { (j + 1, v) } else { a });
+    let line: Vec<String> = c.iter().enumerate().filter(|(j, _)| j % 4 == 3).map(|(_, v)| format!("{v:+.2}")).collect();
+    // beat: the first dip below zero of the (3-tap smoothed) correlation and how far it swings back up within one
+    // more half period. Cells milling in a patch dip and stay flat (beat ~0); a rhythm dips and rebounds.
+    let s: Vec<f64> = (0..c.len()).map(|j| (c[j.saturating_sub(1)] + c[j] + c[(j + 1).min(c.len() - 1)]) / 3.0).collect();
+    let (mut beat, mut bper) = (0f64, 0usize);
+    for j in 1..s.len().saturating_sub(1).min(80) {
+        if s[j] < 0.0 && s[j] <= s[j - 1] && s[j] <= s[j + 1] {
+            let up = s[j..(2 * j + 2).min(s.len())].iter().cloned().fold(f64::MIN, f64::max) - s[j];
+            beat = up.min(-s[j]);
+            bper = 2 * (j + 1);
+            break;
+        }
+    }
+    format!(
+        "beat {beat:.3} period {bper}\nosc-probe {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
+        idx.len(), 2 * kmin, 100.0 * rockers as f64 / m, mean_sp / m, res_sp / m, line.join(" ")
+    )
 }

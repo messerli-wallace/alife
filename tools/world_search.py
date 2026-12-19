@@ -131,6 +131,7 @@ BRAIN = [
 BRAIN_DEFAULT = {"sense-mut": 0.6, "sense-cost": 2e-5, "grow": 8.0, "grow-step": 2, "units-lo": 2, "units-hi": 16,
                  "div-reg": 0.0, "div-reg-w": 0.5}
 RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
+OSC_W = 0.0
 # v4 (Dec 19), from the v2 findings (docs/wild-search-findings.md):
 #  --tight   drift <= 0.3 and diff-cap >= 0.125 (drift kills swimmers, low caps die more); random worlds start with no
 #            habitats or currents, which only enter by mutation or a "graft" onto a world already in the archive
@@ -297,6 +298,9 @@ def stats(log):
     last = [float(x) for x in g[-1]] if g else [0] * 7
     tp = re.findall(r"tadpoles (\d+)  tadpole-best ([\d.]+)", log)
     tad = {"tadpoles": float(tp[-1][0]), "tadpole_best": float(tp[-1][1])} if tp else {}
+    bt = re.findall(r"^beat ([\d.]+) period (\d+)", log, re.M)
+    if bt:  # --osc: the engine's tail-beat score (velocity autocorrelation dip + rebound)
+        tad.update({"beat": float(bt[-1][0]), "beat_period": float(bt[-1][1])})
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
@@ -325,7 +329,9 @@ def evaluate(clip, mp4, st):
     # tadpole/jellyfish-shaped swimmers (a round head going first, a thin tail behind): a smooth 0..1 "how close is
     # the best one" term to climb on, plus a bonus per body that passes every test
     score += TADPOLE_W * st.get("tadpole_best", 0.0) + min(0.3, 0.05 * st.get("tadpoles", 0))
-    return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4),
+    # --osc: Fraser's side-to-side seesaw (particles rocking in the energy basins they dig)
+    score += OSC_W * st.get("beat", 0.0)
+    return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4), "beat": st.get("beat", 0.0),
             "oe_late": round(oe_late, 4), "body": round(body, 4), "tgt": round(tgt, 4)}
 
 
@@ -552,7 +558,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY, TARGET_Z, GRAFT
+    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, OSC_W, TIGHT, SCREEN, CRAZY, TARGET_Z, GRAFT
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -572,6 +578,8 @@ def main():
     ap.add_argument("--swim-bonus", type=float, default=SWIM_BONUS, help="score per swimmer (capped at 75 swimmers)")
     ap.add_argument("--tadpole", type=float, default=TADPOLE_W,
                     help="weight of the tadpole-shape score (needs an engine that logs tadpole-best)")
+    ap.add_argument("--osc", type=float, default=0.0,
+                    help="weight of the tail-beat score: every world runs --osc-probe 256 and damping may go down to 0.01")
     ap.add_argument("--seed-from", help="state.json of an earlier search: its best archive worlds become seeds")
     ap.add_argument("--n-seeds", type=int, default=8)
     ap.add_argument("--tight", action="store_true",
@@ -591,7 +599,10 @@ def main():
     if TIGHT:
         CRAZY = [("drift", 0.0, 0.3, False, False) if c[0] == "drift" else
                  ("diff-cap", 0.125, 0.25, False, False) if c[0] == "diff-cap" else c for c in CRAZY]
-    RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = a.random, a.swim_bonus, a.tadpole
+    RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, OSC_W = a.random, a.swim_bonus, a.tadpole, a.osc
+    if OSC_W > 0:
+        FIXED["osc-probe"] = 256
+        PARAMS = [("damping", 0.01, 0.85, True, False) if q[0] == "damping" else q for q in PARAMS]
     a.wild = a.wild or a.crazy
     if a.wild:
         a.physics = True
