@@ -84,6 +84,23 @@ The top worlds are the best 15% by score.
 - Fraser-like 1024² films with several species bodies in one world: w00069 with `biome 1.5`, w00168 with `biome 1.5`, w00477 with `biome 2 --biome-k 2`, and the foam variant (`kin-cohere 0.5 steric 0.6 steric-r 2`). These are in `runs/fr/films1024` (not in git).
 - Next: start habitats from known-good worlds (seed + `biome 1–2`) instead of drawing them at random, and keep currents without drift.
 
+## Search v4 with a target (12-19): likeness to w00354
+
+`world_search.py --target tools/search/targets/w00354-z.json` adds 2 x the CLIP similarity between a world's late frames and w00354's (a 256² world with membrane-bound cells and structure inside) to the score. On the v2 archive this likeness spreads 0.47–0.97, so it separates cell-like worlds from the rest. The surrogate switches from predicting open-endedness to predicting the full score once 30 worlds have a likeness. Two runs from the same seeds (w00354 and its relatives): `runs/wsearch7` (T4s, 153 worlds) and `runs/wsearch7-wild` (R9700, 270 worlds, 50% random draws, sigma 0.25), plus about 155 on a Colab L4.
+
+| how the world was made | worlds (R9700 run) | mean likeness | likeness > 0.9 |
+|---|---|---|---|
+| habitat graft of an archive world | 158 | 0.857 | 43 (27%) |
+| parameter mutant | 70 | 0.791 | 3 (4%) |
+| random draw | 26 (20 screened out) | 0.63 | 0 |
+
+The T4 run agrees: grafts 25% over 0.9, mutants 12.5%.
+
+- The average likeness of new worlds did not rise over the night (0.82–0.84 per block of 25). The archive filled with a family of w00354 descendants instead. Seven generations of grafts (w00000 → w00051 → w00060 → w00114 → w00153 → w00208 → w00223) kept the membrane and the inner granules.
+- Grafting habitats (`biome` 0.5–1, `biome-k` 1–4, light currents) onto a good world is the best way found so far to make more worlds like it.
+- The early screen (3,000 ticks) dropped 33 of 423 worlds, most of them random draws.
+- At 1024² (same parameters, cells scaled with the area), w00223, w00057 and wsearch7/w00090 keep their look: oval cells with a clear membrane, some with a dark core (w00223); dark striated bodies next to pale loose ones (w00057); big striped cells (w00090). w00137 changes at 1024²: the green sheet becomes lumpy, grainy amoeba-like bodies. Films: `runs/finds` (not in git).
+
 ## Next things to try
 
 - Seed the next search from w00069, w00477, w00168 and w00595. Fix `n-init` high, `sig-wave` 0, `wrap` 1 and `recycle` ≥ 0.3, and spend the randomness on the rest.
