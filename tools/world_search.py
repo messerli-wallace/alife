@@ -133,6 +133,9 @@ BODY_POS = ["a microscope photo of living cells with membranes", "colonies of ce
             "biological tissue under a microscope", "single-celled organisms swimming in water"]
 BODY_NEG = ["random coloured noise", "a blank dark image", "static dots scattered at random", "a flat smooth gradient"]
 HABITAT = ("biome", "biome-k", "flow-x", "flow-y", "drift")
+# --target: reference films (e.g. w00354, cells with membranes and structure inside); a world scores W_TGT x the CLIP
+# similarity of its late frames to theirs -- ASAL's "supervised target", with our own best world as the prompt
+TARGET_Z, W_TGT = None, 2.0
 
 RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
           "recycle": 0.25, "chem-push": 1.0, "bite-ahead": 1.5, "pain": 1.0, "brain-cost": 1e-5,
@@ -305,11 +308,13 @@ def evaluate(clip, mp4, st):
         clip.pos, clip.neg = clip.text(BODY_POS), clip.text(BODY_NEG)
     body = sum(max(dot(z, t) for t in clip.pos) - max(dot(z, t) for t in clip.neg) for z in late) / len(late)
     score = oe + W_LATE * oe_late + W_BODY * body + min(75 * SWIM_BONUS, SWIM_BONUS * st["swimmers"])
+    tgt = sum(dot(z, TARGET_Z) for z in late) / len(late) if TARGET_Z else 0.0
+    score += W_TGT * tgt
     # tadpole/jellyfish-shaped swimmers (a round head going first, a thin tail behind): a smooth 0..1 "how close is
     # the best one" term to climb on, plus a bonus per body that passes every test
     score += TADPOLE_W * st.get("tadpole_best", 0.0) + min(0.3, 0.05 * st.get("tadpoles", 0))
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4),
-            "oe_late": round(oe_late, 4), "body": round(body, 4)}
+            "oe_late": round(oe_late, 4), "body": round(body, 4), "tgt": round(tgt, 4)}
 
 
 # --- surrogate ----------------------------------------------------------------------------
@@ -338,19 +343,24 @@ class Surrogate:
         import numpy as np, xgboost as xgb
         kw = dict(n_estimators=250, max_depth=4, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8, verbosity=0)
         self.clf = xgb.XGBClassifier(**kw).fit(np.array([norm(w["params"]) for w in data]), np.array(alive))
-        self.reg = xgb.XGBRegressor(**kw).fit(np.array([norm(w["params"]) for w in live]),
-                                              np.array([w["oe"] for w in live]))
+        # what to climb: the full v4 score (target likeness, bodies, late change) once there are enough worlds scored
+        # that way; before that, open-endedness, which every older world has
+        tg = [w for w in live if "tgt" in w and "score" in w]
+        ys, key = (tg, "score") if len(tg) >= 30 else (live, "oe")
+        self.reg = xgb.XGBRegressor(**kw).fit(np.array([norm(w["params"]) for w in ys]),
+                                              np.array([w[key] for w in ys]))
+        self.key, self.ymin = key, min(w[key] for w in ys)
         self.ok = True
-        print(f"  surrogate refit on {len(data)} worlds ({len(live)} alive)", flush=True)
+        print(f"  surrogate refit on {len(data)} worlds ({len(live)} alive), climbing {key} on {len(ys)}", flush=True)
         return True
 
     def best(self, cands):
         import numpy as np
         X = np.array([norm(p) for p, _ in cands])
         pa, po = self.clf.predict_proba(X)[:, 1], self.reg.predict(X)
-        v = pa * (po + 0.05)
+        v = pa * (po - self.ymin + 0.05)
         i = int(np.argmax(v))
-        return cands[i][0], cands[i][1], {"p_alive": round(float(pa[i]), 3), "oe": round(float(po[i]), 4)}
+        return cands[i][0], cands[i][1], {"p_alive": round(float(pa[i]), 3), self.key: round(float(po[i]), 4)}
 
 
 def n_init_of(args):
@@ -416,7 +426,7 @@ class Search:
     def consider(self, rec, ev):
         with self.lock:
             arch = self.s["archive"]
-            rec.update({k: ev[k] for k in ("oe", "score", "oe_late", "body") if k in ev})
+            rec.update({k: ev[k] for k in ("oe", "score", "oe_late", "body", "tgt") if k in ev})
             rec["sv"] = 4
             if arch:
                 sims = [dot(ev["z"], a["z"]) for a in arch]
@@ -530,7 +540,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY
+    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY, TARGET_Z
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -557,6 +567,8 @@ def main():
     ap.add_argument("--screen", type=int, default=0, help="ticks of a short first pass that drops dying worlds")
     ap.add_argument("--surrogate", action="store_true", help="XGBoost picks which candidates to simulate")
     ap.add_argument("--train-from", default="", help="comma list of older state.json files for the surrogate")
+    ap.add_argument("--target", default="", help="comma list of reference timelapses to score likeness to")
+    ap.add_argument("--seed-ids", default="", help="world ids from --seed-from's worlds to seed first (e.g. w00354)")
     a = ap.parse_args()
     TIGHT, SCREEN = a.tight, a.screen
     if TIGHT:
@@ -577,14 +589,27 @@ def main():
         PARAMS = PARAMS + CRAZY
         SEEDS = [{**CRAZY_DEFAULT, **s} for s in SEEDS]
     if a.seed_from:
-        old = json.loads(Path(a.seed_from).read_text())["archive"]
+        st0 = json.loads(Path(a.seed_from).read_text())
+        old = st0.get("archive", [])
         best = sorted(old, key=lambda w: -w["score"])[:a.n_seeds]
         SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **w["params"]} for w in best] + SEEDS
+        if a.seed_ids:
+            byid = {w["id"]: w for w in st0.get("worlds", []) + old}
+            SEEDS = [{**(PHYS_DEFAULT if a.physics else {}), **byid[i]["params"]}
+                     for i in a.seed_ids.split(",") if i in byid] + SEEDS
     TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
+    if a.target:
+        srch.clip = Clip()
+        zs = []
+        for f in a.target.split(","):
+            fr = frames_of(f)
+            zs += srch.clip.img(fr[len(fr) // 2:])
+        TARGET_Z = unit([sum(c) / len(zs) for c in zip(*zs)])
+        print(f"target: {a.target} ({len(zs)} frames)", flush=True)
     if a.surrogate:
-        extra = [w for f in a.train_from.split(",") if f for w in json.loads(Path(f).read_text())["worlds"]]
+        extra =[w for f in a.train_from.split(",") if f for w in json.loads(Path(f).read_text())["worlds"]]
         srch.sur = Surrogate(extra)
     if a.sheet:
         sheets(srch.s)
