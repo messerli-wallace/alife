@@ -3920,7 +3920,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     // more half period. Cells milling in a patch dip and stay flat (beat ~0); a rhythm dips and rebounds.
     let s: Vec<f64> = (0..c.len()).map(|j| (c[j.saturating_sub(1)] + c[j] + c[(j + 1).min(c.len() - 1)]) / 3.0).collect();
     let (mut beat, mut bper) = (0f64, 0usize);
-    for j in 1..s.len().saturating_sub(1).min(80) {
+    for j in 1..s.len().saturating_sub(1).min(32) {  // periods up to 64 ticks: tail beats, not slow drift
         if s[j] < 0.0 && s[j] <= s[j - 1] && s[j] <= s[j + 1] {
             let up = s[j..(2 * j + 2).min(s.len())].iter().cloned().fold(f64::MIN, f64::max) - s[j];
             beat = up.min(-s[j]);
