@@ -119,6 +119,20 @@ SNAP_ZERO = {"kin-share": 0.25, "recoil": 0.5, "write-trail": 3.0, "push-lin": 0
              "catalyst": 0.5, "mineral-frac": 0.3, "merge": 0.5, "hgt": 0.025, "signal-pull": 1.0,
              "coop-abs": 0.5, "age-rate": 0.25, "poop": 1.5}
 RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
+# v4 (Dec 19), from the v2 findings (docs/wild-search-findings.md):
+#  --tight   drift <= 0.3 and diff-cap >= 0.125 (drift kills swimmers, low caps die more); random worlds start with no
+#            habitats or currents, which only enter by mutation or a "graft" onto a world already in the archive
+#            (habitats rescue good worlds but kill random ones);
+#  --screen  a short first pass; worlds that are already dying never get the full run;
+#  score     + late open-endedness (still changing in the second half) + a CLIP "bodies with membranes" term;
+#  --surrogate  XGBoost models of p(alive) and open-endedness from every world run so far pick which candidates to
+#            simulate (Fraser's Dec 11 thread: cheap surrogates in front of the expensive simulation).
+TIGHT, GRAFT, SCREEN = False, 0.2, 0
+W_LATE, W_BODY = 0.5, 2.0
+BODY_POS = ["a microscope photo of living cells with membranes", "colonies of cells forming bodies with an outer layer",
+            "biological tissue under a microscope", "single-celled organisms swimming in water"]
+BODY_NEG = ["random coloured noise", "a blank dark image", "static dots scattered at random", "a flat smooth gradient"]
+HABITAT = ("biome", "biome-k", "flow-x", "flow-y", "drift")
 
 RECIPE = {"sun-amp": 0.025, "sun-radius": 0.2, "sun-speed": 0.0001, "n-src": 8, "predation": 0.035,
           "recycle": 0.25, "chem-push": 1.0, "bite-ahead": 1.5, "pain": 1.0, "brain-cost": 1e-5,
@@ -162,7 +176,7 @@ def base_args():
     return {words[i].lstrip("-"): words[i + 1] for i in range(1, len(words), 2)}
 
 
-def world_args(p, seed, video):
+def world_args(p, seed, video, ticks=None, frames=25):
     d = base_args()
     d.update({k: str(v) for k, v in FIXED.items()})
     d.update({k: str(v) for k, v in p.items()})
@@ -172,8 +186,9 @@ def world_args(p, seed, video):
     if RES != int(d["res"]):  # bigger world, same density: cells scale with the area
         n = str(int(float(d["n-init"]) * (RES / int(d["res"])) ** 2))
         d.update({"res": str(RES), "n-init": n, "particles": n, "n-max": n})
-    fe =max(1, TICKS // 25)  # 25 frames across the run, whatever its length
-    d.update({"seed": str(seed), "ticks": str(TICKS), "frames": str(TICKS // fe + 1),
+    ticks = ticks or TICKS
+    fe = max(1, ticks // frames)  # 25 frames across the run, whatever its length
+    d.update({"seed": str(seed), "ticks": str(ticks), "frames": str(ticks // fe + 1),
               "frame-every": str(fe), "size": str(SIZE), "video": video})
     return ["neural"] + [x for k, v in d.items() for x in (f"--{k}", v)]
 
@@ -238,10 +253,17 @@ class Clip:
         torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
         self.model, _, self.pre = open_clip.create_model_and_transforms("ViT-B-32", pretrained="laion2b_s34b_b79k")
         self.model.eval()
+        self.pos = self.neg = None
 
     def img(self, images):
         with self.torch.no_grad():
             z = self.model.encode_image(self.torch.stack([self.pre(i) for i in images]))
+            return (z / z.norm(dim=-1, keepdim=True)).tolist()
+
+    def text(self, prompts):
+        import open_clip
+        with self.torch.no_grad():
+            z = self.model.encode_text(open_clip.get_tokenizer("ViT-B-32")(prompts))
             return (z / z.norm(dim=-1, keepdim=True)).tolist()
 
 
@@ -273,12 +295,66 @@ def evaluate(clip, mp4, st):
     Z = clip.img(fr)
     late = Z[len(Z) // 2:]
     # ASAL open-endedness: 1 - mean over t of the best match among earlier frames (higher = keeps changing)
-    oe = 1 - sum(max(dot(Z[t], Z[s]) for s in range(t)) for t in range(1, len(Z))) / (len(Z) - 1)
-    score = oe + min(75 * SWIM_BONUS, SWIM_BONUS * st["swimmers"])
+    def asal_oe(Z):
+        return 1 - sum(max(dot(Z[t], Z[s]) for s in range(t)) for t in range(1, len(Z))) / (len(Z) - 1)
+    oe = asal_oe(Z)
+    # v4: the same measure over the second half only (the noise-to-structure start no longer counts), and how much
+    # the late frames look like cells with bodies rather than noise (CLIP zero-shot, ASAL's "supervised target")
+    oe_late = asal_oe(late)
+    if clip.pos is None:
+        clip.pos, clip.neg = clip.text(BODY_POS), clip.text(BODY_NEG)
+    body = sum(max(dot(z, t) for t in clip.pos) - max(dot(z, t) for t in clip.neg) for z in late) / len(late)
+    score = oe + W_LATE * oe_late + W_BODY * body + min(75 * SWIM_BONUS, SWIM_BONUS * st["swimmers"])
     # tadpole/jellyfish-shaped swimmers (a round head going first, a thin tail behind): a smooth 0..1 "how close is
     # the best one" term to climb on, plus a bonus per body that passes every test
     score += TADPOLE_W * st.get("tadpole_best", 0.0) + min(0.3, 0.05 * st.get("tadpoles", 0))
-    return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4)}
+    return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4),
+            "oe_late": round(oe_late, 4), "body": round(body, 4)}
+
+
+# --- surrogate ----------------------------------------------------------------------------
+
+EXPLORE, SUR_POOL, SUR_REFIT = 0.2, 64, 15
+
+
+class Surrogate:
+    """XGBoost on (normalised world parameters) -> p(world survives) and its open-endedness. Refit every SUR_REFIT
+    new worlds on everything run so far plus older searches (--train-from). Picks the best of SUR_POOL candidates
+    by p_alive * (predicted oe + 0.05); EXPLORE of the candidates skip it so the models keep seeing surprises."""
+
+    def __init__(self, extra):
+        self.extra, self.n_fit, self.ok = extra, -10 ** 9, False
+
+    def fit(self, worlds):
+        if self.ok and len(worlds) - self.n_fit < SUR_REFIT:
+            return True
+        self.n_fit = len(worlds)
+        data = [w for w in self.extra + worlds if w.get("fate") not in (None, "failed")]
+        live = [w for w in data if "oe" in w]
+        alive = [0 if w["fate"] in ("dead", "screened") else 1 for w in data]
+        if len(data) < 40 or len(live) < 30 or len(set(alive)) < 2:
+            self.ok = False
+            return False
+        import numpy as np, xgboost as xgb
+        kw = dict(n_estimators=250, max_depth=4, learning_rate=0.05, subsample=0.8, colsample_bytree=0.8, verbosity=0)
+        self.clf = xgb.XGBClassifier(**kw).fit(np.array([norm(w["params"]) for w in data]), np.array(alive))
+        self.reg = xgb.XGBRegressor(**kw).fit(np.array([norm(w["params"]) for w in live]),
+                                              np.array([w["oe"] for w in live]))
+        self.ok = True
+        print(f"  surrogate refit on {len(data)} worlds ({len(live)} alive)", flush=True)
+        return True
+
+    def best(self, cands):
+        import numpy as np
+        X = np.array([norm(p) for p, _ in cands])
+        pa, po = self.clf.predict_proba(X)[:, 1], self.reg.predict(X)
+        v = pa * (po + 0.05)
+        i = int(np.argmax(v))
+        return cands[i][0], cands[i][1], {"p_alive": round(float(pa[i]), 3), "oe": round(float(po[i]), 4)}
+
+
+def n_init_of(args):
+    return int(float(args[args.index("--n-init") + 1])) if "--n-init" in args else 0
 
 
 # --- archive ------------------------------------------------------------------------------
@@ -290,25 +366,45 @@ class Search:
         f = OUT / "state.json"
         self.s = json.loads(f.read_text()) if f.exists() else {"worlds": [], "archive": [], "next": 0}
         self.clip = None
+        self.sur = None
 
     def save(self):
         (OUT / "state.json").write_text(json.dumps(self.s))
+
+    def raw_candidate(self, n):
+        arch = self.s["archive"]
+        if n < len(SEEDS):
+            return dict(SEEDS[n]), "seed"
+        if not arch or random.random() < RANDOM_FRAC:
+            p = denorm([random.random() for _ in PARAMS])
+            if TIGHT:  # habitats and currents only enter through survivors
+                for k in HABITAT:
+                    if k in p:
+                        p[k] = CRAZY_DEFAULT[k]
+            return p, "random"
+        par = random.choice(arch)
+        if TIGHT and random.random() < GRAFT and any(x[0] == "biome" for x in PARAMS):
+            p = dict(par["params"])
+            p.update({"biome": round(random.uniform(0.5, 2.0), 4), "biome-k": random.randint(1, 4),
+                      "flow-x": round(random.uniform(0.03, 0.12), 4) if random.random() < 0.5 else 0.0,
+                      "flow-y": round(random.uniform(0.03, 0.12), 4) if random.random() < 0.5 else 0.0,
+                      "drift": round(random.uniform(0.1, 0.3), 4) if random.random() < 0.3 else 0.0})
+            return p, f"graft:{par['id']}"
+        return mutate(par["params"], self.sigma), par["id"]
 
     def candidate(self):
         with self.lock:
             wid = f"w{self.s['next']:05d}"
             self.s["next"] += 1
             n = self.s["next"] - 1
-            arch = self.s["archive"]
-            if n < len(SEEDS):
-                p, parent = dict(SEEDS[n]), "seed"
-            elif not arch or random.random() < RANDOM_FRAC:
-                p, parent = denorm([random.random() for _ in PARAMS]), "random"
+            pred = None
+            if self.sur is not None and n >= len(SEEDS) and random.random() > EXPLORE \
+                    and self.sur.fit(self.s["worlds"]):
+                p, parent, pred = self.sur.best([self.raw_candidate(n) for _ in range(SUR_POOL)])
             else:
-                par = random.choice(arch)
-                p, parent = mutate(par["params"], self.sigma), par["id"]
+                p, parent = self.raw_candidate(n)
             self.save()
-        return wid, p, parent, random.randrange(1, 10 ** 6)
+        return wid, p, parent, random.randrange(1, 10 ** 6), pred
 
     def threshold(self):
         Z = [a["z"] for a in self.s["archive"]]
@@ -320,7 +416,8 @@ class Search:
     def consider(self, rec, ev):
         with self.lock:
             arch = self.s["archive"]
-            rec.update({k: ev[k] for k in ("oe", "score")})
+            rec.update({k: ev[k] for k in ("oe", "score", "oe_late", "body") if k in ev})
+            rec["sv"] = 4
             if arch:
                 sims = [dot(ev["z"], a["z"]) for a in arch]
                 j = max(range(len(arch)), key=lambda i: sims[i])
@@ -346,8 +443,29 @@ class Search:
 
     def work(self, slot, deadline):
         while time.time() < deadline:
-            wid, p, parent, seed = self.candidate()
+            wid, p, parent, seed, pred = self.candidate()
             d = OUT / "worlds" / wid
+            if SCREEN:  # short first pass: a world already dying here never gets the full run
+                sd = d / "screen"
+                try:
+                    ok_s, secs_s = slot.run(wid + "s", lambda v: world_args(p, seed, v, SCREEN, 4), sd)
+                except Exception as e:
+                    ok_s, secs_s = False, 0
+                    sd.mkdir(parents=True, exist_ok=True)
+                    (sd / "error.txt").write_text(repr(e))
+                st_s = stats((sd / "log.txt").read_text(errors="replace") if (sd / "log.txt").exists() else "")
+                n0 = n_init_of(world_args(p, seed, "x.mp4"))
+                if not ok_s or st_s["pop"] < max(300, 0.1 * n0):
+                    rec = {"id": wid, "parent": parent, "params": p, "seed": seed, "gpu": slot.name, "secs": secs_s,
+                           "stats": st_s, "fate": "screened" if ok_s else "failed", "sv": 4}
+                    if pred:
+                        rec["pred"] = pred
+                    with self.lock:
+                        self.s["worlds"].append(rec)
+                        self.save()
+                    print(f"{time.strftime('%H:%M')} {wid} {slot.name:>14} {secs_s:5d}s pop {st_s['pop']:6d} "
+                          f"{rec['fate']} at tick {SCREEN}  pred {pred}", flush=True)
+                    continue
             try:
                 ok, secs = slot.run(wid, lambda v: world_args(p, seed, v), d)
             except Exception as e:  # keep the other slots going
@@ -356,6 +474,8 @@ class Search:
             log = (d / "log.txt").read_text(errors="replace") if (d / "log.txt").exists() else ""
             st = stats(log)
             rec = {"id": wid, "parent": parent, "params": p, "seed": seed, "gpu": slot.name, "secs": secs, "stats": st}
+            if pred:
+                rec["pred"] = pred
             ev = None
             if ok:
                 with self.clip_lock:
@@ -410,7 +530,7 @@ def sheets(s):
 
 
 def main():
-    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W
+    global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, TIGHT, SCREEN, CRAZY
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
     ap.add_argument("--hours", type=float, default=6)
@@ -432,7 +552,16 @@ def main():
                     help="weight of the tadpole-shape score (needs an engine that logs tadpole-best)")
     ap.add_argument("--seed-from", help="state.json of an earlier search: its best archive worlds become seeds")
     ap.add_argument("--n-seeds", type=int, default=8)
+    ap.add_argument("--tight", action="store_true",
+                    help="v4 priors: drift <= 0.3, diff-cap >= 0.125, habitats/currents only on archive worlds")
+    ap.add_argument("--screen", type=int, default=0, help="ticks of a short first pass that drops dying worlds")
+    ap.add_argument("--surrogate", action="store_true", help="XGBoost picks which candidates to simulate")
+    ap.add_argument("--train-from", default="", help="comma list of older state.json files for the surrogate")
     a = ap.parse_args()
+    TIGHT, SCREEN = a.tight, a.screen
+    if TIGHT:
+        CRAZY = [("drift", 0.0, 0.3, False, False) if c[0] == "drift" else
+                 ("diff-cap", 0.125, 0.25, False, False) if c[0] == "diff-cap" else c for c in CRAZY]
     RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = a.random, a.swim_bonus, a.tadpole
     a.wild = a.wild or a.crazy
     if a.wild:
@@ -454,6 +583,9 @@ def main():
     TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
+    if a.surrogate:
+        extra = [w for f in a.train_from.split(",") if f for w in json.loads(Path(f).read_text())["worlds"]]
+        srch.sur = Surrogate(extra)
     if a.sheet:
         sheets(srch.s)
         return
