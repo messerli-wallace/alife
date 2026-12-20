@@ -310,6 +310,10 @@ def stats(log):
         # full marks at 2% of cells beating, swinging >= 1 square, along a line (flat 0) rather than round in loops
         tad.update({"beat": min(1.0, frac / 2.0) * min(1.0, sw) * (1.0 - fl), "beaters": frac, "line_swingers": nl,
                     "beat_period": per, "swing": sw, "flat": fl})
+    fl = re.findall(r"^flippers ([\d.]+)%", log, re.M)
+    if fl:  # step-level seesaw (Fraser's slow-motion clip: particles reverse within a step or two); full marks at 20%
+        tad["flippers"] = float(fl[-1])
+        tad["beat"] = max(tad.get("beat", 0.0), min(1.0, tad["flippers"] / 20.0))
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
@@ -620,6 +624,11 @@ def main():
     if a.physics:
         PARAMS = PARAMS + PHYS
         SEEDS = [{**PHYS_DEFAULT, **s} for s in SEEDS]
+    if OSC_W > 0:
+        # the step-level seesaw needs a push strong enough to cross a field dip in a step or two: move-gain ~1
+        # (runs/osc/fast/g10d6: 25% flippers at 1.04 vs ~2% at 0.1-0.3), with max-speed high enough not to clip it
+        wide = {"move-gain": (0.04, 1.5), "max-speed": (0.2, 8.0)}
+        PARAMS = [(q[0], *wide[q[0]], *q[3:]) if q[0] in wide else q for q in PARAMS]
     if a.wild:
         PARAMS = PARAMS + WILD
         SEEDS = [{**WILD_DEFAULT, **s} for s in SEEDS]
