@@ -1252,6 +1252,9 @@ override PUSH_SHARP: f32 = 1.0;
 // pitch-black circular vacuoles, static ambient carpet, and blazing non-reciprocal swimming fishes.
 override PUSH_LIN: f32 = 0.0;
 override PUSH_FREE: f32 = 0.0;
+// --acc-cap C: the soft push cap tanh(|a|/C)*C (default 1). C > 1 lets steep gradients overshoot a groove in one
+// explicit step (MD's "spurious oscillation") while weak forces, which build the bodies, stay as they were.
+override ACC_CAP: f32 = 1.0;
 override WRAP_POS: bool = false;
 // --nn-motor M (>0): direct 2D steering/propulsion output (fx, fy) = tanh(out_motor) from the RNN brain,
 // with own velocity (vx, vy) fed into s_x[97, 99] so cells can steer, turn, orbit, chase, flee, and lock onto
@@ -2477,7 +2480,7 @@ fn agents(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l:
   }
   let al = length(acc);
   if (PUSH_LIN > 0.0 || PUSH_FREE > 0.0) {
-    if (al > 1e-9) { acc *= tanh(al) / al; }
+    if (al > 1e-9) { acc *= ACC_CAP * tanh(al / ACC_CAP) / al; }
   } else if (al > 1.0) {
     acc /= al;
   }

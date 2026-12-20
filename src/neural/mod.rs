@@ -374,6 +374,9 @@ pub struct Cfg {
     /// > 0: linear local-gradient (d=1) multi-channel force summed linearly before total tanh saturation
     pub push_lin: f32,
     pub push_free: f32,
+    /// soft cap on the per-step push (default 1): above 1, steep field gradients can overshoot a groove in one step
+    /// (the explicit-step "spurious oscillation" of molecular dynamics) while weak forces are unchanged
+    pub acc_cap: f32,
     pub wrap: f32,
     pub diff_log: f32,
     /// > 0: direct 2D RNN motor output (fx, fy) with velocity inputs so brains directly steer, orbit, chase, and flee
@@ -613,6 +616,7 @@ impl Default for Cfg {
             push_sharp: 1.0,
             push_lin: 0.0,
             push_free: 0.0,
+            acc_cap: 1.0,
             wrap: 0.0,
             diff_log: 0.0,
             nn_motor: 0.0,
@@ -945,6 +949,7 @@ impl Cfg {
             "push_sharp" => self.push_sharp = f()?,
             "push_lin" => self.push_lin = f()?,
             "push_free" => self.push_free = f()?,
+            "acc_cap" => self.acc_cap = f()?,
             "wrap" => self.wrap = f()?,
             "diff_log" => self.diff_log = f()?,
             "nn_motor" => self.nn_motor = f()?,
@@ -1433,6 +1438,7 @@ impl Engine {
             ("PUSH_SHARP", cfg.push_sharp as f64),
             ("PUSH_LIN", cfg.push_lin as f64),
             ("PUSH_FREE", cfg.push_free as f64),
+            ("ACC_CAP", cfg.acc_cap.max(1e-3) as f64),
             ("WRAP_POS", if cfg.wrap != 0.0 { 1.0 } else { 0.0 }),
             ("NN_MOTOR", cfg.nn_motor as f64),
             ("NN_MOTOR_BODY", if cfg.nn_motor_body != 0.0 { 1.0 } else { 0.0 }),
