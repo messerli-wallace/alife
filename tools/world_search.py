@@ -624,7 +624,13 @@ def main():
                     help="heritable senses, growing brains (width 64) and diversity regularization (BRAIN)")
     ap.add_argument("--motor-off", action="store_true",
                     help="nn-motor 0 in every world: no movement output, cells move only by what they absorb (Fraser)")
+    ap.add_argument("--slots", type=int, default=0,
+                    help="cell slots (n-max and particles) in every world; worlds sit at the 24k default cap while "
+                         "still well fed, and 4-8x the slots grows dense bodies and tissue")
     a = ap.parse_args()
+    if a.slots:
+        FIXED["n-max"] = a.slots
+        FIXED["particles"] = a.slots
     TIGHT, SCREEN, GRAFT = a.tight, a.screen, a.graft
     if TIGHT:
         CRAZY = [("drift", 0.0, 0.3, False, False) if c[0] == "drift" else
