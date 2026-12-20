@@ -3896,6 +3896,8 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     // ALIFE_OSC_DUMP=path.csv: write the paths of the 40 strongest beaters (tick, id, x, y) for plotting
     let dump = std::env::var("ALIFE_OSC_DUMP").ok();
     let mut hist: Vec<Vec<[f32; 2]>> = Vec::new();
+    let mut all_out = std::env::var("ALIFE_OSC_DUMP_ALL").ok()
+        .and_then(|p| std::fs::File::create(p).ok()).map(std::io::BufWriter::new);
     for _ in 0..n {
         eng.step(1);
         let p = eng.particles();
@@ -3904,6 +3906,16 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
         vel.push(p.iter().map(|q| q.vel).collect());
         last_pos = p.iter().map(|q| q.pos).collect();
         if dump.is_some() { hist.push(last_pos.clone()); }
+        if let Some(f) = all_out.as_mut() {
+            // ALIFE_OSC_DUMP_ALL: every particle every tick, f32 x, y (NaN when dead)
+            use std::io::Write;
+            let mut b = Vec::with_capacity(p.len() * 8);
+            for q in &p {
+                let (x, y) = if q.alive != 0 { (q.pos[0], q.pos[1]) } else { (f32::NAN, f32::NAN) };
+                b.extend_from_slice(&x.to_le_bytes()); b.extend_from_slice(&y.to_le_bytes());
+            }
+            let _ = f.write_all(&b);
+        }
     }
     let idx: Vec<usize> = (0..ok.len()).filter(|&i| ok[i]).collect();
     let kmax = (n / 2).min(160);
