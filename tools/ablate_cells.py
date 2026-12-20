@@ -61,6 +61,12 @@ KNOCKOUTS = {
     "gen-diet2":     ({"diet-k": 2, "absorb-max": 0.43, "clock": 1}, "partial specialists: digest their 2 best foods"),
     "gen-excrete":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "excrete": 0.8},
                       "generalists that excrete more (more food passed between types)"),
+    # every world so far sits at its slot cap (n-max 24000) with E ~2: growth is capped by slots, not food.
+    # Fraser runs ~2M. Same world, more slots = denser life.
+    "cons-dense4":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0,
+                       "n-max": 96000, "particles": 96000}, "consortium recipe with 4x the cell slots"),
+    "cons-dense8":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0,
+                       "n-max": 192000, "particles": 192000}, "consortium recipe with 8x the cell slots"),
     "gen-noclock":   ({"diet-k": 0, "absorb-max": 0.43}, "generalist diet + higher uptake, no clock"),
     "absorb-only":   ({"absorb-max": 0.43, "clock": 1}, "higher uptake + clock, specialist diet"),
     "w22-core":      ({"diet-k": 0, "absorb-max": 0.43, "sig-wave": 0.24, "decay-max": 0.3, "satiety": 1.57,
