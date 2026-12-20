@@ -2156,6 +2156,35 @@ impl Engine {
         )
     }
 
+    /// Share of live cells standing in sunlight (the strongest sun's Gaussian > 0.1 at their spot, same shape as the
+    /// shader's). Low = the population lives off the food patches, on structures it makes itself.
+    pub fn on_sun(&self, parts: &[Particle]) -> f32 {
+        let pr = self.params(self.tick);
+        let (mut n, mut on) = (0u32, 0u32);
+        for q in parts.iter().filter(|q| q.alive != 0) {
+            n += 1;
+            let mut best = 0f32;
+            for s in 0..self.cfg.n_src as usize {
+                let src = pr.src[s];
+                let (mut dx, mut dy) = (q.pos[0] - src[0], q.pos[1] - src[1]);
+                if self.cfg.wrap != 0.0 { dx -= (dx * 0.5).round() * 2.0; dy -= (dy * 0.5).round() * 2.0; }
+                let r2 = src[2] * src[2];
+                let g = if self.cfg.sun_elong != 1.0 {
+                    let dv = pr.src_dir[s / 2];
+                    let (ux, uy) = if s & 1 == 1 { (dv[2], dv[3]) } else { (dv[0], dv[1]) };
+                    let a = dx * ux + dy * uy;
+                    let b = dx * uy - dy * ux;
+                    (-(a * a / (self.cfg.sun_elong * self.cfg.sun_elong) + b * b) / r2).exp()
+                } else {
+                    (-(dx * dx + dy * dy) / r2).exp()
+                };
+                best = best.max(g);
+            }
+            if best > 0.1 { on += 1; }
+        }
+        on as f32 / n.max(1) as f32
+    }
+
     pub fn field(&self) -> Vec<f32> {
         let cells = (self.cfg.res * self.cfg.res) as u64;
         bytemuck::cast_slice(&self.read_at(&self.field, 0, cells * F as u64 * 4)).to_vec()
@@ -3498,6 +3527,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             let parts = eng.particles();
             let g = groups(&parts);
             println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}  tadpoles {}  tadpole-best {:.2}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets, g.tadpoles, g.tadpole_best);
+            println!("  on-sun {:.1}%", 100.0 * eng.on_sun(&parts));
             println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
             if cfg.clock != 0.0 || cfg.tempo > 0.0 || cfg.plast > 0.0 {

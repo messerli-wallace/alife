@@ -132,6 +132,7 @@ BRAIN_DEFAULT = {"sense-mut": 0.6, "sense-cost": 2e-5, "grow": 8.0, "grow-step":
                  "div-reg": 0.0, "div-reg-w": 0.5}
 RANDOM_FRAC, SWIM_BONUS, TADPOLE_W = 0.1, 0.004, 0.0
 OSC_W = 0.0
+SELF_W = 0.0
 # v4 (Dec 19), from the v2 findings (docs/wild-search-findings.md):
 #  --tight   drift <= 0.3 and diff-cap >= 0.125 (drift kills swimmers, low caps die more); random worlds start with no
 #            habitats or currents, which only enter by mutation or a "graft" onto a world already in the archive
@@ -314,6 +315,9 @@ def stats(log):
     if fl:  # step-level seesaw (Fraser's slow-motion clip: particles reverse within a step or two); full marks at 20%
         tad["flippers"] = float(fl[-1])
         tad["beat"] = max(tad.get("beat", 0.0), min(1.0, tad["flippers"] / 20.0))
+    os_ = re.findall(r"^\s*on-sun ([\d.]+)%", log, re.M)
+    if os_:  # share of cells standing on a food patch (the OG "cells" were patch-filling colonies: ~77%)
+        tad["on_sun"] = float(os_[-1])
     sl = re.findall(r"^slosh ([\d.]+) rods (\d+)(?: cells ([\d.]+)% width ([\d.]+) cross ([\d.]+)/64t swing ([\d.]+) widths smooth ([-+\d.]+))?", log, re.M)
     if sl:  # cross-body slosh inside thick rods (what the user pointed at in Fraser's clip); it outranks per-cell
         s = sl[-1]  # jitter, which on its own gave shaking piles, not the sliding strands
@@ -351,6 +355,9 @@ def evaluate(clip, mp4, st):
     # --osc: Fraser's side-to-side seesaw (particles rocking in the energy basins they dig)
     # a beat counts most in worlds that also swim (Fraser's: a tail beating while the body moves)
     score += OSC_W * st.get("beat", 0.0) * (0.3 + 0.7 * min(1.0, st.get("swimmers", 0) / 20.0))
+    # --selfmade: bodies the cells build themselves, off the food patches, in groups (not a scattered gas)
+    if SELF_W > 0 and "on_sun" in st:
+        score += SELF_W * (1.0 - st["on_sun"] / 100.0) * min(1.0, st.get("in_groups", 0) / 40.0)
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4), "beat": st.get("beat", 0.0),
             "oe_late": round(oe_late, 4), "body": round(body, 4), "tgt": round(tgt, 4)}
 
@@ -578,6 +585,7 @@ def sheets(s):
 
 
 def main():
+    global SELF_W
     global TICKS, RES, OUT, EXE, PARAMS, PHYS, SEEDS, RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, OSC_W, TIGHT, SCREEN, CRAZY, TARGET_Z, GRAFT
     ap = argparse.ArgumentParser()
     ap.add_argument("--gpus", default="local:3", help="comma list: local:N, ssh:HOST:BUS:DEV:N")
@@ -608,6 +616,8 @@ def main():
     ap.add_argument("--surrogate", action="store_true", help="XGBoost picks which candidates to simulate")
     ap.add_argument("--train-from", default="", help="comma list of older state.json files for the surrogate")
     ap.add_argument("--target", default="", help="comma list of reference timelapses to score likeness to")
+    ap.add_argument("--selfmade", type=float, default=0.0,
+                    help="weight for bodies built off the food patches: (1 - on-sun share) x min(1, in-groups/40%%)")
     ap.add_argument("--graft", type=float, default=GRAFT, help="with --tight: chance a candidate is a habitat graft")
     ap.add_argument("--seed-ids", default="", help="world ids from --seed-from's worlds to seed first (e.g. w00354)")
     ap.add_argument("--brain", action="store_true",
@@ -620,6 +630,7 @@ def main():
         CRAZY = [("drift", 0.0, 0.3, False, False) if c[0] == "drift" else
                  ("diff-cap", 0.125, 0.25, False, False) if c[0] == "diff-cap" else c for c in CRAZY]
     RANDOM_FRAC, SWIM_BONUS, TADPOLE_W, OSC_W = a.random, a.swim_bonus, a.tadpole, a.osc
+    SELF_W = a.selfmade
     if OSC_W > 0:
         FIXED["osc-probe"] = 256
         PARAMS = [("damping", 0.01, 0.85, True, False) if q[0] == "damping" else q for q in PARAMS]
