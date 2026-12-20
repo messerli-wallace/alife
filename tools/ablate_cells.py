@@ -1,0 +1,91 @@
+"""Knock-out experiments on a cell-like world: change one condition at a time and measure how cell-like it stays.
+
+Likeness = CLIP similarity of the late frames to w00354 (the same measure world_search --target scores), so
+0.94 is w00223 itself and ~0.6-0.75 is typical of non-cell worlds.
+
+  python tools/ablate_cells.py --world w00223 --state runs/wsearch7-wild/state.json --jobs 4 --out runs/ablate
+    [--only name1,name2] [--seeds 1]
+"""
+import argparse, json, subprocess, sys, concurrent.futures as cf
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).parent))
+import world_search as ws
+
+# name: (overrides, biology analogue). Values are "typical non-cell" settings from the likeness search, or off.
+KNOCKOUTS = {
+    "baseline":      ({}, "unchanged"),
+    "adhesion-off":  ({"cohere": 0.0}, "no cell-cell adhesion (cadherins)"),
+    "kin-adh-off":   ({"kin-cohere": 0.0}, "no kin-selective adhesion (homophilic cadherins / sorting)"),
+    "steric-off":    ({"steric": 0.0}, "no volume exclusion (particles can overlap)"),
+    "motor-off":     ({"nn-motor": 0.0}, "no self-propulsion (no flagella / cytoskeletal motors)"),
+    "goldilocks-off": ({"goldilocks": 0.0}, "monotonic chemotaxis instead of seeking a preferred concentration"),
+    "chem-push-off": ({"chem-push": 0.0}, "no chemical forces on particles (no osmotic / chemomechanical push)"),
+    "push-weak":     ({"push-scale": 40.0}, "weak chemomechanical coupling"),
+    "push-sharp-hi": ({"push-sharp": 1.2}, "graded (not switch-like) response to chemicals"),
+    "short-life":    ({"lifespan": 6000}, "fast turnover / short lifespan"),
+    "mut-hi":        ({"mut-rate": 0.0085}, "high mutation rate (error catastrophe)"),
+    "decay-fast-cap": ({"decay-max": 0.1}, "no fast-decaying signals (only long-lived chemicals)"),
+    "habitat-off":   ({"biome": 0.0}, "uniform environment (no spatial niches)"),
+    "write-low":     ({"write-max": 0.13}, "weak secretion"),
+    "move-costly":   ({"e-move": 0.026}, "movement 4x as expensive"),
+    "clock-on":      ({"clock": 1}, "internal oscillator input (circadian-like clock)"),
+    "brain-cheap":   ({"brain-cost": 1e-5}, "free computation"),
+    "suns-many":     ({"n-src": 9}, "food spread over more, smaller sources"),
+    # environment: are the ovals the food patches themselves?
+    "sun-round":     ({"sun-elong": 1.0}, "round food patches instead of elongated ones"),
+    "sun-moving":    ({"sun-speed": 0.000934}, "food patches drift 10x faster"),
+    "sun-big":       ({"sun-radius": 0.16}, "food patches twice as wide"),
+}
+
+
+def run(name, ov, w, out, exe, seed_off):
+    p = {**w["params"], **ov}
+    mp4 = out / f"{name}-s{seed_off}.mp4"
+    args = ws.world_args(p, w["seed"] + seed_off, str(mp4), ticks=ws.TICKS, frames=25)
+    for k, v in ov.items():  # FIXED may hold some keys (e.g. goldilocks): force the knockout value
+        if f"--{k}" in args:
+            args[args.index(f"--{k}") + 1] = str(v)
+        else:
+            args += [f"--{k}", str(v)]
+    log = subprocess.run([exe] + args, capture_output=True, text=True).stdout
+    (out / f"{name}-s{seed_off}.log").write_text(log)
+    return name, seed_off, mp4, ws.stats(log)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--world", default="w00223"); ap.add_argument("--state", default="runs/wsearch7-wild/state.json")
+    ap.add_argument("--exe", default="target-p/release/alife.exe"); ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--out", default="runs/ablate"); ap.add_argument("--only", default="")
+    ap.add_argument("--seeds", type=int, default=1)
+    ap.add_argument("--target", default="tools/search/targets/w00354-z.json")
+    a = ap.parse_args()
+    w = [x for x in json.loads(Path(a.state).read_text(encoding="utf-8-sig"))["worlds"] if x["id"] == a.world][0]
+    out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
+    clip = ws.Clip()
+    tz = json.loads(Path(a.target).read_text())["z"]
+    todo = [k for k in KNOCKOUTS if not a.only or k in a.only.split(",") or k == "baseline"]
+    res = {}
+    with cf.ThreadPoolExecutor(a.jobs) as ex:
+        futs = [ex.submit(run, k, KNOCKOUTS[k][0], w, out, a.exe, s) for k in todo for s in range(a.seeds)]
+        for f in cf.as_completed(futs):
+            name, s, mp4, st = f.result()
+            fr = ws.frames_of(mp4)
+            if len(fr) < 6 or st.get("pop", 0) < 300:
+                lk = 0.0
+            else:
+                Z = clip.img(fr); late = Z[len(Z) // 2:]
+                lk = sum(ws.dot(z, tz) for z in late) / len(late)
+            res.setdefault(name, []).append((lk, st))
+            print(f"{name:15s} s{s} likeness {lk:.3f} pop {st.get('pop', 0):6.0f} groups {st.get('groups', 0):4.0f} "
+                  f"in-groups {st.get('in_groups', 0):3.0f}% swim {st.get('swimmers', 0):4.0f}", flush=True)
+    base = sum(r[0] for r in res["baseline"]) / len(res["baseline"])
+    print(f"\n{'knockout':15s} {'likeness':>8s} {'change':>7s}  biology")
+    rows = sorted(((k, sum(r[0] for r in v) / len(v)) for k, v in res.items()), key=lambda r: r[1])
+    for k, lk in rows:
+        print(f"{k:15s} {lk:8.3f} {lk - base:+7.3f}  {KNOCKOUTS[k][1]}")
+    (out / "summary.json").write_text(json.dumps({k: [[r[0], r[1]] for r in v] for k, v in res.items()}, indent=1))
+
+
+if __name__ == "__main__":
+    main()
