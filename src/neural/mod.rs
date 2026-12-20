@@ -3893,6 +3893,9 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let mut vel: Vec<Vec<[f32; 2]>> = Vec::with_capacity(n);
     let mut ok: Vec<bool> = Vec::new();
     let mut last_pos: Vec<[f32; 2]> = Vec::new();
+    // ALIFE_OSC_DUMP=path.csv: write the paths of the 40 strongest beaters (tick, id, x, y) for plotting
+    let dump = std::env::var("ALIFE_OSC_DUMP").ok();
+    let mut hist: Vec<Vec<[f32; 2]>> = Vec::new();
     for _ in 0..n {
         eng.step(1);
         let p = eng.particles();
@@ -3900,6 +3903,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
         for (o, q) in ok.iter_mut().zip(&p) { *o &= q.alive != 0; }
         vel.push(p.iter().map(|q| q.vel).collect());
         last_pos = p.iter().map(|q| q.pos).collect();
+        if dump.is_some() { hist.push(last_pos.clone()); }
     }
     let idx: Vec<usize> = (0..ok.len()).filter(|&i| ok[i]).collect();
     let kmax = (n / 2).min(160);
@@ -3907,7 +3911,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let mut den = vec![0f64; kmax + 1];
     let (mut rockers, mut mean_sp, mut res_sp) = (0usize, 0f64, 0f64);
     let mut r = vec![[0f32; 2]; n];
-    let mut beaters: Vec<(f64, usize, [f32; 2], f64)> = Vec::new();
+    let mut beaters: Vec<(f64, usize, [f32; 2], f64, usize)> = Vec::new();
     for &i in &idx {
         let (mut mx, mut my) = (0f32, 0f32);
         for t in 0..n { mx += vel[t][i][0]; my += vel[t][i][1]; }
@@ -3951,7 +3955,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
                         let (tr, dt) = (sxx + syy, sxx * syy - sxy * sxy);
                         let disc = (tr * tr / 4.0 - dt).max(0.0).sqrt();
                         let flat = ((tr / 2.0 - disc).max(0.0) / (tr / 2.0 + disc).max(1e-12)).sqrt();
-                        beaters.push((sw, 2 * h, last_pos[i], flat));
+                        beaters.push((sw, 2 * h, last_pos[i], flat, i));
                     }
                     break;
                 }
@@ -3978,6 +3982,13 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     // jitter in a jammed body rings too but moves ~0.1 square; a tail beat moves several.
     let amp = res_sp / m * bper as f64 / std::f64::consts::TAU;
     beaters.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+    if let Some(path) = &dump {
+        let mut s = String::from("t,id,x,y\n");
+        for b in beaters.iter().take(40) {
+            for (t, h) in hist.iter().enumerate() { s += &format!("{t},{},{},{}\n", b.4, h[b.4][0], h[b.4][1]); }
+        }
+        let _ = std::fs::write(path, s);
+    }
     let nb = beaters.len() as f64;
     let (bsw, bpd) = if nb > 0.0 {
         (beaters.iter().map(|b| b.0).sum::<f64>() / nb, beaters.iter().map(|b| b.1 as f64).sum::<f64>() / nb)
