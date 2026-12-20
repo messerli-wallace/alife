@@ -35,6 +35,14 @@ KNOCKOUTS = {
     "sun-round":     ({"sun-elong": 1.0}, "round food patches instead of elongated ones"),
     "sun-moving":    ({"sun-speed": 0.000934}, "food patches drift 10x faster"),
     "sun-big":       ({"sun-radius": 0.16}, "food patches twice as wide"),
+    # closed-loop energy: decayed food -> pool -> suns. Slow the suns' payout and/or make waste last, so a colony that
+    # re-eats its own leftovers before they decay (local recycling, syntrophy) can live away from the patches
+    "pay-slow":      ({"recycle-rate": 0.1}, "nutrient return to hotspots slowed 10x"),
+    "pay-vslow":     ({"recycle-rate": 0.02}, "nutrient return to hotspots slowed 50x"),
+    "waste-lasts":   ({"decay-max": 0.05}, "secretions persist (slow decay)"),
+    "pay-slow+lasts": ({"recycle-rate": 0.1, "decay-max": 0.05}, "slow return + persistent secretions"),
+    "pay-vslow+lasts": ({"recycle-rate": 0.02, "decay-max": 0.05}, "very slow return + persistent secretions"),
+    "lasts+clock":   ({"decay-max": 0.05, "clock": 1}, "persistent secretions + evolvable brain clock"),
 }
 
 
