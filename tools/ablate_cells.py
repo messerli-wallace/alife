@@ -55,6 +55,12 @@ KNOCKOUTS = {
     "slow+diet0":    ({"max-speed": 0.55, "diet-k": 0}, "slow cells + diet-k 0"),
     # reverse knockouts on wsearch17 w00022 (tools/revert_cells.py): the settings it needs to stay off the patches
     "w22-diet":      ({"diet-k": 0, "absorb-max": 0.43, "clock": 1}, "generalist diet + higher uptake + clock"),
+    # Fraser's bodies hold many colours (types) inside a membrane; ours are clonal. Push toward consortia:
+    "gen-nokin":     ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0},
+                      "generalists that don't favour kin (cohere with any type, bite any type equally)"),
+    "gen-diet2":     ({"diet-k": 2, "absorb-max": 0.43, "clock": 1}, "partial specialists: digest their 2 best foods"),
+    "gen-excrete":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "excrete": 0.8},
+                      "generalists that excrete more (more food passed between types)"),
     "gen-noclock":   ({"diet-k": 0, "absorb-max": 0.43}, "generalist diet + higher uptake, no clock"),
     "absorb-only":   ({"absorb-max": 0.43, "clock": 1}, "higher uptake + clock, specialist diet"),
     "w22-core":      ({"diet-k": 0, "absorb-max": 0.43, "sig-wave": 0.24, "decay-max": 0.3, "satiety": 1.57,
@@ -65,10 +71,13 @@ KNOCKOUTS = {
 }
 
 
+TICKS, FRAMES = 0, 25
+
+
 def run(name, ov, w, out, exe, seed_off):
     p = {**w["params"], **ov}
     mp4 = out / f"{name}-s{seed_off}.mp4"
-    args = ws.world_args(p, w["seed"] + seed_off, str(mp4), ticks=ws.TICKS, frames=25)
+    args = ws.world_args(p, w["seed"] + seed_off, str(mp4), ticks=TICKS or ws.TICKS, frames=FRAMES)
     for k, v in ov.items():  # FIXED may hold some keys (e.g. goldilocks): force the knockout value
         if f"--{k}" in args:
             args[args.index(f"--{k}") + 1] = str(v)
@@ -86,7 +95,11 @@ def main():
     ap.add_argument("--out", default="runs/ablate"); ap.add_argument("--only", default="")
     ap.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--target", default="tools/search/targets/w00354-z.json")
+    ap.add_argument("--ticks", type=int, default=0, help="run length (default: the search's screen length)")
+    ap.add_argument("--frames", type=int, default=25)
     a = ap.parse_args()
+    global TICKS, FRAMES
+    TICKS, FRAMES = a.ticks, a.frames
     w = [x for x in json.loads(Path(a.state).read_text(encoding="utf-8-sig"))["worlds"] if x["id"] == a.world][0]
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     clip = ws.Clip()
