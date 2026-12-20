@@ -43,6 +43,25 @@ KNOCKOUTS = {
     "pay-slow+lasts": ({"recycle-rate": 0.1, "decay-max": 0.05}, "slow return + persistent secretions"),
     "pay-vslow+lasts": ({"recycle-rate": 0.02, "decay-max": 0.05}, "very slow return + persistent secretions"),
     "lasts+clock":   ({"decay-max": 0.05, "clock": 1}, "persistent secretions + evolvable brain clock"),
+    # the one escaping seed cut its writes 0.13 -> 0.02 and stored energy (E 0.7 -> 2.2): store, don't secrete
+    "write-0.05":    ({"write-max": 0.05}, "secretion capped low (energy kept inside)"),
+    "write-0.02":    ({"write-max": 0.02}, "secretion capped very low"),
+    "write-0.05+clock": ({"write-max": 0.05, "clock": 1}, "low secretion + evolvable brain clock"),
+    "write-0.02+clock": ({"write-max": 0.02, "clock": 1}, "very low secretion + evolvable brain clock"),
+    # both worlds that escaped in wsearch17-selfmade cut max-speed 4 -> ~0.55 (and diet-k 1 -> 0)
+    "slow":          ({"max-speed": 0.55}, "slow cells (sessile: can't commute to food)"),
+    "slow+clock":    ({"max-speed": 0.55, "clock": 1}, "slow cells + evolvable brain clock"),
+    "diet0":         ({"diet-k": 0}, "diet-k 0"),
+    "slow+diet0":    ({"max-speed": 0.55, "diet-k": 0}, "slow cells + diet-k 0"),
+    # reverse knockouts on wsearch17 w00022 (tools/revert_cells.py): the settings it needs to stay off the patches
+    "w22-diet":      ({"diet-k": 0, "absorb-max": 0.43, "clock": 1}, "generalist diet + higher uptake + clock"),
+    "gen-noclock":   ({"diet-k": 0, "absorb-max": 0.43}, "generalist diet + higher uptake, no clock"),
+    "absorb-only":   ({"absorb-max": 0.43, "clock": 1}, "higher uptake + clock, specialist diet"),
+    "w22-core":      ({"diet-k": 0, "absorb-max": 0.43, "sig-wave": 0.24, "decay-max": 0.3, "satiety": 1.57,
+                       "max-speed": 0.57, "clock": 1}, "w00022's six strongest settings + clock"),
+    "w22-core+sun":  ({"diet-k": 0, "absorb-max": 0.43, "sig-wave": 0.24, "decay-max": 0.3, "satiety": 1.57,
+                       "max-speed": 0.57, "sun-elong": 1.43, "sun-speed": 5.4e-5, "clock": 1},
+                      "w00022's settings incl. its rounder, slower suns + clock"),
 }
 
 
