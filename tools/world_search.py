@@ -635,6 +635,9 @@ def main():
         # (runs/osc/fast/g10d6: 25% flippers at 1.04 vs ~2% at 0.1-0.3), with max-speed high enough not to clip it
         wide = {"move-gain": (0.04, 1.5), "max-speed": (0.2, 8.0)}
         PARAMS = [(q[0], *wide[q[0]], *q[3:]) if q[0] in wide else q for q in PARAMS]
+        # MD-style overshoot (Fraser: "molecular dynamics codes are very prone to spurious oscillations"): a soft push
+        # cap above 1 lets steep grooves be overshot in one step while weak forces stay put; 1 = the old engine
+        PARAMS = PARAMS + [("acc-cap", 1.0, 12.0, True, False)]
     if a.wild:
         PARAMS = PARAMS + WILD
         SEEDS = [{**WILD_DEFAULT, **s} for s in SEEDS]
