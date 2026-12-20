@@ -627,7 +627,12 @@ def main():
     ap.add_argument("--slots", type=int, default=0,
                     help="cell slots (n-max and particles) in every world; worlds sit at the 24k default cap while "
                          "still well fed, and 4-8x the slots grows dense bodies and tissue")
+    ap.add_argument("--render", type=int, default=-1,
+                    help="engine render mode for every world (1 = pale 'tissue' like Fraser's light videos), so the "
+                         "likeness target is compared in the same look")
     a = ap.parse_args()
+    if a.render >= 0:
+        FIXED["render"] = a.render
     if a.slots:
         FIXED["n-max"] = a.slots
         FIXED["particles"] = a.slots
