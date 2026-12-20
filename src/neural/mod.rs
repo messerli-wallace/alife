@@ -3905,7 +3905,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
         for (o, q) in ok.iter_mut().zip(&p) { *o &= q.alive != 0; }
         vel.push(p.iter().map(|q| q.vel).collect());
         last_pos = p.iter().map(|q| q.pos).collect();
-        if dump.is_some() { hist.push(last_pos.clone()); }
+        hist.push(last_pos.clone());  // paths: for the dump and the cross-body slosh below
         if let Some(f) = all_out.as_mut() {
             // ALIFE_OSC_DUMP_ALL: every particle every tick, f32 x, y (NaN when dead)
             use std::io::Write;
@@ -3918,6 +3918,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
         }
     }
     let idx: Vec<usize> = (0..ok.len()).filter(|&i| ok[i]).collect();
+    let slosh_line = slosh(&hist, &idx, eng.cfg.res as usize);
     let kmax = (n / 2).min(160);
     let mut num = vec![0f64; kmax + 1];
     let mut den = vec![0f64; kmax + 1];
@@ -4016,7 +4017,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let lines_n = beaters.iter().filter(|b| b.3 < 0.5).count();
     let at: Vec<String> = beaters.iter().take(8).map(|b| format!("({:.3},{:.3}) sw {:.2} T {} flat {:.2}", b.2[0], b.2[1], b.0, b.1, b.3)).collect();
     format!(
-        "flippers {:.2}%  C(1,2,3) {:+.2} {:+.2} {:+.2}\nbeaters {:.2}% n {} line-swingers {} period {bpd:.1} swing {bsw:.2} flat {bfl:.2} | {}\nbeat",
+        "{slosh_line}\nflippers {:.2}%  C(1,2,3) {:+.2} {:+.2} {:+.2}\nbeaters {:.2}% n {} line-swingers {} period {bpd:.1} swing {bsw:.2} flat {bfl:.2} | {}\nbeat",
         100.0 * flippers as f64 / m, c[0], c[1], c[2], 100.0 * nb / m, beaters.len(), lines_n, at.join("; ")
     ) + &format!(
         " {beat:.3} period {bper} swing {amp:.2}\nosc-probe"
@@ -4024,4 +4025,95 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
         " {n} ticks, {} particles: min C {cmin:+.3} at lag {kmin} (period ~{}), rockers {:.1}%  mean |v| {:.3}  residual {:.3}\n  C(4,8,12..) {}",
         idx.len(), 2 * kmin, 100.0 * rockers as f64 / m, mean_sp / m, res_sp / m, line.join(" ")
     )
+}
+/// Cross-body slosh (Fraser's slow-motion clip: inside a dense rod, particles slide from one side to the other and
+/// back while the rod keeps its shape). Bodies = cells chained within ~1 square at the middle tick; for each rod
+/// (>= 3:1 and >= 0.5 square wide, so single-file chains that only jitter don't count) every member's position
+/// ACROSS the rod's own axis is followed over the window. Reports how many cells are in such rods, how often they
+/// cross the axis, how far they swing relative to the rod's width, and whether the sideways motion is smooth
+/// (lag-1 correlation of sideways velocity > 0: a slide) or tick-to-tick jitter (< 0).
+fn slosh(hist: &[Vec<[f32; 2]>], idx: &[usize], res: usize) -> String {
+    let t_n = hist.len();
+    if t_n < 32 || idx.is_empty() { return "slosh 0.000 rods 0".into(); }
+    let half = res as f32 / 2.0;
+    let mid = &hist[t_n / 2];
+    let cell = |p: [f32; 2]| -> (usize, usize) {
+        let x = (((p[0] + 1.0) * half) as isize).rem_euclid(res as isize) as usize;
+        let y = (((p[1] + 1.0) * half) as isize).rem_euclid(res as isize) as usize;
+        (x, y)
+    };
+    let mut occ = vec![false; res * res];
+    for &i in idx { let (x, y) = cell(mid[i]); occ[y * res + x] = true; }
+    // label 8-connected occupied squares, wrapping at the edges, with a 1-square gap allowed (dilation by 1)
+    let mut lab = vec![u32::MAX; res * res];
+    let mut nb = 0u32;
+    for s in 0..res * res {
+        if !occ[s] || lab[s] != u32::MAX { continue; }
+        let mut st = vec![s];
+        lab[s] = nb;
+        while let Some(c) = st.pop() {
+            let (cx, cy) = ((c % res) as isize, (c / res) as isize);
+            for dy in -2..=2isize { for dx in -2..=2isize {
+                let (x, y) = ((cx + dx).rem_euclid(res as isize) as usize, (cy + dy).rem_euclid(res as isize) as usize);
+                let k = y * res + x;
+                if occ[k] && lab[k] == u32::MAX { lab[k] = nb; st.push(k); }
+            }}
+        }
+        nb += 1;
+    }
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); nb as usize];
+    for &i in idx { let (x, y) = cell(mid[i]); members[lab[y * res + x] as usize].push(i); }
+    let wrap = |d: f32| -> f32 { let w = 2.0; d - w * (d / w).round() };
+    let (mut rod_cells, mut n_rods) = (0usize, 0usize);
+    let (mut s_cross, mut s_rel, mut s_c1, mut s_w) = (0f64, 0f64, 0f64, 0f64);
+    for mem in members.iter().filter(|m| m.len() >= 25) {
+        let m = mem.len();
+        let anchor = mem[0];
+        let mut lat = vec![vec![0f32; m]; t_n];
+        let (mut elong, mut width) = (Vec::with_capacity(t_n), Vec::with_capacity(t_n));
+        let mut prev: Option<[f32; 2]> = None;
+        for t in 0..t_n {
+            let a = hist[t][anchor];
+            let d: Vec<[f32; 2]> = mem.iter().map(|&i| [wrap(hist[t][i][0] - a[0]) * half, wrap(hist[t][i][1] - a[1]) * half]).collect();
+            let (mx, my) = d.iter().fold((0f32, 0f32), |s, p| (s.0 + p[0], s.1 + p[1]));
+            let (mx, my) = (mx / m as f32, my / m as f32);
+            let (mut sxx, mut syy, mut sxy) = (0f32, 0f32, 0f32);
+            for p in &d { let (x, y) = (p[0] - mx, p[1] - my); sxx += x * x; syy += y * y; sxy += x * y; }
+            let (sxx, syy, sxy) = (sxx / m as f32, syy / m as f32, sxy / m as f32);
+            let tr = sxx + syy; let det = sxx * syy - sxy * sxy;
+            let disc = (tr * tr / 4.0 - det).max(0.0).sqrt();
+            let (l1, l2) = (tr / 2.0 + disc, (tr / 2.0 - disc).max(1e-6));
+            let mut u = if sxy.abs() > 1e-9 { [l1 - syy, sxy] } else if sxx >= syy { [1.0, 0.0] } else { [0.0, 1.0] };
+            let ul = (u[0] * u[0] + u[1] * u[1]).sqrt().max(1e-9); u = [u[0] / ul, u[1] / ul];
+            if let Some(pv) = prev { if u[0] * pv[0] + u[1] * pv[1] < 0.0 { u = [-u[0], -u[1]]; } }
+            prev = Some(u);
+            elong.push((l1 / l2).sqrt()); width.push(l2.sqrt());
+            for (j, p) in d.iter().enumerate() { lat[t][j] = -(p[0] - mx) * u[1] + (p[1] - my) * u[0]; }
+        }
+        let med = |v: &mut Vec<f32>| { v.sort_by(|a, b| a.total_cmp(b)); v[v.len() / 2] };
+        let (el, wd) = (med(&mut elong), med(&mut width));
+        if el < 3.0 || wd < 0.5 { continue; }
+        n_rods += 1; rod_cells += m;
+        let (mut cross, mut rel, mut c1n, mut c1d) = (0f64, 0f64, 0f64, 0f64);
+        for j in 0..m {
+            let mean = (0..t_n).map(|t| lat[t][j]).sum::<f32>() / t_n as f32;
+            let sd = ((0..t_n).map(|t| (lat[t][j] - mean).powi(2)).sum::<f32>() / t_n as f32).sqrt();
+            rel += (sd / wd) as f64;
+            cross += (1..t_n).filter(|&t| (lat[t][j] > 0.0) != (lat[t - 1][j] > 0.0)).count() as f64;
+            let v: Vec<f32> = (1..t_n).map(|t| lat[t][j] - lat[t - 1][j]).collect();
+            let vm = v.iter().sum::<f32>() / v.len() as f32;
+            for k in 1..v.len() { c1n += ((v[k] - vm) * (v[k - 1] - vm)) as f64; }
+            c1d += v.iter().map(|x| ((x - vm) * (x - vm)) as f64).sum::<f64>();
+        }
+        s_cross += cross / (t_n as f64 / 64.0); s_rel += rel; s_c1 += if c1d > 0.0 { c1n / c1d * m as f64 } else { 0.0 };
+        s_w += wd as f64 * m as f64;
+    }
+    if rod_cells == 0 { return "slosh 0.000 rods 0".into(); }
+    let rc = rod_cells as f64;
+    let (cross, rel, c1, w) = (s_cross / rc, s_rel / rc, s_c1 / rc, s_w / rc);
+    // full marks: >= 5% of cells in thick rods, crossing >= 4 times per 64 ticks, swinging >= 0.3 rod widths,
+    // smoothly (a slide, not jitter)
+    let frac = rc / idx.len() as f64;
+    let score = (frac / 0.05).min(1.0) * (cross / 4.0).min(1.0) * (rel / 0.3).min(1.0) * (0.25 + 0.75 * c1.clamp(0.0, 1.0));
+    format!("slosh {score:.3} rods {n_rods} cells {:.1}% width {w:.2} cross {cross:.1}/64t swing {rel:.2} widths smooth {c1:+.2}", 100.0 * frac)
 }

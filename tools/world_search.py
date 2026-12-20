@@ -314,6 +314,12 @@ def stats(log):
     if fl:  # step-level seesaw (Fraser's slow-motion clip: particles reverse within a step or two); full marks at 20%
         tad["flippers"] = float(fl[-1])
         tad["beat"] = max(tad.get("beat", 0.0), min(1.0, tad["flippers"] / 20.0))
+    sl = re.findall(r"^slosh ([\d.]+) rods (\d+)(?: cells ([\d.]+)% width ([\d.]+) cross ([\d.]+)/64t swing ([\d.]+) widths smooth ([-+\d.]+))?", log, re.M)
+    if sl:  # cross-body slosh inside thick rods (what the user pointed at in Fraser's clip); it outranks per-cell
+        s = sl[-1]  # jitter, which on its own gave shaking piles, not the sliding strands
+        tad["slosh"] = float(s[0]); tad["rods"] = int(s[1])
+        if s[2]: tad.update({"rod_cells": float(s[2]), "rod_width": float(s[3]), "rod_cross": float(s[4]), "rod_swing": float(s[5]), "rod_smooth": float(s[6])})
+        tad["beat"] = max(tad["slosh"], 0.4 * tad.get("beat", 0.0))
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
