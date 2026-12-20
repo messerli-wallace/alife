@@ -3910,6 +3910,7 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let mut num = vec![0f64; kmax + 1];
     let mut den = vec![0f64; kmax + 1];
     let (mut rockers, mut mean_sp, mut res_sp) = (0usize, 0f64, 0f64);
+    let mut flippers = 0usize;
     let mut r = vec![[0f32; 2]; n];
     let mut beaters: Vec<(f64, usize, [f32; 2], f64, usize)> = Vec::new();
     for &i in &idx {
@@ -3929,6 +3930,12 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
             if e > 0.0 { best = best.min(s / (e * (n - k) as f64 / n as f64)); }
         }
         if best < -0.3 && (e / n as f64).sqrt() > 0.02 { rockers += 1; }
+        // flipper: velocity reverses from one tick to the next (a step-level seesaw: each step overshoots the basin)
+        if e > 0.0 {
+            let mut s1 = 0f64;
+            for t in 0..n - 1 { s1 += (r[t][0] * r[t + 1][0] + r[t][1] * r[t + 1][1]) as f64; }
+            if s1 / (e * (n - 1) as f64 / n as f64) < -0.3 && (e / n as f64).sqrt() > 0.02 { flippers += 1; }
+        }
         // Per-particle beat: a tail can be a few % of the cells, which the pooled C above averages away. A beater's
         // own C dips (< -0.35), swings back positive by the full period (> +0.15) and dips again at 1.5 periods.
         // Noise or milling rarely does all three.
@@ -3997,8 +4004,8 @@ fn osc_probe(eng: &mut Engine, n: u32) -> String {
     let lines_n = beaters.iter().filter(|b| b.3 < 0.5).count();
     let at: Vec<String> = beaters.iter().take(8).map(|b| format!("({:.3},{:.3}) sw {:.2} T {} flat {:.2}", b.2[0], b.2[1], b.0, b.1, b.3)).collect();
     format!(
-        "beaters {:.2}% n {} line-swingers {} period {bpd:.1} swing {bsw:.2} flat {bfl:.2} | {}\nbeat",
-        100.0 * nb / m, beaters.len(), lines_n, at.join("; ")
+        "flippers {:.2}%  C(1,2,3) {:+.2} {:+.2} {:+.2}\nbeaters {:.2}% n {} line-swingers {} period {bpd:.1} swing {bsw:.2} flat {bfl:.2} | {}\nbeat",
+        100.0 * flippers as f64 / m, c[0], c[1], c[2], 100.0 * nb / m, beaters.len(), lines_n, at.join("; ")
     ) + &format!(
         " {beat:.3} period {bper} swing {amp:.2}\nosc-probe"
     ) + &format!(
