@@ -223,6 +223,9 @@ override CULL: f32 = 0.0;
 // losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
 override CONSERVE: bool = false;
 override STORE_LEAK: f32 = 0.0;
+// --strict-energy 1 (with --conserve): a dying cell's waste is cut by the energy it was in debt. Without it, poison
+// losses past zero went back to the field in full, so rich poisoned squares made energy from nothing. 0 = old runs.
+override STRICT_ENERGY: bool = false;
 override PUSH_GRAD: f32 = 0.0;
 override ABSORB_R: i32 = 0;
 override AIM_HARD: bool = false;
@@ -2769,7 +2772,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // and (alive) whatever the energy cap clips off
     var clip = 0.0;
     if (!NO_ECAP && e > 0.0) { clip = max(e - p.div_min * 8.0, 0.0); }
-    let spent = cost + bal_lost * BAL_PASS + cons_loss + pred_loss + clip;
+    var spent = cost + bal_lost * BAL_PASS + cons_loss + pred_loss + clip;
+    // --strict-energy: a cell killed below zero (a big poison dose in a rich field) can't release energy it never had
+    if (STRICT_ENERGY) { spent = max(spent + min(e, 0.0), 0.0); }
     ws = spent;
     // --recycle-waste W: a share W of what a cell spends goes to the pool (back as sunlight at the suns), not to its square
     if (RECYCLE && RECYCLE_WASTE > 0.0) {

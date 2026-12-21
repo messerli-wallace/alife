@@ -228,6 +228,8 @@ pub struct Cfg {
     pub recycle_rate: f32,
     /// --recycle: share of what cells spend (upkeep, waste) that goes straight to the pool instead of their square.
     pub recycle_waste: f32,
+    /// 1 = a cell that dies in energy debt releases only what it had (closes a leak in --conserve; 0 = old runs)
+    pub strict_energy: u32,
     /// --recycle-regions R: R x R separate pools, each paying only its own block of suns (1 = one world pool).
     pub recycle_regions: u32,
     /// Front mouth (0 = off): a moving cell bites the grid square this many squares ahead of it along its velocity, not
@@ -734,6 +736,7 @@ impl Default for Cfg {
             recycle: 0.0,
             recycle_rate: 1.0,
             recycle_waste: 0.0,
+            strict_energy: 0,
             recycle_regions: 1,
             bite_ahead: 0.0,
             pain: 0.0,
@@ -878,6 +881,7 @@ impl Cfg {
             "recycle" => self.recycle = f()?,
             "recycle_rate" => self.recycle_rate = f()?,
             "recycle_waste" => self.recycle_waste = f()?,
+            "strict_energy" => self.strict_energy = u()?.min(1),
             "recycle_regions" => self.recycle_regions = u()?.max(1),
             "bite_ahead" => self.bite_ahead = f()?,
             "pain" => self.pain = f()?,
@@ -1616,6 +1620,7 @@ impl Engine {
             ("RECYCLE_KMAX", (cfg.sun_cap / cfg.sun_amp.max(1e-6)).max(1.0) as f64),
             ("RECYCLE_RATE", cfg.recycle_rate.clamp(0.0, 1.0) as f64),
             ("RECYCLE_WASTE", cfg.recycle_waste.clamp(0.0, 1.0) as f64),
+            ("STRICT_ENERGY", cfg.strict_energy as f64),
             ("RECYCLE_REG", if cfg.recycle > 0.0 { cfg.recycle_regions as f64 } else { 1.0 }),
             ("BITE_AHEAD", cfg.bite_ahead as f64),
             ("CLOCK", if cfg.clock != 0.0 { 1.0 } else { 0.0 }),
