@@ -3,7 +3,13 @@
 
 #[test]
 fn neural_wgsl_validates() {
-    let src = include_str!("../src/neural/neural.wgsl");
+    validate(&alife::neural::neural_shader(1, true));
+    for count in [1, 2, 20, 32] {
+        validate(&alife::neural::neural_shader(count, false));
+    }
+}
+
+fn validate(src: &str) {
     let module = match naga::front::wgsl::parse_str(src) {
         Ok(m) => m,
         Err(e) => panic!("neural.wgsl does not parse:\n{}", e.emit_to_string(src)),
