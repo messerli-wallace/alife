@@ -6,6 +6,9 @@
 //! write into which channels. Random newcomers spawn all the time. Nothing
 //! else is designed in: whatever structure appears is selected for persisting.
 
+mod chemistry;
+mod tiles;
+
 use crate::gpu::{Backend, Gpu, storage_entry, storage_init, uniform_entry};
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
@@ -54,7 +57,8 @@ const NL: usize = 3; // hidden-state slots per particle: NL * H
 const ACT: usize = 72;
 const ACT_V3: usize = 68;
 const STATS: usize = 128; // 52: inputs held (--sense-mut); 53: brain params / 16; 64..127: --div-reg genome-kind counts // 50: poops dropped this report // 36..40: think-interval histogram (1,2,4,8,16); 41..45: tempo bins; 46..49: learning-rate bins // 26: macro-mutations; 19..24: colour mode 6 genome-projection sums (centred, x256); 25: food lost to --balance
-const NBUF: usize = 32;
+const NBUF: u32 = 32;
+const FIRST_GENOME_BINDING: u32 = 9;
 const N_SRC: usize = 256;
 
 #[repr(C)]
@@ -745,6 +749,17 @@ impl Default for Cfg {
 }
 
 impl Cfg {
+    fn fraser_modes(&self) -> bool {
+        self.colour_mode == 0 && self.brain_layers == 3 && self.push_mode == 0
+            && self.crowd_share == 2 && self.waste_mode == 0 && self.think_every == 1
+    }
+
+    fn fraser_defaults(&self) -> bool {
+        self.sense_ch != 0.0 && self.noise == 0.0 && self.sense_noise == 0.0 && self.brain_cost == 0.0
+            && self.excrete == 0.0 && self.lifespan == 0 && self.gate_static == 0.0
+            && self.absorb_ctl == 1.0 && self.signed_writes == 0.0
+    }
+
     /// --poop-ch resolved: -2 = the first food channel after the suns; -1 = none (waste channels).
     pub fn dung_ch(&self) -> i32 {
         if self.poop_ch == -2 { self.sun_channels as i32 } else { self.poop_ch }
@@ -1130,6 +1145,36 @@ impl World {
     }
 }
 
+const BIN_SIDE: u64 = 64;
+
+struct SpatialOrder {
+    count: wgpu::ComputePipeline,
+    prefix: wgpu::ComputePipeline,
+    scatter: wgpu::ComputePipeline,
+    bin_offset: u64,
+    indirect: wgpu::Buffer,
+}
+
+impl SpatialOrder {
+    fn encode(&self, enc: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup, jobs: &wgpu::Buffer, slots: u32) {
+        enc.clear_buffer(jobs, self.bin_offset, None);
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("order live slots"), timestamp_writes: None,
+            });
+            pass.set_bind_group(0, bind, &[]);
+            pass.set_pipeline(&self.count);
+            pass.dispatch_workgroups(slots.div_ceil(128), 1, 1);
+            pass.set_pipeline(&self.prefix);
+            pass.dispatch_workgroups((self.indirect.size() / 12) as u32, 1, 1);
+            pass.set_pipeline(&self.scatter);
+            pass.dispatch_workgroups(slots.div_ceil(128), 1, 1);
+        }
+        let bytes = self.indirect.size();
+        enc.copy_buffer_to_buffer(jobs, jobs.size() - bytes, &self.indirect, 0, bytes);
+    }
+}
+
 pub struct Engine {
     gpu: Gpu,
     pub cfg: Cfg,
@@ -1137,6 +1182,7 @@ pub struct Engine {
     pub tick: u32,
     per_buf: u32,
     lay: Lay,
+    tiled_weights: bool,
     params: wgpu::Buffer,
     particles: wgpu::Buffer,
     hidden: wgpu::Buffer,
@@ -1148,17 +1194,26 @@ pub struct Engine {
     jobs: wgpu::Buffer,
     genomes: Vec<wgpu::Buffer>,
     bind: wgpu::BindGroup,
+    agent_binds: Vec<wgpu::BindGroup>,
+    reverse_field: wgpu::BindGroup,
+    reverse_agents: Vec<wgpu::BindGroup>,
+    swap_fields: bool,
+    sync_loaded_field: bool,
     p_seed: wgpu::ComputePipeline,
     p_field: wgpu::ComputePipeline,
+    p_channels: Option<(wgpu::ComputePipeline, u64)>,
     p_recycle: wgpu::ComputePipeline,
     /// --recycle: float index of the pool plane in the field
     recycle_off: u64,
     p_diffuse: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
+    p_fraser: Option<wgpu::ComputePipeline>,
+    fraser_defaults: bool,
     p_divide: wgpu::ComputePipeline,
     p_copy: wgpu::ComputePipeline,
     p_demand: wgpu::ComputePipeline,
+    spatial: Option<SpatialOrder>,
     p_hgt_pick: wgpu::ComputePipeline,
     p_hgt_copy: wgpu::ComputePipeline,
     p_merge_pick: wgpu::ComputePipeline,
@@ -1224,6 +1279,49 @@ pub struct Stats {
     pub kinds: f32,
 }
 
+pub fn neural_shader(nbuf: u32, segmented: bool) -> String {
+    shader_source(nbuf, segmented, false)
+}
+
+fn shader_source(nbuf: u32, segmented: bool, simd: bool) -> String {
+    let element = if simd { "array<u32, GW>" } else { "u32" };
+    let single_read = if simd { "g0[slot - agent_offset][w]" } else { "g0[(slot - agent_offset) * GW + w]" };
+    let single_write = if simd { "g0[slot][w]" } else { "g0[slot * GW + w]" };
+    let mut buffers = String::new();
+    let mut reads = String::new();
+    let mut writes = String::new();
+    for i in 0..nbuf {
+        let binding = FIRST_GENOME_BINDING + i;
+        buffers.push_str(&format!("@group(0) @binding({binding}) var<storage, read_write> g{i}: array<{element}>;\n"));
+        let arm = if i + 1 == nbuf { "default".to_string() } else { format!("case {i}u") };
+        let word = if simd { "g0[slot - agent_offset][w]".to_string() } else { format!("g{i}[o]") };
+        reads.push_str(&format!("{arm}: {{ return {word}; }}\n"));
+        writes.push_str(&format!("{arm}: {{ {word} = v; }}\n"));
+    }
+    let source = include_str!("neural.wgsl")
+        .replace("{{AGENT_LANE}}", if simd { "subgroup_invocation_id" } else { "local_invocation_index" })
+        .replace("{{CHANNEL_TOTAL}}", if simd { include_str!("channel_simd.wgsl") } else { include_str!("channel_total.wgsl") })
+        .replace("{{ONE_GBUF}}", if nbuf == 1 { "true" } else { "false" })
+        .replace("{{AGENT_OFFSET}}", if segmented { "var<immediate> agent_offset: u32;" } else { "const agent_offset: u32 = 0u;" })
+        .replace("{{SINGLE_READ}}", single_read)
+        .replace("{{SINGLE_WRITE}}", single_write)
+        .replace("{{GENOME_BUFFERS}}", &buffers)
+        .replace("{{GENOME_READ}}", &reads)
+        .replace("{{GENOME_WRITE}}", &writes);
+    if !simd {
+        return source;
+    }
+    source
+        .replace("p.sense_noise", "0.0")
+        .replace("p.noise", "0.0")
+        .replace("p.brain_cost", "0.0")
+        .replace("p.excrete", "0.0")
+        .replace("p.lifespan", "0u")
+        .replace("p.gate_static", "0.0")
+        .replace("p.absorb_ctl", "1.0")
+        .replace("p.signed_writes", "0.0")
+}
+
 impl Engine {
     pub fn new(cfg: Cfg) -> Result<Self> {
         let gpu = Gpu::new(Backend::Auto)?;
@@ -1241,8 +1339,11 @@ impl Engine {
         let gwl = lay.gw;
         let per_buf = (cap / (gwl as u64 * 4)).min(n).max(1);
         let nbuf = n.div_ceil(per_buf);
-        if nbuf > NBUF as u64 {
-            bail!("{} slots need {} genome buffers (max {NBUF}); lower --particles", n, nbuf);
+        let max_buffers = NBUF
+            .min(lim.max_storage_buffers_per_shader_stage.saturating_sub(FIRST_GENOME_BINDING - 1))
+            .min(lim.max_buffers_and_acceleration_structures_per_shader_stage.saturating_sub(FIRST_GENOME_BINDING));
+        if nbuf == 0 || nbuf > max_buffers as u64 {
+            bail!("{} slots need {} genome buffers (max {max_buffers}); adjust --particles", n, nbuf);
         }
         println!(
             "genomes: {} slots x {} B = {:.1} GB in {} buffers; field {}x{}x{}",
@@ -1255,12 +1356,13 @@ impl Engine {
             F
         );
         let mut genomes = Vec::new();
-        for b in 0..NBUF as u64 {
-            let slots = if b < nbuf { per_buf.min(n - b * per_buf) } else { 1 };
+        for b in 0..nbuf {
+            let slots = per_buf.min(n - b * per_buf);
             genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * gwl as u64 * 4));
         }
         // F channels + head count per cell; crowd_share 2 adds last tick's demand per channel
         let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
+        let channel_clear_bytes = cells * (F as u64 + 1 + extra) * 4;
         // predation: per square, the energy held there and the bite demand
         let extra = extra + if cfg.predation > 0.0 { 2 } else { 0 };
         // kin-aware predation: biters' summed marker (2) and energy-weighted marker (2)
@@ -1294,7 +1396,35 @@ impl Engine {
         let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 };
         let free_off = jobs_base;
         let jobs_words = if cfg.div_free != 0.0 { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
-        let jobs = storage_init(device, queue, "jobs", &[], jobs_words * 4);
+        let segmented = nbuf > 1
+            && device.features().contains(wgpu::Features::IMMEDIATES)
+            && lim.max_immediate_size >= 4
+            && std::env::var("ALIFE_SEGMENTED_AGENTS").as_deref() != Ok("0");
+        let random_inputs = segmented && lay.h == H && cfg.init_w == 1.0
+            && (jobs_words + n) * 4 <= lim.max_storage_buffer_binding_size as u64
+            && gpu.adapter.get_info().name == "Apple M5 Max"
+            && std::env::var("ALIFE_RANDOM_INPUTS").as_deref() != Ok("0");
+        let tiled_weights = segmented && lay.h == H && cfg.plast == 0.0
+            && gpu.adapter.get_info().name == "Apple M5 Max"
+            && std::env::var("ALIFE_TILE_WEIGHTS").as_deref() != Ok("0");
+        if tiled_weights { log::info!("agents: tiled deep and output weights"); }
+        let key_words = if random_inputs { n } else { 0 };
+        let slot_start = jobs_words + key_words;
+        let bin_words = nbuf * BIN_SIDE * BIN_SIDE;
+        let job_limit = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) / 4;
+        let mark_slots = tiled_weights && cfg.n_init < cfg.n_max / 2
+            && cfg.tempo == 0.0 && cfg.div_free == 0.0
+            && slot_start + n + bin_words + n + 3 * nbuf <= job_limit
+            && std::env::var("ALIFE_SLOT_MARKS").as_deref() != Ok("0");
+        let bin_start = slot_start + if mark_slots { n } else { 0 };
+        let live_start = bin_start + bin_words;
+        let sorted_words = live_start + n + 3 * nbuf;
+        let sort_slots = segmented && gpu.adapter.get_info().backend == wgpu::Backend::Metal
+            && sorted_words <= job_limit
+            && n.div_ceil(128) <= lim.max_compute_workgroups_per_dimension as u64
+            && std::env::var("ALIFE_SPATIAL_ORDER").as_deref() != Ok("0");
+        let words = if sort_slots { sorted_words } else { slot_start };
+        let jobs = storage_init(device, queue, "jobs", &[], words * 4);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("neural-params"),
             size: std::mem::size_of::<Params>() as u64,
@@ -1304,7 +1434,7 @@ impl Engine {
 
         let vis = wgpu::ShaderStages::COMPUTE;
         let mut entries = vec![uniform_entry(0, vis)];
-        for b in 1..(17 + NBUF as u32 - 8) {
+        for b in 1..(FIRST_GENOME_BINDING + nbuf as u32) {
             entries.push(storage_entry(b, b == 4, vis));
         }
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("neural"), entries: &entries });
@@ -1317,32 +1447,39 @@ impl Engine {
             wgpu::BindGroupEntry { binding: 5, resource: field_next.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 6, resource: delta.as_entire_binding() },
             wgpu::BindGroupEntry { binding: 7, resource: stats.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 8, resource: jobs.as_entire_binding() },
         ];
         for (b, g) in genomes.iter().enumerate() {
-            // buffers 0-7 at bindings 8-15, the rest after jobs (16): 17..
-            let bi = if b < 8 { 8 + b as u32 } else { 9 + b as u32 };
+            let bi = FIRST_GENOME_BINDING + b as u32;
             be.push(wgpu::BindGroupEntry { binding: bi, resource: g.as_entire_binding() });
         }
-        be.push(wgpu::BindGroupEntry { binding: 16, resource: jobs.as_entire_binding() });
         let bind = device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("neural"), layout: &layout, entries: &be });
+        let mut reversed = be.clone();
+        reversed[4].resource = field_next.as_entire_binding();
+        reversed[5].resource = field.as_entire_binding();
+        let reverse_field = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("reverse field"), layout: &layout, entries: &reversed,
+        });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("neural"),
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
         // brain width: the shader derives every genome offset from H
-        let src = include_str!("neural.wgsl").replacen("const H: u32 = 32u;", &format!("const H: u32 = {}u;", lay.h), 1);
         let want = cfg.coop == 1 || (cfg.coop == 2 && lay.h > 32);
         let coop = want && gpu.subgroup32;
         if want && !coop {
             eprintln!("--coop: this GPU has no 32-wide subgroups; using the per-lane brain");
         }
-        let src = if coop {
-            src.replacen("fn lane_sum(v: f32) -> f32 { return v; }", "fn lane_sum(v: f32) -> f32 { return subgroupAdd(v); }", 1)
-        } else {
-            src
+        let make_source = |count, segmented, simd| {
+            let src = shader_source(count, segmented, simd).replacen("const H: u32 = 32u;", &format!("const H: u32 = {}u;", lay.h), 1);
+            if coop {
+                src.replacen("fn lane_sum(v: f32) -> f32 { return v; }", "fn lane_sum(v: f32) -> f32 { return subgroupAdd(v); }", 1)
+            } else {
+                src
+            }
         };
-        let module = gpu.shader("neural", &src);
+        let module = gpu.shader("neural", &make_source(nbuf as u32, false, false));
         // Pipeline constants: features compiled in only when on, so runs without them keep their
         // exact old arithmetic.
         let consts: Vec<(&str, f64)> = vec![
@@ -1410,6 +1547,12 @@ impl Engine {
             ("BIOME", cfg.biome as f64),
             ("BIOME_K", cfg.biome_k.round().max(1.0) as f64),
             ("POOP_CH", cfg.dung_ch().min(F as i32 - 1) as f64),
+            ("BIN_SIDE", BIN_SIDE as f64),
+            ("SLOT_START", if sort_slots && mark_slots { slot_start as f64 } else { 0.0 }),
+            ("BIN_START", bin_start as f64),
+            ("LIVE_START", if sort_slots { live_start as f64 } else { 0.0 }),
+            ("TILE_WEIGHTS", tiled_weights as u32 as f64),
+            ("RANDOM_KEYS", if random_inputs { jobs_words as f64 } else { 0.0 }),
             ("GUT_OFF", (n * (ACT as u64 + 8)) as f64),
             ("CULL", cfg.cull as f64),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
@@ -1492,8 +1635,6 @@ impl Engine {
             ("DIV_REG", cfg.div_reg as f64),
             ("DIV_REG_W", cfg.div_reg_w as f64),
             ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
-            // all genomes in one buffer: gw()/gw_set() skip the buffer switch and division
-            ("ONE_GBUF", if nbuf == 1 { 1.0 } else { 0.0 }),
         ];
         let mk = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1507,13 +1648,94 @@ impl Engine {
         };
         let p_seed = mk("seed_pass");
         let p_field = mk("field_step");
+        let p_channels = (cfg.recycle == 0.0
+            && gpu.adapter.get_info().backend == wgpu::Backend::Metal
+            && std::env::var("ALIFE_FIELD_CHANNELS").as_deref() != Ok("0"))
+            .then(|| (mk("field_channels"), channel_clear_bytes));
+        let spatial = sort_slots.then(|| {
+            log::info!("agents: spatial order with indirect dispatch");
+            SpatialOrder {
+                count: mk("count_live"),
+                prefix: mk("prefix_live"),
+                scatter: mk("order_live"),
+                bin_offset: bin_start * 4,
+                indirect: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("live dispatch sizes"),
+                    size: 12 * nbuf,
+                    usage: wgpu::BufferUsages::INDIRECT | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            }
+        });
         let p_recycle = mk(if cfg.recycle_regions > 1 { "recycle_step_reg" } else { "recycle_step" });
         let p_diffuse = mk("field_diffuse");
         let p_spawn = mk("spawn");
-        let p_agents = mk("agents");
+        let mut agent_binds = Vec::new();
+        let mut reverse_agents = Vec::new();
+        let swap_fields = cfg.recycle == 0.0
+            && gpu.adapter.get_info().backend == wgpu::Backend::Metal
+            && std::env::var("ALIFE_SWAP_FIELDS").as_deref() != Ok("0");
+        let fraser_defaults = cfg.fraser_defaults() && tiled_weights
+            && device.features().contains(crate::gpu::SIMD_FEATURES)
+            && std::env::var("ALIFE_SIMD_TOTAL").as_deref() != Ok("0");
+        let (p_agents, p_demand, p_fraser) = if segmented {
+            if random_inputs { log::info!("agents: regenerate random input weights"); }
+            log::info!("agents: one dispatch per genome buffer ({nbuf})");
+            let first = FIRST_GENOME_BINDING as usize;
+            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("agents"), entries: &entries[..=first],
+            });
+            be.truncate(first + 1);
+            reversed.truncate(first + 1);
+            for g in &genomes {
+                be[first].resource = g.as_entire_binding();
+                if swap_fields {
+                    reversed[first].resource = g.as_entire_binding();
+                    reverse_agents.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("reverse agents"), layout: &layout, entries: &reversed,
+                    }));
+                }
+                agent_binds.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("agents"), layout: &layout, entries: &be,
+                }));
+            }
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("agents"), bind_group_layouts: &[Some(&layout)], immediate_size: 4,
+            });
+            let module = gpu.shader("agents", &make_source(1, true, false));
+            let per_genome = |module: &wgpu::ShaderModule, name: &str, constants: &[(&str, f64)]| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(name),
+                layout: Some(&layout),
+                module,
+                entry_point: Some(name),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    zero_initialize_workgroup_memory: false,
+                },
+                cache: None,
+            });
+            let p_fraser = (cfg.fraser_modes()
+                && gpu.adapter.get_info().name == "Apple M5 Max"
+                && std::env::var("ALIFE_FRASER_MODES").as_deref() != Ok("0"))
+                .then(|| {
+                    let mut modes = consts.clone();
+                    modes.push(("FRASER_MODES", 1.0));
+                    if fraser_defaults {
+                        let shader = gpu.shader("simd agents", &make_source(1, true, true));
+                        let pipeline = per_genome(&shader, "agents", &modes);
+                        if pipeline.get_subgroup_size() == Some(32) {
+                            log::info!("agents: 32-lane channel reduction");
+                            return pipeline;
+                        }
+                    }
+                    per_genome(&module, "agents", &modes)
+                });
+            (per_genome(&module, "agents", &consts), per_genome(&module, "demand", &consts), p_fraser)
+        } else {
+            (mk("agents"), mk("demand"), None)
+        };
         let p_divide = mk("divide");
         let p_copy = mk("divide_copy");
-        let p_demand = mk("demand");
         let p_hgt_pick = mk("hgt_pick");
         let p_hgt_copy = mk("hgt_copy");
         let p_merge_pick = mk("merge_pick");
@@ -1527,6 +1749,7 @@ impl Engine {
             tick: 0,
             per_buf: per_buf as u32,
             lay,
+            tiled_weights,
             params,
             particles,
             hidden,
@@ -1538,16 +1761,25 @@ impl Engine {
             jobs,
             genomes,
             bind,
+            agent_binds,
+            reverse_field,
+            reverse_agents,
+            swap_fields,
+            sync_loaded_field: false,
             p_seed,
             p_field,
+            p_channels,
             p_recycle,
             recycle_off,
             p_diffuse,
             p_spawn,
             p_agents,
+            p_fraser,
+            fraser_defaults,
             p_divide,
             p_copy,
             p_demand,
+            spatial,
             p_hgt_pick,
             p_hgt_copy,
             p_merge_pick,
@@ -1559,6 +1791,7 @@ impl Engine {
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
+            eng.sync_loaded_field = true;
             // a checkpoint from a run without --recycle has no pool yet: start it full
             if eng.cfg.recycle > 0.0 && eng.pool()[0] == 0.0 {
                 eng.init_pool();
@@ -1707,12 +1940,18 @@ impl Engine {
             let mut pass = enc.begin_compute_pass(&Default::default());
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.p_seed);
-            pass.dispatch_workgroups(self.cfg.n_init.min(self.cfg.n_max).div_ceil(64), 1, 1);
+            let founders = self.cfg.n_init.min(self.cfg.n_max);
+            pass.dispatch_workgroups(founders.min(65535), founders.div_ceil(65535), 1);
         }
         queue.submit([enc.finish()]);
         // Let the sunlight build up before anyone eats: a few hundred field-only ticks.
-        for _ in 0..300 {
-            self.field_only();
+        for _ in 0..15 {
+            let mut enc = self.gpu.device.create_command_encoder(&Default::default());
+            for _ in 0..10 {
+                self.field_only(&mut enc, &self.bind);
+                self.field_only(&mut enc, &self.reverse_field);
+            }
+            queue.submit([enc.finish()]);
         }
     }
 
@@ -1753,15 +1992,13 @@ impl Engine {
         [v[0], v[1], v[2], v[3]]
     }
 
-    fn field_only(&mut self) {
+    fn field_only(&self, enc: &mut wgpu::CommandEncoder, bind: &wgpu::BindGroup) {
         let cells = self.cfg.res * self.cfg.res;
-        self.gpu.queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&self.params(self.tick)));
-        let mut enc = self.gpu.device.create_command_encoder(&Default::default());
         // --recycle sums this tick's removals and payouts in stats
         enc.clear_buffer(&self.stats, 0, None);
         {
             let mut pass = enc.begin_compute_pass(&Default::default());
-            pass.set_bind_group(0, &self.bind, &[]);
+            pass.set_bind_group(0, bind, &[]);
             pass.set_pipeline(&self.p_field);
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             if self.cfg.recycle > 0.0 {
@@ -1769,15 +2006,45 @@ impl Engine {
                 pass.dispatch_workgroups(1, 1, 1);
             }
         }
-        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, self.field.size());
-        self.gpu.queue.submit([enc.finish()]);
+    }
+
+    fn dispatch_agents(&self, pass: &mut wgpu::ComputePass<'_>, pipeline: &wgpu::ComputePipeline) {
+        pass.set_pipeline(pipeline);
+        if self.agent_binds.is_empty() {
+            pass.set_bind_group(0, &self.bind, &[]);
+            pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+        } else {
+            for (index, bind) in self.agent_binds.iter().enumerate() {
+                let offset = index as u32 * self.per_buf;
+                let count = self.per_buf.min(self.cfg.n_max - offset);
+                pass.set_bind_group(0, bind, &[]);
+                pass.set_immediates(0, bytemuck::bytes_of(&offset));
+                if let Some(order) = &self.spatial {
+                    pass.dispatch_workgroups_indirect(&order.indirect, index as u64 * 12);
+                } else {
+                    pass.dispatch_workgroups(count.min(65535), count.div_ceil(65535), 1);
+                }
+            }
+        }
+    }
+
+    fn advance_field(&mut self, enc: &mut wgpu::CommandEncoder) {
+        if self.swap_fields && !self.sync_loaded_field {
+            std::mem::swap(&mut self.field, &mut self.field_next);
+            std::mem::swap(&mut self.bind, &mut self.reverse_field);
+            std::mem::swap(&mut self.agent_binds, &mut self.reverse_agents);
+        } else {
+            enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, self.field.size());
+            self.sync_loaded_field = false;
+        }
     }
 
     /// One tick's commands. With a query set, pass k writes timestamps 2k (start) and 2k+1 (end):
     /// 0 field, 1 spawn, 2 agents, 3 divide, 4 genome copies.
-    fn encode_tick(&self, enc: &mut wgpu::CommandEncoder, qs: Option<&wgpu::QuerySet>) {
+    fn encode_tick(&mut self, enc: &mut wgpu::CommandEncoder, qs: Option<&wgpu::QuerySet>) {
         let cells = self.cfg.res * self.cfg.res;
-        let fbytes = self.field.size(); // channels, head count and (crowd_share 2) demand
+        let channels = self.p_channels.as_ref().filter(|_| self.tick != 0);
+        let cleared = channels.map_or(0, |(_, bytes)| *bytes);
         let desc = |k: u32| wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: qs.map(|q| wgpu::ComputePassTimestampWrites {
@@ -1800,14 +2067,14 @@ impl Engine {
         {
             let mut pass = enc.begin_compute_pass(&desc(0));
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_pipeline(&self.p_field);
+            pass.set_pipeline(channels.map_or(&self.p_field, |(pipeline, _)| pipeline));
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             if self.cfg.recycle > 0.0 {
                 pass.set_pipeline(&self.p_recycle);
                 pass.dispatch_workgroups(1, 1, 1);
             }
         }
-        enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+        self.advance_field(enc);
         for _ in 0..self.cfg.field_substeps {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
@@ -1815,9 +2082,11 @@ impl Engine {
                 pass.set_pipeline(&self.p_diffuse);
                 pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             }
-            enc.copy_buffer_to_buffer(&self.field_next, 0, &self.field, 0, fbytes);
+            self.advance_field(enc);
         }
-        enc.clear_buffer(&self.delta, 0, None);
+        if cleared < self.delta.size() {
+            enc.clear_buffer(&self.delta, cleared, None);
+        }
         if self.cfg.spawn_n > 0 {
             let mut pass = enc.begin_compute_pass(&desc(1));
             pass.set_bind_group(0, &self.bind, &[]);
@@ -1825,21 +2094,22 @@ impl Engine {
             // one workgroup per spawn attempt
             pass.dispatch_workgroups(self.cfg.spawn_n, 1, 1);
         }
+        if let Some(order) = &self.spatial {
+            order.encode(enc, &self.bind, &self.jobs, self.cfg.n_max);
+        }
         {
             if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
                 // field-only competition / predation: register this tick's demand before anyone absorbs
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_demand);
-                pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+                self.dispatch_agents(&mut pass, &self.p_demand);
             }
         }
         {
             let mut pass = enc.begin_compute_pass(&desc(2));
-            pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_pipeline(&self.p_agents);
-            // One workgroup per slot (the shader's index is y * 65535 + x).
-            pass.dispatch_workgroups(self.cfg.n_max.min(65535), self.cfg.n_max.div_ceil(65535), 1);
+            let agents = self.p_fraser.as_ref().filter(|_| {
+                self.cfg.fraser_modes() && (!self.fraser_defaults || self.cfg.fraser_defaults())
+            }).unwrap_or(&self.p_agents);
+            self.dispatch_agents(&mut pass, agents);
         }
         if self.cfg.div_free != 0.0 {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("free_collect"), timestamp_writes: None });
@@ -1885,7 +2155,7 @@ impl Engine {
         self.step(n);
         let _ = self.gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
         let wall = t0.elapsed().as_secs_f64() * 1e3 / n as f64;
-        let device = &self.gpu.device;
+        let device = self.gpu.device.clone();
         if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             return format!("profile: {wall:.3} ms/tick wall ({:.0} t/s); no GPU timestamps on this device", 1e3 / wall);
         }
@@ -1945,8 +2215,8 @@ impl Engine {
     }
 
     pub fn step(&mut self, n: u32) {
-        let device = &self.gpu.device;
-        let queue = &self.gpu.queue;
+        let device = self.gpu.device.clone();
+        let queue = self.gpu.queue.clone();
         let mut pending: Option<wgpu::SubmissionIndex> = None;
         for t in 0..n {
             self.tick += 1;
@@ -1999,6 +2269,9 @@ impl Engine {
     fn read(&self, buf: &wgpu::Buffer) -> Vec<u8> {
         // Large buffers come back in 256 MB pieces.
         let size = buf.size();
+        if size <= 256 << 20 {
+            return self.read_at(buf, 0, size);
+        }
         let mut out = Vec::with_capacity(size as usize);
         let mut off = 0;
         while off < size {
@@ -2081,7 +2354,10 @@ impl Engine {
 
     /// Brain activity: mean |hidden unit| per layer over live cells, and the share of units near zero (<0.05).
     pub fn brain_activity(&self, parts: &[Particle]) -> Vec<(f32, f32)> {
-        let hid: Vec<f32> = bytemuck::cast_slice(&self.read(&self.hidden)).to_vec();
+        self.brain_activity_from(parts, bytemuck::cast_slice(&self.read(&self.hidden)))
+    }
+
+    fn brain_activity_from(&self, parts: &[Particle], hid: &[f32]) -> Vec<(f32, f32)> {
         let h = self.lay.h as usize;
         let nl = NL as usize;
         (0..nl)
@@ -2107,7 +2383,10 @@ impl Engine {
 
     /// Per-cell RNN activity spread: p10/p50/p90 of cell mean |h|, plus mean |h| for slow vs fast cells.
     pub fn brain_spread(&self, parts: &[Particle]) -> (f32, f32, f32, f32, f32) {
-        let hid: Vec<f32> = bytemuck::cast_slice(&self.read(&self.hidden)).to_vec();
+        self.brain_spread_from(parts, bytemuck::cast_slice(&self.read(&self.hidden)))
+    }
+
+    fn brain_spread_from(&self, parts: &[Particle], hid: &[f32]) -> (f32, f32, f32, f32, f32) {
         let h = self.lay.h as usize;
         let nl = NL as usize;
         let bl = (self.cfg.brain_layers as usize).clamp(1, nl);
@@ -2122,8 +2401,8 @@ impl Engine {
         if spds.is_empty() {
             return (0.0, 0.0, 0.0, 0.0, 0.0);
         }
-        spds.sort_by(|a, b| a.total_cmp(b));
-        let med_spd = spds[spds.len() / 2];
+        let midpoint = spds.len() / 2;
+        let med_spd = *spds.select_nth_unstable_by(midpoint, f32::total_cmp).1;
         for (i, p) in parts.iter().enumerate() {
             if p.alive == 0 {
                 continue;
@@ -2145,12 +2424,11 @@ impl Engine {
                 fast_n += 1;
             }
         }
-        vals.sort_by(|a, b| a.total_cmp(b));
         let n = vals.len();
+        let [p10, p50, p90] = [n / 10, n / 2, n * 9 / 10]
+            .map(|rank| *vals.select_nth_unstable_by(rank, f32::total_cmp).1);
         (
-            vals[n / 10],
-            vals[n / 2],
-            vals[(n * 9) / 10],
+            p10, p50, p90,
             (slow_s / slow_n.max(1) as f64) as f32,
             (fast_s / fast_n.max(1) as f64) as f32,
         )
@@ -2206,6 +2484,7 @@ impl Engine {
         f.write_all(&self.read_at(&self.act, 0, self.cfg.n_max as u64 * ACT as u64 * 4))?;
         f.write_all(&self.read(&self.field))?;
         let per = self.per_buf as usize;
+        let mut row = vec![0u8; gwl * 4];
         for (b, g) in self.genomes.iter().enumerate() {
             let lo = b * per;
             if lo >= parts.len() {
@@ -2218,7 +2497,13 @@ impl Engine {
             let raw = self.read_at(g, 0, ((hi - lo) * gwl * 4) as u64);
             for s in lo..hi {
                 if parts[s].alive != 0 {
-                    f.write_all(&raw[(s - lo) * gwl * 4..(s - lo + 1) * gwl * 4])?;
+                    let genome = &raw[(s - lo) * gwl * 4..(s - lo + 1) * gwl * 4];
+                    if self.tiled_weights {
+                        self.lay.unpack_weights(genome, &mut row);
+                        f.write_all(&row)?;
+                    } else {
+                        f.write_all(genome)?;
+                    }
                 }
             }
         }
@@ -2329,10 +2614,17 @@ impl Engine {
         }
         let per = self.per_buf as usize;
         let mut row = vec![0u8; gwl * 4];
+        let mut packed = vec![0u8; gwl * 4];
         for (s, p) in parts.iter().enumerate() {
             if p.alive != 0 {
                 f.read_exact(&mut row[..stored * 4])?;
-                q.write_buffer(&self.genomes[s / per], ((s % per) * gwl * 4) as u64, &row);
+                let genome = if self.tiled_weights {
+                    self.lay.pack_weights(&row, &mut packed);
+                    &packed
+                } else {
+                    &row
+                };
+                q.write_buffer(&self.genomes[s / per], ((s % per) * gwl * 4) as u64, genome);
             }
         }
         Ok(())
@@ -2470,7 +2762,7 @@ impl Engine {
     /// typical spread inside one body are merged (centroid linkage). Reports the number of types
     /// holding >= 5% of the cells in bodies, the effective number exp(entropy), and the largest types.
     pub fn types_line(&self, parts: &[Particle], g: &Groups) -> String {
-        const D: usize = 64;
+        use chemistry::{D, T, dist};
         const PER: usize = 80;
         let nb = g.bodies.len();
         if nb == 0 {
@@ -2514,31 +2806,11 @@ impl Engine {
             }
             f
         };
-        let dist = |a: &[f32; D], b: &[f32; D]| a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum::<f32>().sqrt();
         // 1. Cell chemistries -> chemistry types. Leader clustering (radius T/2), then centroid
         //    linkage of the leaders up to distance T. T is absolute: kin inside one lineage sit
         //    ~0.2-0.5 apart, unrelated lineages ~2.
-        const T: f32 = 1.0;
         let fs: Vec<[f32; D]> = (0..slots.len()).map(feat).collect();
-        let mut cen: Vec<([f32; D], f32)> = Vec::new();
-        let mut of = vec![0usize; fs.len()];
-        for (i, f) in fs.iter().enumerate() {
-            let near = cen.iter().enumerate().map(|(k, c)| (dist(f, &c.0), k)).min_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
-            match near {
-                Some((d, k)) if d < 0.5 * T => {
-                    let c = &mut cen[k];
-                    c.1 += 1.0;
-                    for d in 0..D {
-                        c.0[d] += (f[d] - c.0[d]) / c.1;
-                    }
-                    of[i] = k;
-                }
-                _ => {
-                    of[i] = cen.len();
-                    cen.push((*f, 1.0));
-                }
-            }
-        }
+        let (mut cen, of) = chemistry::leaders(&fs);
         // merge leaders: root[k] = chemistry type of leader k
         // (guard O(K^3) linkage when early random soup produces >300 unique leaders)
         let mut root: Vec<usize> = (0..cen.len()).collect();
@@ -2571,7 +2843,11 @@ impl Engine {
             }
             live.swap_remove(best.2);
         }
-        let ty: Vec<usize> = of.iter().map(|&k| live.iter().position(|&l| l == root[k]).unwrap()).collect();
+        let mut type_index = vec![0usize; cen.len()];
+        for (index, &leader) in live.iter().enumerate() {
+            type_index[leader] = index;
+        }
+        let ty: Vec<usize> = of.iter().map(|&k| type_index[root[k]]).collect();
         let nt = live.len();
         // chemistry types weighted by the cells they stand for (each sample = its body's size / samples)
         let mut tw = vec![0f32; nt];
@@ -3559,8 +3835,10 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 };
                 println!("  ledger: cells {:.1}  field {:.1}  pool {:.1}  total {:.1}  negative field {:.1}{}", ce, fe, pl[0], ce + fe + pl[0] as f64, neg,
                     if cfg.recycle > 0.0 { format!("  | sun payout k {:.3}, decayed {:.1}/tick, paid {:.1}/tick{fix}", pl[1], pl[2], pl[3]) } else { String::new() });
-                let ba = eng.brain_activity(&parts);
-                let (p10, p50, p90, s_h, f_h) = eng.brain_spread(&parts);
+                let hidden = eng.read(&eng.hidden);
+                let hid = bytemuck::cast_slice(&hidden);
+                let ba = eng.brain_activity_from(&parts, hid);
+                let (p10, p50, p90, s_h, f_h) = eng.brain_spread_from(&parts, hid);
                 println!("  brain: {}  | cell|h| p10/50/90 {p10:.2}/{p50:.2}/{p90:.2} (slow {s_h:.2} vs fast {f_h:.2})", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));
             }
             {
