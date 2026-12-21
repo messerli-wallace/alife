@@ -318,6 +318,9 @@ def stats(log):
     os_ = re.findall(r"^\s*on-sun ([\d.]+)%", log, re.M)
     if os_:  # share of cells standing on a food patch (the OG "cells" were patch-filling colonies: ~77%)
         tad["on_sun"] = float(os_[-1])
+    lk = re.findall(r"ledger: .*total ([-\d.]+) .*pool corrected by ([-+][\d.]+)", log)
+    if lk:  # energy made from nothing since the last report, as a share of the budget (slow rounding losses are fine)
+        tad["leak"] = max(-float(lk[-1][1]), 0.0) / max(float(lk[-1][0]) + float(lk[-1][1]), 1.0)
     sl = re.findall(r"^slosh ([\d.]+) rods (\d+)(?: cells ([\d.]+)% width ([\d.]+) cross ([\d.]+)/64t swing ([\d.]+) widths smooth ([-+\d.]+))?", log, re.M)
     if sl:  # cross-body slosh inside thick rods (what the user pointed at in Fraser's clip); it outranks per-cell
         s = sl[-1]  # jitter, which on its own gave shaking piles, not the sliding strands
@@ -327,11 +330,19 @@ def stats(log):
     return {"pop": pops[-1] if pops else 0, **dict(zip(["groups", "mean", "largest", "in_groups", "pol", "swimmers", "comets"], last)), **tad}
 
 
+def blockiness(im):
+    import numpy as np
+    b = (np.asarray(im, float) / 255).reshape(8, 28, 8, 28, 3).mean((1, 3))
+    return float(np.sqrt(b.var((0, 1)).sum()))
+
+
 def evaluate(clip, mp4, st):
     fr = frames_of(mp4)
     if len(fr) < 6:
         return None
     lum = [sum(im.convert("L").getdata()) / (224 * 224 * 255) for im in fr]
+    if FIXED.get("strict-energy") and st.get("leak", 0.0) > 0.25:
+        return None  # living on energy from nothing
     if st["pop"] < 300 or lum[-1] < 0.01:
         return None  # dead or empty
     Z = clip.img(fr)
@@ -357,7 +368,10 @@ def evaluate(clip, mp4, st):
     score += OSC_W * st.get("beat", 0.0) * (0.3 + 0.7 * min(1.0, st.get("swimmers", 0) / 20.0))
     # --selfmade: bodies the cells build themselves, off the food patches, in groups (not a scattered gas)
     if SELF_W > 0 and "on_sun" in st:
-        score += SELF_W * (1.0 - st["on_sun"] / 100.0) * min(1.0, st.get("in_groups", 0) / 40.0)
+        # and patchy at body scale: spread of the mean colour of 28 px blocks (even carpets 0.03-0.07, ringed cells
+        # 0.11-0.26, most Fraser light frames 0.09-0.25), or a carpet of dots would collect the whole bonus
+        patch = sum(blockiness(im) for im in fr[len(fr) // 2:]) / len(fr[len(fr) // 2:])
+        score += SELF_W * (1.0 - st["on_sun"] / 100.0) * min(1.0, st.get("in_groups", 0) / 40.0) * min(1.0, max(0.0, (patch - 0.05) / 0.08))
     return {"z": unit([sum(c) / len(late) for c in zip(*late)]), "oe": round(oe, 4), "score": round(score, 4), "beat": st.get("beat", 0.0),
             "oe_late": round(oe_late, 4), "body": round(body, 4), "tgt": round(tgt, 4)}
 
@@ -627,6 +641,9 @@ def main():
     ap.add_argument("--slots", type=int, default=0,
                     help="cell slots (n-max and particles) in every world; worlds sit at the 24k default cap while "
                          "still well fed, and 4-8x the slots grows dense bodies and tissue")
+    ap.add_argument("--conserved", action="store_true",
+                    help="no free energy: cells compete only through the field (crowd-share 2, strict-energy 1), the energy "
+                         "budget and a world-wide background light are searched, and worlds that leak are dropped")
     ap.add_argument("--render", type=int, default=-1,
                     help="engine render mode for every world (1 = pale 'tissue' like Fraser's light videos), so the "
                          "likeness target is compared in the same look")
@@ -687,6 +704,14 @@ def main():
         PARAMS = [q for q in PARAMS if q[0] != "nn-motor"]
         FIXED["nn-motor"] = 0
         SEEDS = [{k: v for k, v in s.items() if k != "nn-motor"} for s in SEEDS]
+    if a.conserved:
+        # 8x-density worlds under crowd-share 1 made up to 1000x their energy budget by overdraw (Dec 21)
+        FIXED.update({"crowd-share": 2, "strict-energy": 1})
+        FIXED.pop("sun-base", None)
+        PARAMS = [("recycle", 0.3, 12.0, True, False) if q[0] == "recycle" else q for q in PARAMS]
+        PARAMS = PARAMS + [("sun-base", 0.0001, 0.05, True, False)]
+        SNAP_ZERO["sun-base"] = 0.0003
+        SEEDS = [{**s, "recycle": r, "sun-base": b} for s in SEEDS for r, b in ((3.0, 0.0), (1.5, 0.004), (4.0, 0.0138))]
     TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
