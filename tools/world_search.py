@@ -15,7 +15,7 @@ Workers are slots on GPUs: `local:N` runs N worlds at once on this machine's GPU
 once on a remote box (ALIFE_ADAPTER=ADAPTER picks the GPU there; the remote needs a built alife at --remote-exe).
 
   python tools/world_search.py --gpus local:3 --hours 6
-  python tools/world_search.py --gpus local:3,ssh:mybox:04:00:3 --remote-exe '~/alife/target/release/alife'
+  python tools/world_search.py --gpus local:3,ssh:mybox:04:00:3 --remote-exe '~/alife/bin/alife'
   python tools/world_search.py --sheet        # redraw archive.jpg / recent.jpg only
 """
 import argparse, json, math, os, random, re, shlex, subprocess, sys, threading, time
@@ -595,7 +595,7 @@ def main():
     ap.add_argument("--res", type=int, default=RES, help="world size; cell counts scale with the area")
     ap.add_argument("--out", default=str(OUT))
     ap.add_argument("--exe", default=str(EXE))
-    ap.add_argument("--remote-exe", default="~/alife/target/release/alife")
+    ap.add_argument("--remote-exe", default="~/alife/bin/alife")  # symlink kept by ~/alife-update.sh
     ap.add_argument("--remote-dir", default="alife/wsearch")
     ap.add_argument("--sheet", action="store_true")
     ap.add_argument("--physics", action="store_true", help="also mutate the physics (PHYS)")
