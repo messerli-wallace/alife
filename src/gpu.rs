@@ -3,6 +3,9 @@
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 
+pub(crate) const SIMD_FEATURES: wgpu::Features =
+    wgpu::Features::SUBGROUP.union(wgpu::Features::COMPUTE_PIPELINE_SUBGROUP_SIZE);
+
 pub struct Gpu {
     pub instance: wgpu::Instance,
     pub adapter: wgpu::Adapter,
@@ -35,6 +38,7 @@ impl Backend {
     fn flags(self) -> wgpu::Backends {
         match self {
             // Vulkan is the strongest compute path on RDNA and on the T4 boxes.
+            Backend::Auto if cfg!(target_os = "macos") => wgpu::Backends::METAL,
             Backend::Auto | Backend::Vulkan => wgpu::Backends::VULKAN,
             Backend::Dx12 => wgpu::Backends::DX12,
         }
@@ -84,11 +88,17 @@ impl Gpu {
         // fall back to f32 otherwise.
         let use_f16 = available.contains(wgpu::Features::SHADER_F16);
         let mut features = wgpu::Features::empty();
+        if info.backend == wgpu::Backend::Metal && available.contains(wgpu::Features::IMMEDIATES) {
+            features |= wgpu::Features::IMMEDIATES;
+        }
         if use_f16 {
             features |= wgpu::Features::SHADER_F16;
         }
         log::info!("shader-f16: {use_f16}");
         let subgroup32 = available.contains(wgpu::Features::SUBGROUP) && info.subgroup_min_size >= 32;
+        if info.name == "Apple M5 Max" && available.contains(SIMD_FEATURES) {
+            features |= SIMD_FEATURES;
+        }
         if subgroup32 {
             features |= wgpu::Features::SUBGROUP;
         }
