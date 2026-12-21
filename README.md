@@ -52,6 +52,8 @@ world and keeps the camera centered on the middle of the field.
 - `--center x,y` uses field coordinates measured from the top left. Add `--pan dx,dy`
   for a linear move centered there, with total displacement in field units. Omit
   both to keep automatic tracking. On a 1024 × 1024 field the midpoint is `512,512`.
+- For a world with periodic boundaries, pass `--wrap 1` to the renderer to follow
+  particles and the field across the seam. Otherwise the camera stays inside the field.
 - `--film-size N` enables a caption-free shot with fixed field gain, thinner
   Voronoi edges, Lanczos downsampling, BT.709 color and MP4 fast start. N must be
   even and no greater than `--size`. Lower both sizes or the thread count to save RAM.
