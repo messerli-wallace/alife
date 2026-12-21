@@ -13,10 +13,18 @@ as he described it and [`docs/fraser-emergence.md`](docs/fraser-emergence.md) fo
 ## Requirements
 
 - Rust (stable, edition 2024): <https://rustup.rs>
-- A GPU with Vulkan (Linux) or Vulkan/DX12 (Windows). Tested on AMD (Radeon AI PRO R9700) and NVIDIA (Tesla T4).
+- A GPU with Metal (macOS), Vulkan (Linux) or Vulkan/DX12 (Windows). Tested on Apple M5 Max, AMD Radeon AI PRO R9700 and NVIDIA Tesla T4.
 - `ffmpeg` on `PATH` for videos, or set `ALIFE_FFMPEG` to its full path.
 
 ## Build and run
+
+On macOS, install the Xcode Command Line Tools and, if needed, run `brew install rust ffmpeg`.
+The default backend selects Metal automatically. For a quick GPU check after building, run
+`./target/release/alife neural --fraser 1 --res 64 --particles 4096 --n-init 512 --ticks 10`.
+Look for a positive population and no GPU validation errors. If the device cannot bind enough
+genome buffers, reduce `--particles`. The optional cooperative brain falls back to per-lane
+execution on devices that do not guarantee 32-wide subgroups.
+See [Metal benchmarks](docs/metal-benchmark.md) for timings and commands from 250K to 3M cells.
 
 ```sh
 cargo build --release

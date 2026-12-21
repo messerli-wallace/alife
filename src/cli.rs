@@ -14,7 +14,7 @@ OPTIONS:
   --genomes N          Genome pool size (default: one slot per particle)
   --substeps N         Sim ticks per displayed frame (default 1)
   --seed N             RNG seed (u32)
-  --backend NAME       auto | vulkan | dx12   (default auto = vulkan)
+  --backend NAME       auto | vulkan | dx12   (auto uses Metal on macOS, Vulkan elsewhere)
   --headless           Run without a window
   --hidden             Windowed run with an invisible window (self-test)
   --frames N           Headless: ticks to run / windowed: frames then exit
