@@ -75,6 +75,12 @@ KNOCKOUTS = {
                        "particles": 192000, "render": 1, "mut-rate": 0.009}, "8x tissue + 3x mutation (more diversity)"),
     "tile-pred3":    ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0, "n-max": 192000,
                        "particles": 192000, "render": 1, "predation": 0.013}, "8x tissue + 3x predation (Red Queen)"),
+    "tile-pred6":    ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0, "n-max": 192000,
+                      "particles": 192000, "render": 1, "predation": 0.026}, "8x tissue + 6x predation"),
+    "tile-pred45":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0, "n-max": 192000,
+                      "particles": 192000, "render": 1, "predation": 0.0195}, "8x tissue + 4.5x predation"),
+    "tile-pred12":   ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0, "kin-bite": 0, "n-max": 192000,
+                      "particles": 192000, "render": 1, "predation": 0.052}, "8x tissue + 12x predation"),
     "tile-kin05":    ({"diet-k": 0, "absorb-max": 0.43, "clock": 1, "kin-cohere": 0.5, "kin-bite": 0, "n-max": 192000,
                        "particles": 192000, "render": 1}, "8x tissue + weak kin cohesion (types sort into compartments)"),
     "gen-noclock":   ({"diet-k": 0, "absorb-max": 0.43}, "generalist diet + higher uptake, no clock"),
@@ -113,6 +119,8 @@ def main():
     ap.add_argument("--target", default="tools/search/targets/w00354-z.json")
     ap.add_argument("--ticks", type=int, default=0, help="run length (default: the search's screen length)")
     ap.add_argument("--frames", type=int, default=25)
+    ap.add_argument("--seed-start", type=int, default=0, help="first seed offset (to extend a screen with new seeds)")
+    ap.add_argument("--no-baseline", action="store_true", help="skip the baseline runs")
     a = ap.parse_args()
     global TICKS, FRAMES
     TICKS, FRAMES = a.ticks, a.frames
@@ -120,10 +128,11 @@ def main():
     out = Path(a.out); out.mkdir(parents=True, exist_ok=True)
     clip = ws.Clip()
     tz = json.loads(Path(a.target).read_text())["z"]
-    todo = [k for k in KNOCKOUTS if not a.only or k in a.only.split(",") or k == "baseline"]
+    todo = [k for k in KNOCKOUTS if not a.only or k in a.only.split(",") or (k == "baseline" and not a.no_baseline)]
     res = {}
     with cf.ThreadPoolExecutor(a.jobs) as ex:
-        futs = [ex.submit(run, k, KNOCKOUTS[k][0], w, out, a.exe, s) for k in todo for s in range(a.seeds)]
+        futs = [ex.submit(run, k, KNOCKOUTS[k][0], w, out, a.exe, s) for k in todo
+                for s in range(a.seed_start, a.seed_start + a.seeds)]
         for f in cf.as_completed(futs):
             name, s, mp4, st = f.result()
             fr = ws.frames_of(mp4)
