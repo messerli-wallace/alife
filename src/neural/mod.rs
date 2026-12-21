@@ -381,6 +381,7 @@ pub struct Cfg {
     /// soft cap on the per-step push (default 1): above 1, steep field gradients can overshoot a groove in one step
     /// (the explicit-step "spurious oscillation" of molecular dynamics) while weak forces are unchanged
     pub acc_cap: f32,
+    pub bounded_tanh: bool,
     pub wrap: f32,
     pub diff_log: f32,
     /// > 0: direct 2D RNN motor output (fx, fy) with velocity inputs so brains directly steer, orbit, chase, and flee
@@ -621,6 +622,7 @@ impl Default for Cfg {
             push_lin: 0.0,
             push_free: 0.0,
             acc_cap: 1.0,
+            bounded_tanh: false,
             wrap: 0.0,
             diff_log: 0.0,
             nn_motor: 0.0,
@@ -965,6 +967,7 @@ impl Cfg {
             "push_lin" => self.push_lin = f()?,
             "push_free" => self.push_free = f()?,
             "acc_cap" => self.acc_cap = f()?,
+            "bounded_tanh" => self.bounded_tanh = u()? != 0,
             "wrap" => self.wrap = f()?,
             "diff_log" => self.diff_log = f()?,
             "nn_motor" => self.nn_motor = f()?,
@@ -1283,6 +1286,12 @@ pub fn neural_shader(nbuf: u32, segmented: bool) -> String {
     shader_source(nbuf, segmented, false)
 }
 
+fn with_bounded_tanh(source: &str) -> String {
+    let mut bounded = source.replace("tanh(", "bounded_tanh(");
+    bounded.push_str("\nfn bounded_tanh(x: f32) -> f32 { return tanh(clamp(x, -16.0, 16.0)); }\n");
+    bounded
+}
+
 fn shader_source(nbuf: u32, segmented: bool, simd: bool) -> String {
     let element = if simd { "array<u32, GW>" } else { "u32" };
     let single_read = if simd { "g0[slot - agent_offset][w]" } else { "g0[(slot - agent_offset) * GW + w]" };
@@ -1473,6 +1482,7 @@ impl Engine {
         }
         let make_source = |count, segmented, simd| {
             let src = shader_source(count, segmented, simd).replacen("const H: u32 = 32u;", &format!("const H: u32 = {}u;", lay.h), 1);
+            let src = if cfg.bounded_tanh { with_bounded_tanh(&src) } else { src };
             if coop {
                 src.replacen("fn lane_sum(v: f32) -> f32 { return v; }", "fn lane_sum(v: f32) -> f32 { return subgroupAdd(v); }", 1)
             } else {
@@ -4430,4 +4440,24 @@ fn slosh(hist: &[Vec<[f32; 2]>], idx: &[usize], res: usize) -> String {
     let frac = rc / idx.len() as f64;
     let score = (frac / 0.05).min(1.0) * (cross / 4.0).min(1.0) * (rel / 0.3).min(1.0) * (0.25 + 0.75 * c1.clamp(0.0, 1.0));
     format!("slosh {score:.3} rods {n_rods} cells {:.1}% width {w:.2} cross {cross:.1}/64t swing {rel:.2} widths smooth {c1:+.2}", 100.0 * frac)
+}
+
+#[cfg(test)]
+mod shader_variants {
+    use super::*;
+
+    #[test]
+    fn bounded_activation_validates_for_each_layout() {
+        for (count, segmented, simd) in [(2, false, false), (1, true, false), (1, true, true)] {
+            let base = shader_source(count, segmented, simd);
+            assert!(!base.contains("bounded_tanh("));
+            let guarded = with_bounded_tanh(&base);
+            assert!(guarded.matches("bounded_tanh(").count() > 1);
+            for src in [base, guarded] {
+                let module = naga::front::wgsl::parse_str(&src).unwrap();
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module).unwrap();
+            }
+        }
+    }
 }
