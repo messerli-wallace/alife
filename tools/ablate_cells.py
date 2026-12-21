@@ -144,7 +144,8 @@ def main():
             res.setdefault(name, []).append((lk, st))
             print(f"{name:15s} s{s} likeness {lk:.3f} pop {st.get('pop', 0):6.0f} groups {st.get('groups', 0):4.0f} "
                   f"in-groups {st.get('in_groups', 0):3.0f}% swim {st.get('swimmers', 0):4.0f}", flush=True)
-    base = sum(r[0] for r in res["baseline"]) / len(res["baseline"])
+    bl = res.get("baseline", [])
+    base = sum(r[0] for r in bl) / len(bl) if bl else 0.0  # --no-baseline: changes are vs 0
     print(f"\n{'knockout':15s} {'likeness':>8s} {'change':>7s}  biology")
     rows = sorted(((k, sum(r[0] for r in v) / len(v)) for k, v in res.items()), key=lambda r: r[1])
     for k, lk in rows:
