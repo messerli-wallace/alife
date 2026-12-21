@@ -125,7 +125,24 @@ fn camera(center: (f64, f64), pan: (f64, f64), res: f64, index: usize, count: us
     (normalize(center.0 + t * pan.0), normalize(center.1 + t * pan.1))
 }
 
+fn field_sample(x: f64, size: usize, wrap: bool) -> (usize, usize, f32) {
+    let v = if wrap {
+        x.rem_euclid(size as f64)
+    } else {
+        x.clamp(0.0, (size - 1) as f64)
+    };
+    let first = (v.floor() as usize).min(size - 1);
+    let next = if wrap && first == size - 1 { 0 } else { (first + 1).min(size - 1) };
+    (first, next, (v - first as f64) as f32)
+}
+
+fn nearest_image(x: f32, center: f64) -> f64 {
+    let delta = x as f64 - center;
+    x as f64 - 2.0 * (delta * 0.5).round()
+}
+
 fn main() -> anyhow::Result<()> {
+    let mut wrap = false;
     let mut film_size = None::<usize>;
     let mut center = None;
     let mut pan = None;
@@ -143,6 +160,7 @@ fn main() -> anyhow::Result<()> {
         if let Some(k) = a.strip_prefix("--") {
             let v = args.get(i + 1).cloned().unwrap_or_default();
             match k {
+                "wrap" => wrap = v.parse::<u8>()? != 0,
                 "film-size" => film_size = Some(v.parse()?),
                 "center" => center = Some(point(&v)?),
                 "pan" => pan = Some(point(&v)?),
@@ -174,6 +192,7 @@ fn main() -> anyhow::Result<()> {
     anyhow::ensure!(exposure.is_finite() && exposure > 0.0, "exposure must be finite and positive");
     anyhow::ensure!(exposure == 1.0 || o.dots == "voronoi", "exposure requires --dots voronoi");
     anyhow::ensure!(pan.is_none() || center.is_some(), "pan requires --center x,y");
+    anyhow::ensure!(!wrap || o.zoom >= 1.0, "wrap requires zoom of at least 1");
     if let Some(size) = film_size {
         anyhow::ensure!(size > 0 && size % 2 == 0 && size <= o.size, "film size must be positive, even and at most --size");
     }
@@ -212,7 +231,10 @@ fn main() -> anyhow::Result<()> {
     let (mut prev, mut gap): (Option<u32>, Option<u32>) = (None, None);
     for (i, f) in frames.iter().enumerate() {
         if let Some(mid) = center {
-            cams.push(camera(mid, pan.unwrap_or_default(), res, i, frames.len()));
+            let (x, y) = camera(mid, pan.unwrap_or_default(), res, i, frames.len());
+            let limit = (1.0 - half).max(0.0);
+            let constrain = |v: f64| if wrap { (v + 1.0).rem_euclid(2.0) - 1.0 } else { v.clamp(-limit, limit) };
+            cams.push((constrain(x), constrain(y)));
             continue;
         }
         if let Some(p) = prev {
@@ -313,14 +335,11 @@ fn main() -> anyhow::Result<()> {
         let x0 = (cx - half + 1.0) / 2.0 * fres as f64;
         let y0 = (cy - half + 1.0) / 2.0 * fres as f64;
         let w = fres as f64 / z;
+        let sample = |start: f64, i: usize| field_sample(start + (i as f64 + 0.5) * w / s as f64 - 0.5, fres, wrap);
+        let columns: Vec<_> = (0..s).map(|i| sample(x0, i)).collect();
         for py in 0..s {
-            let sy = (y0 + (py as f64 + 0.5) * w / s as f64 - 0.5).clamp(0.0, (fres - 1) as f64);
-            let (ya, ty2) = (sy.floor() as usize, (sy - sy.floor()) as f32);
-            let yb = (ya + 1).min(fres - 1);
-            for px in 0..s {
-                let sx = (x0 + (px as f64 + 0.5) * w / s as f64 - 0.5).clamp(0.0, (fres - 1) as f64);
-                let (xa, tx2) = (sx.floor() as usize, (sx - sx.floor()) as f32);
-                let xb = (xa + 1).min(fres - 1);
+            let (ya, yb, ty2) = sample(y0, py);
+            for (px, &(xa, xb, tx2)) in columns.iter().enumerate() {
                 for c in 0..3 {
                     let a = fval(xa, ya, c) * (1.0 - tx2) + fval(xb, ya, c) * tx2;
                     let b = fval(xa, yb, c) * (1.0 - tx2) + fval(xb, yb, c) * tx2;
@@ -329,6 +348,10 @@ fn main() -> anyhow::Result<()> {
             }
         }
         // dots or bounded Voronoi cells (--dots voronoi)
+        let position = |k| {
+            let (x, y) = xy(f, k);
+            if wrap { (nearest_image(x, cx), nearest_image(y, cy)) } else { (x as f64, y as f64) }
+        };
         if voronoi {
             let (left, top) = (cx - half, cy - half);
             let sc = s as f64 / (2.0 * half);
@@ -337,9 +360,9 @@ fn main() -> anyhow::Result<()> {
             let mut d2 = vec![vr2 + 1.0f32; s * s];
             let mut vc = vec![[0u8; 3]; s * s];
             for k in 0..f.n {
-                let (x, y) = xy(f, k);
-                let fx = (x as f64 - left) * sc;
-                let fy = (y as f64 - top) * sc;
+                let (x, y) = position(k);
+                let fx = (x - left) * sc;
+                let fy = (y - top) * sc;
                 let px = fx.round() as i32;
                 let py = fy.round() as i32;
                 if px < -kpad || py < -kpad || px >= s as i32 + kpad || py >= s as i32 + kpad { continue; }
@@ -385,9 +408,9 @@ fn main() -> anyhow::Result<()> {
         } else if !stamp.is_empty() {
             let (left, top) = (cx - half, cy - half);
             for k in 0..f.n {
-                let (x, y) = xy(f, k);
-                let px = ((x as f64 - left) / (2.0 * half) * s as f64) as i32;
-                let py = ((y as f64 - top) / (2.0 * half) * s as f64) as i32;
+                let (x, y) = position(k);
+                let px = ((x - left) / (2.0 * half) * s as f64) as i32;
+                let py = ((y - top) / (2.0 * half) * s as f64) as i32;
                 if px < -kpad || py < -kpad || px >= s as i32 + kpad || py >= s as i32 + kpad { continue; }
                 let b = f.po + k * 8 + 4;
                 let col = [buf[b], buf[b + 1], buf[b + 2]];
@@ -453,6 +476,16 @@ mod tests {
         assert_eq!(at(0, 3), (-0.25, -0.375));
         assert_eq!(at(2, 3), (0.25, -0.625));
         assert_eq!(at(0, 1), at(1, 3));
+    }
+
+    #[test]
+    fn wrapping_joins_particles_and_interpolates_the_field_across_seams() {
+        assert_eq!(nearest_image(-0.875, 0.875), 1.125);
+        assert_eq!(nearest_image(0.875, -0.875), -1.125);
+        assert_eq!(field_sample(-0.25, 4, true), (3, 0, 0.75));
+        assert_eq!(field_sample(3.75, 4, true), (3, 0, 0.75));
+        assert_eq!(field_sample(-0.25, 4, false), (0, 1, 0.0));
+        assert_eq!(field_sample(3.75, 4, false), (3, 3, 0.0));
     }
 
     #[test]
