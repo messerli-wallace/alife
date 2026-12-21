@@ -252,6 +252,11 @@ override WRITE_FORCE: bool = false;
 // writes, aim, absorb gates): does anything the net does in the moment matter?
 override FREEZE_ALL: bool = false;
 override FREEZE_HALF: bool = false;
+override ASSAY_BASE: u32 = 0u;
+override ASSAY_ROTATION: u32 = 0u;
+override TEST_DECISIONS: bool = false;
+override TEST_FEEDBACK: bool = false;
+var<workgroup> assay_arm: u32;
 override FREEZE_SHAM: bool = false;   // --gate-static 4 / 6: count the half, freeze nothing (control)
 override FREEZE_PARITY: bool = false;   // --gate-static 5 (6 = sham): odd slots are frozen, in every lineage
 // Bite output row (brain v5, --predation): one more output row, L2W words.
@@ -1563,6 +1568,19 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   var g2 = clamp(1.0 + t2b.y, 0.0, 1.0);
   var g3 = clamp(1.0 + t2c.x, 0.0, 1.0);
   if (REC_SCALE != 1.0) { g1 *= REC_SCALE; g2 *= REC_SCALE; g3 *= REC_SCALE; }
+  var arm = 8u;
+  if (TEST_DECISIONS || TEST_FEEDBACK) {
+    if (l == 0u) {
+      let founder = atomicLoad(&jobs[ASSAY_BASE + i]);
+      assay_arm = (pcg(founder ^ 4139183u) ^ ASSAY_ROTATION) & 7u;
+    }
+    arm = workgroupUniformLoad(&assay_arm);
+  }
+  if (TEST_DECISIONS && arm == 1u && pt.age >= 4u) {
+    g1 = 0.0;
+    g2 = 0.0;
+    g3 = 0.0;
+  }
   let units = h_act + n2 + n3;
   // Evolved ageing: rate = age_rate * sigm(logit) per tick; the net fades as exp(-rate * age).
   if (p.age_rate > 0.0) { g_dk = exp(-p.age_rate * sigm(t2c.y) * f32(pt.age) * select(1.0, tempo(i), TEMPO > 0.0)); }   // --tempo: fast lives age fast
@@ -2050,7 +2068,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   }
   // Think (staggered: each particle every think_every ticks).
   var think = ((p.tick + i) % think_t(i)) == 0u;
-  if (FREEZE_ALL && pt.age >= 4u) { think = false; }
+  if ((FREEZE_ALL || (TEST_DECISIONS && arm == 2u)) && pt.age >= 4u) { think = false; }
   // --gate-static 3 (competition knockout): only lineages whose heritable hue is in the first half are frozen
   let frozen_half = FREEZE_HALF && select(fract(tr1.y) < 0.5, (i & 1u) == 1u, FREEZE_PARITY);
   if (frozen_half && !FREEZE_SHAM && pt.age >= 4u) { think = false; }
@@ -2101,6 +2119,23 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
         s_x[98] = 1.0;
         s_x[99] = tanh(f32(pt.age) / 1000.0);
+      }
+    }
+    if (TEST_DECISIONS && arm == 0u && pt.age >= 4u) {
+      let stamp = ASSAY_BASE + p.n + i;
+      let base = ASSAY_BASE + 2u * p.n + 96u * i;
+      let held = atomicLoad(&jobs[stamp]) != 0u;
+      storageBarrier();
+      let k = 32u + 2u * c;
+      if (held) {
+        s_x[c] = bitcast<f32>(atomicLoad(&jobs[base + c]));
+        s_x[k] = bitcast<f32>(atomicLoad(&jobs[base + k]));
+        s_x[k + 1u] = bitcast<f32>(atomicLoad(&jobs[base + k + 1u]));
+      } else {
+        atomicStore(&jobs[base + c], bitcast<u32>(s_x[c]));
+        atomicStore(&jobs[base + k], bitcast<u32>(s_x[k]));
+        atomicStore(&jobs[base + k + 1u], bitcast<u32>(s_x[k + 1u]));
+        if (l == 0u) { atomicStore(&jobs[stamp], 1u); }
       }
     }
     if (SENSE_MUT > 0.0) {
@@ -2297,6 +2332,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let rs = act[pb0 + 2u];
       rf = select(de, mix(act[pb0 + 3u], de, 0.3), PLAST_LAMBDA > 0.0);
       if (rs > 0.0) { rn = clamp((rf - act[pb0 + 1u]) / max(rs, 1e-6), -3.0, 3.0); }
+      if (TEST_FEEDBACK && pt.age >= 4u) {
+        if (arm == 0u) { rn = 0.0; }
+        if (arm == 1u) { rn = -rn; }
+        if (arm == 2u) { et = 0.0; }
+      }
       workgroupBarrier();   // every lane has read the reward state before lane 0 updates it (below)
     }
     // Ablation (--gate-static): a cell sets its gates in its first ticks, then they freeze, so
@@ -2970,6 +3010,10 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   c.alive = 1u;
   c.colour = pt.colour;
   particles[i] = pt;
+  if (ASSAY_BASE != 0u) {
+    atomicStore(&jobs[ASSAY_BASE + child], atomicLoad(&jobs[ASSAY_BASE + i]));
+    if (TEST_DECISIONS) { atomicStore(&jobs[ASSAY_BASE + p.n + child], 0u); }
+  }
   particles[child] = c;
   atomicAdd(&stats[1], 1u);
   if (FREEZE_PARITY && (i & 1u) == 1u) { atomicAdd(&stats[34], 1u); }
