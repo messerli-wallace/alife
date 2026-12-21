@@ -113,7 +113,7 @@ def run(name, ov, w, out, exe, seed_off):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--world", default="w00223"); ap.add_argument("--state", default="runs/wsearch7-wild/state.json")
-    ap.add_argument("--exe", default="target-p/release/alife.exe"); ap.add_argument("--jobs", type=int, default=4)
+    ap.add_argument("--exe", default="target-q/release/alife.exe"); ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--out", default="runs/ablate"); ap.add_argument("--only", default="")
     ap.add_argument("--seeds", type=int, default=1)
     ap.add_argument("--target", default="tools/search/targets/w00354-z.json")
