@@ -112,7 +112,27 @@ fn json_str(s: &str) -> String {
 
 struct Opts { size: usize, zoom: f64, fps: u32, crf: u32, label: Option<String>, gain: f32, dots: String, dot_scale: f32, threads: usize, preset: String }
 
+fn point(value: &str) -> anyhow::Result<(f64, f64)> {
+    let (x, y) = value.split_once(',').ok_or_else(|| anyhow::anyhow!("expected x,y in grid units"))?;
+    let pair = (x.parse::<f64>()?, y.parse::<f64>()?);
+    anyhow::ensure!(pair.0.is_finite() && pair.1.is_finite(), "coordinates must be finite");
+    Ok(pair)
+}
+
+fn camera(center: (f64, f64), pan: (f64, f64), res: f64, index: usize, count: usize) -> (f64, f64) {
+    let t = if count <= 1 { 0.0 } else { index as f64 / (count - 1) as f64 - 0.5 };
+    let normalize = |x: f64| 2.0 * x / res - 1.0;
+    (normalize(center.0 + t * pan.0), normalize(center.1 + t * pan.1))
+}
+
 fn main() -> anyhow::Result<()> {
+    let mut film_size = None::<usize>;
+    let mut center = None;
+    let mut pan = None;
+    let mut exposure = 1.0f32;
+    let mut start = 0usize;
+    let mut count = usize::MAX;
+    let mut stride = 1usize;
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut pos = Vec::new();
     let mut o = Opts { size: 720, zoom: 1.0, fps: 20, crf: 30, label: None, gain: 1.0, dots: "full".into(), dot_scale: 1.0,
@@ -123,6 +143,13 @@ fn main() -> anyhow::Result<()> {
         if let Some(k) = a.strip_prefix("--") {
             let v = args.get(i + 1).cloned().unwrap_or_default();
             match k {
+                "film-size" => film_size = Some(v.parse()?),
+                "center" => center = Some(point(&v)?),
+                "pan" => pan = Some(point(&v)?),
+                "exposure" => exposure = v.parse()?,
+                "start" => start = v.parse()?,
+                "frames" => count = v.parse()?,
+                "stride" => stride = v.parse()?,
                 "size" => o.size = v.parse()?,
                 "zoom" => o.zoom = v.parse()?,
                 "fps" => o.fps = v.parse()?,
@@ -142,9 +169,17 @@ fn main() -> anyhow::Result<()> {
         }
     }
     anyhow::ensure!(pos.len() == 2, "usage: render <in.alr> <out.mp4> [options]");
+    anyhow::ensure!(o.size > 0 && stride > 0 && o.fps > 0, "size, stride and fps must be positive");
+    anyhow::ensure!(o.zoom.is_finite() && o.zoom > 0.0, "zoom must be finite and positive");
+    anyhow::ensure!(exposure.is_finite() && exposure > 0.0, "exposure must be finite and positive");
+    anyhow::ensure!(exposure == 1.0 || o.dots == "voronoi", "exposure requires --dots voronoi");
+    anyhow::ensure!(pan.is_none() || center.is_some(), "pan requires --center x,y");
+    if let Some(size) = film_size {
+        anyhow::ensure!(size > 0 && size % 2 == 0 && size <= o.size, "film size must be positive, even and at most --size");
+    }
     let (inp, out) = (&pos[0], &pos[1]);
     let buf = std::fs::read(inp)?;
-    anyhow::ensure!(&buf[..4] == b"ALR1", "not an .alr replay");
+    anyhow::ensure!(buf.len() >= 20 && &buf[..4] == b"ALR1", "not an .alr replay");
     let res = u32_at(&buf, 8) as f64;
     let fres = u32_at(&buf, 16) as usize;
     let fb = fres * fres * 3;
@@ -158,6 +193,9 @@ fn main() -> anyhow::Result<()> {
         frames.push(Frame { tick, n, fo, po });
         off = end;
     }
+    let frames: Vec<_> = frames.into_iter().skip(start).step_by(stride).take(count).collect();
+    anyhow::ensure!(!frames.is_empty(), "no complete frames selected");
+    anyhow::ensure!(res > 0.0 && fres > 0, "invalid grid dimensions");
     let xy = |f: &Frame, k: usize| -> (f32, f32) {
         let b = f.po + k * 8;
         let x = u16::from_le_bytes([buf[b], buf[b + 1]]) as f32 / 65535.0 * 2.0 - 1.0;
@@ -172,7 +210,11 @@ fn main() -> anyhow::Result<()> {
     let (mut cx, mut cy, mut tx, mut ty, mut vx, mut vy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
     let mut first = true;
     let (mut prev, mut gap): (Option<u32>, Option<u32>) = (None, None);
-    for f in &frames {
+    for (i, f) in frames.iter().enumerate() {
+        if let Some(mid) = center {
+            cams.push(camera(mid, pan.unwrap_or_default(), res, i, frames.len()));
+            continue;
+        }
         if let Some(p) = prev {
             let d = f.tick.wrapping_sub(p);
             if gap.map_or(true, |g| d < g) { gap = Some(d); }
@@ -251,7 +293,9 @@ fn main() -> anyhow::Result<()> {
         let (cx, cy) = cams[fi];
         let field = &buf[f.fo..f.fo + fb];
         let mut gain_scale = 1.0f32;
-        if o.gain != 1.0 {
+        if film_size.is_some() {
+            gain_scale = o.gain;
+        } else if o.gain != 1.0 {
             let mut v: Vec<u8> = field.to_vec();
             v.sort_unstable();
             // numpy percentile 99.5 (linear)
@@ -326,13 +370,13 @@ fn main() -> anyhow::Result<()> {
                     let seam = 0.5 * (r2 - r1);
                     let outer = vr - r1;
                     let edge = seam.min(outer);
-                    let sw = (vr * 0.28).clamp(0.45, 1.35);
+                    let sw = if film_size.is_some() { (vr * 0.18).clamp(0.6, 2.2) } else { (vr * 0.28).clamp(0.45, 1.35) };
                     let aa = (vr * 0.22).clamp(0.40, 1.20);
                     let shade = (0.30 + 0.70 * (edge / sw).clamp(0.0, 1.0)) as f32;
                     let alpha = (outer / aa).clamp(0.0, 1.0);
                     let o2 = idx * 3;
                     for c in 0..3 {
-                        let cell_v = vc[idx][c] as f32 * shade;
+                        let cell_v = (vc[idx][c] as f32 * exposure).min(255.0) * shade;
                         let bg_v = img[o2 + c] as f32;
                         img[o2 + c] = (bg_v * (1.0 - alpha) + cell_v * alpha).round().clamp(0.0, 255.0) as u8;
                     }
@@ -356,14 +400,23 @@ fn main() -> anyhow::Result<()> {
                 }
             }
         }
-        let cap = format!("tick {}", commas(f.tick)) + &if z > 1.0 { format!("   {}x", z) } else { String::new() };
-        draw_text(&mut img, s, 10, 10, &cap);
+        if film_size.is_none() {
+            let cap = format!("tick {}", commas(f.tick)) + &if z > 1.0 { format!("   {}x", z) } else { String::new() };
+            draw_text(&mut img, s, 10, 10, &cap);
+        }
         img
     };
 
-    let mut ff = Command::new(ffmpeg())
+    let mut encoder = Command::new(ffmpeg());
+    encoder
         .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", &format!("{s}x{s}"),
-            "-r", &o.fps.to_string(), "-i", "-", "-c:v", "libx264", "-preset", &o.preset, "-pix_fmt", "yuv420p",
+            "-r", &o.fps.to_string(), "-i", "-"]);
+    if let Some(size) = film_size {
+        let filter = format!("scale={size}:{size}:flags=lanczos:out_color_matrix=bt709,format=yuv420p");
+        encoder.args(["-vf", &filter, "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-movflags", "+faststart", "-threads", &o.threads.clamp(1, 8).to_string()]);
+    }
+    let mut ff = encoder.args(["-c:v", "libx264", "-preset", &o.preset, "-pix_fmt", "yuv420p",
             "-crf", &o.crf.to_string(), out])
         .stdin(Stdio::piped())
         .spawn()?;
@@ -388,4 +441,25 @@ fn main() -> anyhow::Result<()> {
     }
     println!("wrote {out}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pan_uses_grid_units_and_centers_a_single_frame() {
+        let at = |i, n| camera((128.0, 64.0), (64.0, -32.0), 256.0, i, n);
+        assert_eq!(at(0, 3), (-0.25, -0.375));
+        assert_eq!(at(2, 3), (0.25, -0.625));
+        assert_eq!(at(0, 1), at(1, 3));
+    }
+
+    #[test]
+    fn coordinates_require_two_finite_numbers() {
+        assert_eq!(point("4.5,-3").unwrap(), (4.5, -3.0));
+        for bad in ["4", "NaN,3", "1,inf", "2,4,6"] {
+            assert!(point(bad).is_err());
+        }
+    }
 }
