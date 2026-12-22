@@ -52,7 +52,7 @@ def main(log, mp4, out, want):
         ink = np.abs(a - paper).sum(2) > 90
         body = nd.gaussian_filter(ink.astype(float), 2.0, mode="wrap") > 0.45
         best = None
-        for flip in (1, -1):
+        for flip in (1,):  # the renderer draws y downwards
             lit = np.zeros((S, S), bool); c = []
             for x, y in suns(cfg, k * int(cfg["frame_every"])):
                 px, py = (x + 1) / 2 * S, (1 + flip * y) / 2 * S; c.append((px, py))
