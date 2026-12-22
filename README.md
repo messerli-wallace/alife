@@ -10,6 +10,8 @@ publicly for his emergent-evolution simulation (field tensor, heritable chemistr
 evolving networks). It is not affiliated with him; see [`DESIGN-fraser.md`](DESIGN-fraser.md) for the design
 as he described it and [`docs/fraser-emergence.md`](docs/fraser-emergence.md) for what we have tested. Notes on the earlier engine are in [`docs/engine-v1-notes.md`](docs/engine-v1-notes.md).
 
+See [controller assays](docs/controller-assays.md) to test how sensing, recurrence, decisions and energy feedback affect family survival and reproduction.
+
 ## Requirements
 
 - Rust (stable, edition 2024): <https://rustup.rs>

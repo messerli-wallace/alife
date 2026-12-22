@@ -6,6 +6,8 @@
 //! write into which channels. Random newcomers spawn all the time. Nothing
 //! else is designed in: whatever structure appears is selected for persisting.
 
+mod assay;
+pub use assay::Assay;
 mod chemistry;
 mod tiles;
 
@@ -436,6 +438,9 @@ pub struct Cfg {
     pub diff_max: f32,
     pub decay_min: f32,
     pub decay_max: f32,
+    pub assay: Assay,
+    pub assay_rotation: u32,
+    pub assay_output: Option<String>,
     pub load: Option<String>,
     pub save: Option<String>,
     pub snap: Option<String>,
@@ -670,6 +675,9 @@ impl Default for Cfg {
             diff_max: 0.2,
             decay_min: 0.001,
             decay_max: 0.02,
+            assay: Assay::Off,
+            assay_rotation: 0,
+            assay_output: None,
             load: None,
             save: None,
             snap: None,
@@ -1021,6 +1029,15 @@ impl Cfg {
             "diff_max" => self.diff_max = f()?.min(0.24),
             "decay_min" => self.decay_min = f()?,
             "decay_max" => self.decay_max = f()?,
+            "assay" => self.assay = match v {
+                "capture" => Assay::Capture,
+                "decisions" => Assay::Decisions,
+                "feedback" => Assay::Feedback,
+                "sham" => Assay::Sham,
+                _ => bail!("expected --assay capture, decisions, feedback or sham"),
+            },
+            "assay_rotation" => self.assay_rotation = v.parse()?,
+            "assay_output" => self.assay_output = Some(v.to_owned()),
             "load" => self.load = Some(v.to_string()),
             "save" => self.save = Some(v.to_string()),
             "snap" => self.snap = Some(v.to_string()),
@@ -1222,6 +1239,7 @@ pub struct Engine {
     delta: wgpu::Buffer,
     stats: wgpu::Buffer,
     jobs: wgpu::Buffer,
+    assay_offset: u64,
     genomes: Vec<wgpu::Buffer>,
     bind: wgpu::BindGroup,
     agent_binds: Vec<wgpu::BindGroup>,
@@ -1360,6 +1378,7 @@ fn shader_source(nbuf: u32, segmented: bool, simd: bool) -> String {
 
 impl Engine {
     pub fn new(cfg: Cfg) -> Result<Self> {
+        cfg.assay.validate(&cfg)?;
         let gpu = Gpu::new(Backend::Auto)?;
         let device = &gpu.device;
         let queue = &gpu.queue;
@@ -1431,7 +1450,14 @@ impl Engine {
         let mrg_jobs = hgt_don + 2 * cells;
         let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 };
         let free_off = jobs_base;
-        let jobs_words = if cfg.div_free != 0.0 { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
+        let assay_offset = if cfg.div_free != 0.0 { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
+        let jobs_words = assay_offset + n * match cfg.assay {
+            Assay::Decisions => 98,
+            Assay::Feedback | Assay::Sham => 1,
+            _ => 0,
+        };
+        anyhow::ensure!(jobs_words * 4 <= (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size),
+            "jobs buffer exceeds device limits, reduce --particles");
         let segmented = nbuf > 1
             && device.features().contains(wgpu::Features::IMMEDIATES)
             && lim.max_immediate_size >= 4
@@ -1504,6 +1530,7 @@ impl Engine {
         // brain width: the shader derives every genome offset from H
         let want = cfg.coop == 1 || (cfg.coop == 2 && lay.h > 32);
         let coop = want && gpu.subgroup32;
+        anyhow::ensure!(!coop || cfg.assay != Assay::Feedback, "feedback trials require --coop 0");
         if want && !coop {
             eprintln!("--coop: this GPU has no 32-wide subgroups; using the per-lane brain");
         }
@@ -1612,6 +1639,10 @@ impl Engine {
             ("AIM_SIGNED", if cfg.aim_signed != 0.0 { 1.0 } else { 0.0 }),
             ("FF_VAL", if cfg.field_force_val != 0.0 { 1.0 } else { 0.0 }),
             ("DIV_FREE", if cfg.div_free != 0.0 { 1.0 } else { 0.0 }),
+            ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
+            ("ASSAY_ROTATION", cfg.assay_rotation as f64),
+            ("TEST_DECISIONS", (cfg.assay == Assay::Decisions) as u8 as f64),
+            ("TEST_FEEDBACK", (cfg.assay == Assay::Feedback) as u8 as f64),
             ("FREE_OFF", free_off as f64),
             ("POISON_LEAK", cfg.poison_leak as f64),
             ("SUN_BASE", cfg.sun_base as f64),
@@ -1826,11 +1857,16 @@ impl Engine {
             p_merge_copy,
             p_free,
             free_off,
+            assay_offset,
             gnorm: [[0.0; 4], [1.0, 1.0, 1.0, 0.0]],
             dreg: [[1.0; 4]; 16],
         };
         if let Some(path) = eng.cfg.load.clone() {
             eng.load(&path)?;
+            if eng.cfg.assay.active() {
+                let ids: Vec<u32> = (0..eng.cfg.n_max).collect();
+                eng.gpu.queue.write_buffer(&eng.jobs, assay_offset * 4, bytemuck::cast_slice(&ids));
+            }
             eng.sync_loaded_field = true;
             // a checkpoint from a run without --recycle has no pool yet: start it full
             if eng.cfg.recycle > 0.0 && eng.pool()[0] == 0.0 {
@@ -2511,9 +2547,11 @@ impl Engine {
     // --- checkpoints: header, particles, hidden, act, field, then each live genome ---
     pub fn save(&self, path: &str) -> Result<()> {
         let parts = self.particles();
-        let mut f = std::io::BufWriter::new(std::fs::File::create(path)?);
+        let capture = self.cfg.assay == Assay::Capture;
+        let file = if capture { std::fs::File::create_new(path)? } else { std::fs::File::create(path)? };
+        let mut f = std::io::BufWriter::new(file);
         // v7 = brain with 2D RNN motor rows (stores width in header); v8 = + sense genes
-        f.write_all(b"NEUR0008")?;
+        f.write_all(if capture { b"ASSAY001" } else { b"NEUR0008" })?;
         for v in [self.cfg.n_max, self.cfg.res, self.tick, self.per_buf] {
             f.write_all(&v.to_le_bytes())?;
         }
@@ -2521,7 +2559,12 @@ impl Engine {
         let gwl = self.lay.gw;
         f.write_all(bytemuck::cast_slice(&parts))?;
         f.write_all(&self.read(&self.hidden))?;
-        f.write_all(&self.read_at(&self.act, 0, self.cfg.n_max as u64 * ACT as u64 * 4))?;
+        if capture {
+            f.write_all(&self.act.size().to_le_bytes())?;
+            f.write_all(&self.read(&self.act))?;
+        } else {
+            f.write_all(&self.read_at(&self.act, 0, self.cfg.n_max as u64 * ACT as u64 * 4))?;
+        }
         f.write_all(&self.read(&self.field))?;
         let per = self.per_buf as usize;
         let mut row = vec![0u8; gwl * 4];
@@ -2547,6 +2590,7 @@ impl Engine {
                 }
             }
         }
+        f.flush()?;
         Ok(())
     }
 
@@ -2557,7 +2601,10 @@ impl Engine {
         // v1 (NEUR0001): one hidden layer of state and 2776-word genomes; both are padded
         // with zeros, which the v2 shader treats as "no deeper layers" (the same brain).
         // v2 (NEUR0002): 4891-word genomes and 36 cached outputs; padded with zeros too.
+        let capture = &magic == b"ASSAY001";
+        anyhow::ensure!(capture == self.cfg.assay.active(), "assay trials require a capture and normal runs require a neural checkpoint");
         let ver = match &magic {
+            b"ASSAY001" => 8,
             b"NEUR0001" => 1,
             b"NEUR0002" => 2,
             b"NEUR0003" => 3,
@@ -2612,7 +2659,12 @@ impl Engine {
         } else {
             take(&self.hidden, &mut f)?;
         }
-        if ver < 5 {
+        if capture {
+            let mut size = [0; 8];
+            f.read_exact(&mut size)?;
+            anyhow::ensure!(u64::from_le_bytes(size) == self.act.size(), "assay action state size mismatch, check --plast");
+            take(&self.act, &mut f)?;
+        } else if ver < 5 {
             // older checkpoints cached fewer outputs per particle: pad with zeros
             let n = self.cfg.n_max as usize;
             let oa = if ver < 3 { ACT_V2 } else { ACT_V3 };
@@ -3743,6 +3795,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let mut last = Instant::now();
     let mut last_tick = eng.tick;
     let start = eng.tick;
+    let mut trial = assay::Trial::start(&eng)?;
     // ticks at which to record replay frames during the run, ascending
     let mut shots: std::collections::VecDeque<u32> = std::collections::VecDeque::new();
     let mut rw = match (&cfg.replay, cfg.replay_during) {
@@ -3806,6 +3859,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         } else {
             eng.step(n);
         }
+        if let Some(trial) = &mut trial { trial.sample(&eng)?; }
         let s = eng.stats();
         let dt = last.elapsed().as_secs_f32();
         // Generation time = ticks for the births to replace the population (last tick's births; noisy at small pops).
