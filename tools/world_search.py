@@ -709,9 +709,14 @@ def main():
         FIXED.update({"crowd-share": 2, "strict-energy": 1})
         FIXED.pop("sun-base", None)
         PARAMS = [("recycle", 0.3, 12.0, True, False) if q[0] == "recycle" else q for q in PARAMS]
-        PARAMS = PARAMS + [("sun-base", 0.0001, 0.05, True, False)]
-        SNAP_ZERO["sun-base"] = 0.0003
-        SEEDS = [{**s, "recycle": r, "sun-base": b} for s in SEEDS for r, b in ((3.0, 0.0), (1.5, 0.004), (4.0, 0.0138))]
+        # Under suns that stay put every body is a sun patch (tools/sun_overlay.py). Small suns that move on every
+        # ~1000 ticks, or a faint light everywhere, leave bodies standing in the dark: search that timescale.
+        light = [("sun-base", 0.00003, 0.02, True, False), ("sun-jump", 30, 30000, True, True),
+                 ("spawn-pool", 0.001, 0.1, True, False), ("sun-radius", 0.04, 0.3, True, False), ("n-src", 3, 64, True, True)]
+        PARAMS = [q for q in PARAMS if q[0] not in {x[0] for x in light}] + light
+        SNAP_ZERO.update({"sun-base": 0.0001, "sun-jump": 60})
+        SEEDS = [{**s, "recycle": 3.0, "sun-radius": 0.06, "n-src": 20, "spawn-pool": 0.01, "sun-base": b, "sun-jump": j}
+                 for s in SEEDS for b, j in ((0.0, 1000), (0.0004, 0), (0.0002, 3000))]
     TICKS, RES, OUT, EXE = a.ticks, a.res, Path(a.out), Path(a.exe)
     OUT.mkdir(parents=True, exist_ok=True)
     srch = Search(a.sigma)
