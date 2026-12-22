@@ -21,10 +21,10 @@ def suns(cfg, tick):
     seed = int(cfg.get("sun_seed", 0)) or int(cfg["seed"])
     r = Rng(0xF1E1D ^ (seed << 20))
     for _ in range(64): r.f()                      # 32 channels: diffusion, decay
-    out, sp, K = [], float(cfg["sun_speed"]), int(cfg["sun_jump"])
+    out, sp, K, ws = [], float(cfg["sun_speed"]), int(cfg["sun_jump"]), float(cfg["world_scale"])
     for s in range(int(cfg["n_src"])):
         cx, cy = r.f() * 2 - 1, r.f() * 2 - 1      # --wrap 1
-        ax, ay = 0.2 + r.f() * 0.4, 0.2 + r.f() * 0.4
+        ax, ay = (0.2 + r.f() * 0.4) / ws, (0.2 + r.f() * 0.4) / ws
         wx, wy = (0.5 + r.f()) * sp, (0.5 + r.f()) * sp
         ph = r.f() * math.tau
         x = cx + ax * math.sin(wx * tick + ph); y = cy + ay * math.cos(wy * tick + ph * 1.7)
@@ -48,7 +48,7 @@ def inside(xx, yy, px, py, ux, uy, S, R, L):       # pixels where this sun gives
 
 def main(log, mp4, out, want):
     cfg = dict(re.findall(r"(\w+): ([^,{}]+)", re.search(r"Cfg \{(.*)\}", open(log).read()).group(1)))
-    L = float(cfg["sun_elong"]); assert float(cfg["wrap"]) != 0 and float(cfg["world_scale"]) == 1
+    L = float(cfg["sun_elong"]); assert float(cfg["wrap"]) != 0
     t0 = 0                                         # a run continued with --load starts at its checkpoint's tick
     if cfg.get("load", "None") != "None":
         t0 = int(re.search(r"^tick\s+(\d+)", open(log).read(), re.M).group(1)) - int(cfg["report_every"])
