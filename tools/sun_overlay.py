@@ -37,12 +37,18 @@ def suns(cfg, tick):
                 z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64; z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64
                 v.append(((z ^ (z >> 31)) >> 40) / (1 << 24) * 1.9 - 0.95)
             x, y = v
-        out.append((x, y))
+        vx, vy = ax * wx * math.cos(wx * tick + ph), -ay * wy * math.sin(wy * tick + ph * 1.7)
+        vl = math.hypot(vx, vy)                    # --sun-elong: long axis along the drift
+        out.append((x, y, vx / vl, vy / vl) if vl > 1e-12 else (x, y, 1.0, 0.0))
     return out
+
+def inside(xx, yy, px, py, ux, uy, S, R, L):       # pixels where this sun gives over a tenth of its peak
+    dx = (xx - px + S / 2) % S - S / 2; dy = (yy - py + S / 2) % S - S / 2
+    return ((dx * ux + dy * uy) / L) ** 2 + (dx * uy - dy * ux) ** 2 < R * R
 
 def main(log, mp4, out, want):
     cfg = dict(re.findall(r"(\w+): ([^,{}]+)", re.search(r"Cfg \{(.*)\}", open(log).read()).group(1)))
-    assert float(cfg["sun_elong"]) == 1 and float(cfg["wrap"]) != 0 and float(cfg["world_scale"]) == 1
+    L = float(cfg["sun_elong"]); assert float(cfg["wrap"]) != 0 and float(cfg["world_scale"]) == 1
     S = int(cfg["size"]); R = float(cfg["sun_radius"]) * math.sqrt(math.log(10)) * S / 2
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", mp4, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
     fr = np.frombuffer(raw, np.uint8).reshape(-1, S, S, 3)
@@ -55,19 +61,17 @@ def main(log, mp4, out, want):
         best = None
         for flip in (1,):  # the renderer draws y downwards
             lit = np.zeros((S, S), bool); c = []
-            for x, y in suns(cfg, k * int(cfg["frame_every"])):
-                px, py = (x + 1) / 2 * S, (1 + flip * y) / 2 * S; c.append((px, py))
-                dx = np.abs(xx - px); dy = np.abs(yy - py)
-                lit |= np.minimum(dx, S - dx) ** 2 + np.minimum(dy, S - dy) ** 2 < R * R
+            for x, y, ux, uy in suns(cfg, k * int(cfg["frame_every"])):
+                px, py = (x + 1) / 2 * S, (1 + flip * y) / 2 * S; c.append((px, py, ux, uy))
+                lit |= inside(xx, yy, px, py, ux, uy, S, R, L)
             sc = (lit & body).sum() / max(body.sum(), 1)
             if best is None or sc > best[0]: best = (sc, flip, lit, c)
         sc, flip, lit, c = best
         # ticks since each spot was last lit (looked back 6000 ticks, every 100)
         now = k * int(cfg["frame_every"]); dark = np.full((S, S), 6000.0)
         for back in range(min(6000, now) // 100 * 100, -1, -100):
-            for x, y in suns(cfg, now - back):
-                dx = np.abs(xx - (x + 1) / 2 * S); dy = np.abs(yy - (1 + flip * y) / 2 * S)
-                dark[np.minimum(dx, S - dx) ** 2 + np.minimum(dy, S - dy) ** 2 < R * R] = back
+            for x, y, ux, uy in suns(cfg, now - back):
+                dark[inside(xx, yy, (x + 1) / 2 * S, (1 + flip * y) / 2 * S, ux, uy, S, R, L)] = back
         lab, n = nd.label(body)
         off = []
         for i in range(1, n + 1):
@@ -78,9 +82,11 @@ def main(log, mp4, out, want):
             if f < 0.25: off.append((int(x.mean()), int(y.mean()), ar, round(math.sqrt(ev[1] / max(ev[0], 1e-6)), 2), int(np.median(dark[q])), int(dark[q].min())))
         print(f"frame {k} tick {k * int(cfg['frame_every'])} flip {flip}: lit {lit.mean():.2f} of world, {sc:.2f} of body area; bodies off the light (x y area elong, ticks since lit: median, latest part): {off}; whole world median {int(np.median(dark))}")
         im = Image.fromarray(fr[k]); d = ImageDraw.Draw(im)
-        for px, py in c:
+        for px, py, ux, uy in c:
+            ring = [(px + L * R * math.cos(a) * ux + R * math.sin(a) * uy, py + L * R * math.cos(a) * uy - R * math.sin(a) * ux)
+                    for a in np.linspace(0, math.tau, 49)]
             for ox in (-S, 0, S):
-                for oy in (-S, 0, S): d.ellipse([px + ox - R, py + oy - R, px + ox + R, py + oy + R], outline=(255, 150, 0), width=3)
+                for oy in (-S, 0, S): d.line([(x + ox, y + oy) for x, y in ring], fill=(255, 150, 0), width=3)
         pan.append(im)
     W = min(len(pan), 4); H = -(-len(pan) // W)
     g = Image.new("RGB", (W * S, H * S), "white")
