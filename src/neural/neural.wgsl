@@ -99,6 +99,9 @@ override SPAWN_REPLACE: bool = false;
 // --spawn-reserve R: the last R slots belong to the random rain. Spawns only land there (topping up the band as
 // its cells die); births only land below it. Life is never overwritten; the rain's share is at most R / n.
 override SPAWN_RESERVE: u32 = 0u;
+// --spawn-pool S (with --recycle): random spawns are paid out of the energy pool, up to a share S of it per tick,
+// instead of out of the one square they land on (which in a dense closed world almost never holds enough).
+override SPAWN_POOL: f32 = 0.0;
 // --spawn-push k: random particles (start and spawns) get push/pull genes x k. Mutation keeps its own scale,
 // so lineages can evolve stronger pushes; k < 1 makes the random soup sluggish.
 override SPAWN_PUSH: f32 = 1.0;
@@ -926,8 +929,17 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
     let r = min(SPAWN_RESERVE, p.n);
     slot = p.n - r + (pcg(p.tick ^ p.seed * 0x9E3779B9u) + j * max(r / max(p.spawn_n, 1u), 1u)) % r;
   }
-  if (l == 0u) { s_alive = particles[slot].alive; }
-  if (workgroupUniformLoad(&s_alive) != 0u && !SPAWN_REPLACE) { return; }
+  if (l == 0u) {
+    s_alive = min(particles[slot].alive, 1u);
+    if (RECYCLE && SPAWN_POOL > 0.0) {
+      // how many whole spawns the share buys; the fraction left over is a chance of one more
+      let can = SPAWN_POOL * max(field[RECYCLE_OFF], 0.0) / (p.spawn_e + CORPSE);
+      let luck = f32(pcg(p.tick * 0x2545F491u ^ p.seed)) / 4294967296.0;
+      if (f32(j) + luck >= can) { s_alive = 2u; }
+    }
+  }
+  let taken = workgroupUniformLoad(&s_alive);
+  if (taken == 2u || (taken != 0u && !SPAWN_REPLACE)) { return; }
   let key = pcg(p.tick * 0x85EBCA6Bu ^ j * 0xC2B2AE35u ^ p.seed);
   for (var w = l; w < GW; w += 64u) { random_word(slot, key, w); }
   for (var k = l; k < NL * H; k += 64u) { hidden[slot * NL * H + k] = 0.0; }
@@ -936,7 +948,10 @@ fn spawn(@builtin(workgroup_id) wid: vec3u, @builtin(local_invocation_index) l: 
   if (l == 0u) {
     particles[slot] = random_particle(key);
     set_random_key(slot, key);
-    if (CONSERVE) {
+    if (RECYCLE && SPAWN_POOL > 0.0) {
+      particles[slot].energy = p.spawn_e;
+      atomicAdd(&delta[RECYCLE_OFF + 4u], fx(-(p.spawn_e + CORPSE)));   // settled by the next recycle_step
+    } else if (CONSERVE) {
       // A spawned cell's energy comes out of the field where it appears (up to half of what is there).
       let gs = vec2i(round(grid_of(particles[slot].pos)));
       let cs = cidx(gs.x, gs.y);

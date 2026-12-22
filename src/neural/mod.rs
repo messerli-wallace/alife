@@ -263,6 +263,8 @@ pub struct Cfg {
     pub spawn_replace: u32,
     /// the last N slots are kept for random spawns only (births never land there; life is never overwritten)
     pub spawn_reserve: u32,
+    /// --recycle: random spawns are paid from the energy pool, up to this share of it per tick (0 = from their square)
+    pub spawn_pool: f32,
     /// random particles start with push/pull genes x this (1 = unchanged)
     pub spawn_push: f32,
     /// each random particle's push scale also x 2^(s*u), u uniform in [-1,1]: a weak soup with rare strong pushers
@@ -559,6 +561,7 @@ impl Default for Cfg {
             spawn_n: 200,
             spawn_replace: 0,
             spawn_reserve: 0,
+            spawn_pool: 0.0,
             spawn_push: 1.0,
             spawn_push_spread: 0.0,
             field_force: 0.0,
@@ -906,6 +909,7 @@ impl Cfg {
             "spawn_n" => self.spawn_n = u()?,
             "spawn_replace" => self.spawn_replace = u()?.min(1),
             "spawn_reserve" => self.spawn_reserve = u()?,
+            "spawn_pool" => self.spawn_pool = f()?.clamp(0.0, 1.0),
             "spawn_push" => self.spawn_push = f()?.max(0.0),
             "spawn_push_spread" => self.spawn_push_spread = f()?.clamp(0.0, 8.0),
             "field_force" => self.field_force = f()?,
@@ -1527,6 +1531,7 @@ impl Engine {
             ("COOP", coop as u32 as f64),
             ("SPAWN_REPLACE", cfg.spawn_replace as f64),
             ("SPAWN_RESERVE", cfg.spawn_reserve.min(cfg.n_max) as f64),
+            ("SPAWN_POOL", cfg.spawn_pool as f64),
             ("SPAWN_PUSH", cfg.spawn_push as f64),
             ("SPAWN_SPREAD", cfg.spawn_push_spread as f64),
             ("FIELD_FORCE", cfg.field_force as f64),
