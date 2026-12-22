@@ -174,6 +174,10 @@ pub struct Cfg {
     pub sun_radius: f32,
     pub sun_speed: f32,
     pub sun_jump: u32,
+    /// seed of the 32 channels' diffusion and decay; 0 = --seed
+    pub chem_seed: u32,
+    /// seed of where the suns are and when they jump; 0 = --seed
+    pub sun_seed: u32,
     pub sun_channels: u32,
     pub n_src: u32,
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
@@ -555,6 +559,8 @@ impl Default for Cfg {
             sun_radius: 0.2,
             sun_speed: 0.002,
             sun_jump: 0,
+            chem_seed: 0,
+            sun_seed: 0,
             sun_channels: 4,
             n_src: 8,
             lifespan: 3000,
@@ -847,6 +853,8 @@ impl Cfg {
             "sun_radius" => self.sun_radius = f()?,
             "sun_speed" => self.sun_speed = f()?,
             "sun_jump" => self.sun_jump = u()?,
+            "chem_seed" => self.chem_seed = u()?,
+            "sun_seed" => self.sun_seed = u()?,
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
@@ -1104,7 +1112,8 @@ struct World {
 
 impl World {
     fn new(c: &Cfg) -> Self {
-        let mut r = Rng(0xF1E1D ^ ((c.seed as u64) << 20));
+        let pick = |s: u32| Rng(0xF1E1D ^ (((if s != 0 { s } else { c.seed }) as u64) << 20));
+        let mut r = pick(c.chem_seed);
         let mut diff = [0f32; F];
         let mut decay = [0f32; F];
         for k in 0..F {
@@ -1140,6 +1149,11 @@ impl World {
             let m = c.min_ch() as usize;
             if c.mineral_diff >= 0.0 { diff[m] = c.mineral_diff; }
             if c.mineral_decay >= 0.0 { decay[m] = c.mineral_decay; }
+        }
+        // the suns' own stream, past the channels' draws: with both seeds at 0 this is the same stream as before
+        let mut r = pick(c.sun_seed);
+        for _ in 0..2 * F {
+            r.f();
         }
         let mut src = Vec::new();
         let mut phase = Vec::new();
@@ -1847,7 +1861,7 @@ impl Engine {
             if c.sun_jump > 0 {
                 let off = (ph / std::f32::consts::TAU * c.sun_jump as f32) as u32;
                 let epoch = (tick + off) / c.sun_jump;
-                let mut h = (c.seed as u64) ^ ((s as u64) << 32) ^ ((epoch as u64) << 8) ^ 0x9E37_79B9_7F4A_7C15;
+                let mut h = (if c.sun_seed != 0 { c.sun_seed } else { c.seed } as u64) ^ ((s as u64) << 32) ^ ((epoch as u64) << 8) ^ 0x9E37_79B9_7F4A_7C15;
                 let mut nx = || {
                     h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);
                     let mut z = h;

@@ -18,7 +18,8 @@ m = re.search(r"self\.0 = self\.0\.wrapping_mul\((\w+)\)\.wrapping_add\((\w+)\)"
 MUL, ADD = (int(re.sub(r"u64$", "", v).replace("_", ""), 0) for v in m.groups())
 
 def suns(cfg, tick):
-    r = Rng(0xF1E1D ^ (int(cfg["seed"]) << 20))
+    seed = int(cfg.get("sun_seed", 0)) or int(cfg["seed"])
+    r = Rng(0xF1E1D ^ (seed << 20))
     for _ in range(64): r.f()                      # 32 channels: diffusion, decay
     out, sp, K = [], float(cfg["sun_speed"]), int(cfg["sun_jump"])
     for s in range(int(cfg["n_src"])):
@@ -29,7 +30,7 @@ def suns(cfg, tick):
         x = cx + ax * math.sin(wx * tick + ph); y = cy + ay * math.cos(wy * tick + ph * 1.7)
         x, y = (x + 1) % 2 - 1, (y + 1) % 2 - 1
         if K:                                      # --sun-jump K: a new random spot every K ticks
-            h = (int(cfg["seed"]) ^ (s << 32) ^ (((tick + int(ph / math.tau * K)) // K) << 8) ^ 0x9E3779B97F4A7C15) & M64
+            h = (seed ^ (s << 32) ^ (((tick + int(ph / math.tau * K)) // K) << 8) ^ 0x9E3779B97F4A7C15) & M64
             v = []
             for _ in range(2):
                 h = (h + 0x9E3779B97F4A7C15) & M64; z = h
