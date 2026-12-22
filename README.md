@@ -73,7 +73,7 @@ because it can change trajectories. Rendering an existing replay never requires 
 
 ## Run on Google Colab
 
-Open [`tools/colab/alife_colab.ipynb`](https://colab.research.google.com/github/messerli-wallace/alife/blob/master/tools/colab/alife_colab.ipynb)
+Open [`tools/colab/alife_colab.ipynb`](https://colab.research.google.com/github/messerli-wallace/alife/blob/main/tools/colab/alife_colab.ipynb)
 in Colab, pick an NVIDIA GPU runtime (T4, L4, A100) and *Run all*. It installs the Vulkan driver, builds the
 engine, runs the recipes in checkpointed chunks on Google Drive (a disconnect resumes where it stopped) and
 renders videos. TPUs can't run it (no Vulkan).

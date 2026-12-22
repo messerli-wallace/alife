@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # alife-update.sh - update the box's alife engine from git and switch to it only if the build succeeds.
 #
-#   bash ~/alife-update.sh            # pull master, build, point ~/alife/bin/alife at the new binary
+#   bash ~/alife-update.sh            # pull main, build, point ~/alife/bin/alife at the new binary
 #   bash ~/alife-update.sh <ref>      # build a branch / tag / commit instead (e.g. a PR branch)
 #
 # Layout:
@@ -10,7 +10,7 @@
 #   ~/alife/bin/alife-<sha> one binary per built commit (the last 5 are kept)
 # Running sims keep the binary they started with; only new runs pick up the new one.
 set -euo pipefail
-SRC="$HOME/alife-src"; BIN="$HOME/alife/bin"; REF="${1:-master}"
+SRC="$HOME/alife-src"; BIN="$HOME/alife/bin"; REF="${1:-main}"
 export PATH="$HOME/.cargo/bin:$PATH"
 mkdir -p "$BIN"
 [ -d "$SRC/.git" ] || git clone -q https://github.com/messerli-wallace/alife.git "$SRC"
