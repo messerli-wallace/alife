@@ -49,6 +49,9 @@ def inside(xx, yy, px, py, ux, uy, S, R, L):       # pixels where this sun gives
 def main(log, mp4, out, want):
     cfg = dict(re.findall(r"(\w+): ([^,{}]+)", re.search(r"Cfg \{(.*)\}", open(log).read()).group(1)))
     L = float(cfg["sun_elong"]); assert float(cfg["wrap"]) != 0 and float(cfg["world_scale"]) == 1
+    t0 = 0                                         # a run continued with --load starts at its checkpoint's tick
+    if cfg.get("load", "None") != "None":
+        t0 = int(re.search(r"^tick\s+(\d+)", open(log).read(), re.M).group(1)) - int(cfg["report_every"])
     S = int(cfg["size"]); R = float(cfg["sun_radius"]) * math.sqrt(math.log(10)) * S / 2
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", mp4, "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
     fr = np.frombuffer(raw, np.uint8).reshape(-1, S, S, 3)
@@ -61,14 +64,14 @@ def main(log, mp4, out, want):
         best = None
         for flip in (1,):  # the renderer draws y downwards
             lit = np.zeros((S, S), bool); c = []
-            for x, y, ux, uy in suns(cfg, k * int(cfg["frame_every"])):
+            for x, y, ux, uy in suns(cfg, t0 + k * int(cfg["frame_every"])):
                 px, py = (x + 1) / 2 * S, (1 + flip * y) / 2 * S; c.append((px, py, ux, uy))
                 lit |= inside(xx, yy, px, py, ux, uy, S, R, L)
             sc = (lit & body).sum() / max(body.sum(), 1)
             if best is None or sc > best[0]: best = (sc, flip, lit, c)
         sc, flip, lit, c = best
         # ticks since each spot was last lit (looked back 6000 ticks, every 100)
-        now = k * int(cfg["frame_every"]); dark = np.full((S, S), 6000.0)
+        now = t0 + k * int(cfg["frame_every"]); dark = np.full((S, S), 6000.0)
         for back in range(min(6000, now) // 100 * 100, -1, -100):
             for x, y, ux, uy in suns(cfg, now - back):
                 dark[inside(xx, yy, (x + 1) / 2 * S, (1 + flip * y) / 2 * S, ux, uy, S, R, L)] = back
@@ -80,7 +83,7 @@ def main(log, mp4, out, want):
             y, x = np.nonzero(q); ev = np.linalg.eigvalsh(np.cov(np.stack([x, y])))
             f = (q & lit).sum() / ar
             if f < 0.25: off.append((int(x.mean()), int(y.mean()), ar, round(math.sqrt(ev[1] / max(ev[0], 1e-6)), 2), int(np.median(dark[q])), int(dark[q].min())))
-        print(f"frame {k} tick {k * int(cfg['frame_every'])} flip {flip}: lit {lit.mean():.2f} of world, {sc:.2f} of body area; bodies off the light (x y area elong, ticks since lit: median, latest part): {off}; whole world median {int(np.median(dark))}")
+        print(f"frame {k} tick {t0 + k * int(cfg['frame_every'])} flip {flip}: lit {lit.mean():.2f} of world, {sc:.2f} of body area; bodies off the light (x y area elong, ticks since lit: median, latest part): {off}; whole world median {int(np.median(dark))}")
         im = Image.fromarray(fr[k]); d = ImageDraw.Draw(im)
         for px, py, ux, uy in c:
             ring = [(px + L * R * math.cos(a) * ux + R * math.sin(a) * uy, py + L * R * math.cos(a) * uy - R * math.sin(a) * ux)
