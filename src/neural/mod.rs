@@ -335,6 +335,9 @@ pub struct Cfg {
     /// --biome S: habitats -- each channel's decay is x2^(S*b) over a smooth per-channel map b; --biome-k K: waves across the world
     pub biome: f32,
     pub biome_k: f32,
+    /// --biome-round 1: the habitat map is round patches instead of the old map, whose cos(k(x - y)) term drew every
+    /// habitat as a stripe leaning the same way (and the bodies in it leaned too).
+    pub biome_round: u32,
     /// --diff-cap D: cap every channel's diffusion (0.125 = no checkerboard artefacts); 0 = off
     pub diff_cap: f32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
@@ -606,6 +609,7 @@ impl Default for Cfg {
             drift: 0.0,
             biome: 0.0,
             biome_k: 1.0,
+            biome_round: 0,
             diff_cap: 0.0,
             cull: 0.0,
             conserve: 0.0,
@@ -955,6 +959,7 @@ impl Cfg {
             "drift" => self.drift = f()?,
             "biome" => self.biome = f()?,
             "biome_k" => self.biome_k = f()?,
+            "biome_round" => self.biome_round = u()?,
             "diff_cap" => self.diff_cap = f()?,
             "poop_ch" => self.poop_ch = f()? as i32,   // -1: waste channels; -2: the first food channel (after the suns)
             "cull" => self.cull = f()?,
@@ -1579,6 +1584,7 @@ impl Engine {
             ("DRIFT", cfg.drift as f64),
             ("BIOME", cfg.biome as f64),
             ("BIOME_K", cfg.biome_k.round().max(1.0) as f64),
+            ("BIOME_ROUND", if cfg.biome_round != 0 { 1.0 } else { 0.0 }),
             ("POOP_CH", cfg.dung_ch().min(F as i32 - 1) as f64),
             ("BIN_SIDE", BIN_SIDE as f64),
             ("SLOT_START", if sort_slots && mark_slots { slot_start as f64 } else { 0.0 }),

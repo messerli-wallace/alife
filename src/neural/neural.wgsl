@@ -496,13 +496,16 @@ override DRIFT: f32 = 0.0;
 // per channel, so one world holds many habitats. Off (0) = bit-identical.
 override BIOME: f32 = 0.0;
 override BIOME_K: f32 = 1.0;
+// --biome-round 1: round patches. The default map's cos(k(x - y)) term makes diagonal stripes, all leaning one way.
+override BIOME_ROUND: bool = false;
 fn biome_f(c: u32, wp: vec2f) -> f32 {
   if (BIOME == 0.0) { return 1.0; }
   let fc = f32(c);
   let px = fract(fc * 0.6180339) * 6.2831853;
   let py = fract(fc * 0.4142136 + 0.37) * 6.2831853;
   let k = BIOME_K * 3.14159265;
-  let b = 0.5 * (sin(k * (wp.x + 1.0) + px) + sin(k * (wp.y + 1.0) + py)) * cos(k * (wp.x - wp.y) + px - py);
+  let s = 0.5 * (sin(k * (wp.x + 1.0) + px) + sin(k * (wp.y + 1.0) + py));
+  let b = select(s * cos(k * (wp.x - wp.y) + px - py), s, BIOME_ROUND);
   return exp2(BIOME * b);
 }
 fn flush_trail(g: vec2f, vel: vec2f, c: u32, v: i32) {
