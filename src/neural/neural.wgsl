@@ -513,6 +513,17 @@ fn biome_f(c: u32, wp: vec2f) -> f32 {
   let b = select(s * cos(k * (wp.x - wp.y) + px - py), s, BIOME_ROUND);
   return exp2(BIOME * b);
 }
+// --ladder L (after Baym et al. 2016 and Fraser's strips): the world is cut into --strips N upright strips and living
+// costs m times as much in each, m rising left to right from 1 to L (evenly, or by equal factors with --ladder-geo 1).
+// The world wraps, so the hardest strip also touches the easiest. With --recycle the extra cost goes to the shared pool,
+// not to the cell's own square: a harder strip is dearer, not richer. 1 = off, bit-identical.
+override LADDER: f32 = 1.0;
+override STRIPS: u32 = 10u;
+override LADDER_GEO: bool = false;
+fn ladder_mult(x: f32) -> f32 {
+  let k = clamp(floor((x + 1.0) * 0.5 * f32(STRIPS)), 0.0, f32(STRIPS - 1u)) / f32(max(STRIPS, 2u) - 1u);
+  return select(1.0 + (LADDER - 1.0) * k, pow(LADDER, k), LADDER_GEO);
+}
 fn flush_trail(g: vec2f, vel: vec2f, c: u32, v: i32) {
   if (v == 0) { return; }
   let sp = length(vel);
@@ -2806,6 +2817,8 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // --div-reg: common genome kinds live dearer (negative frequency dependence)
   if (DIV_REG > 0.0) { let dk = dreg_kind(i); cost *= p.dreg[dk / 4u][dk % 4u]; }
   e -= cost;
+  var extra = 0.0;
+  if (LADDER != 1.0) { extra = cost * (ladder_mult(pt.pos.x) - 1.0); e -= extra; }
   // Everything spent goes back into the field (a share of it), along the aim:
   // every living cell is a source that others can eat, follow or avoid.
   // waste_mode 1: waste is what the cell cannot use: it goes to the channels that
@@ -2832,7 +2845,13 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     if (!NO_ECAP && e > 0.0) { clip = max(e - p.div_min * 8.0, 0.0); }
     var spent = cost + bal_lost * BAL_PASS + cons_loss + pred_loss + clip;
     // --strict-energy: a cell killed below zero (a big poison dose in a rich field) can't release energy it never had
-    if (STRICT_ENERGY) { spent = max(spent + min(e, 0.0), 0.0); }
+    if (LADDER != 1.0) {
+      let due = spent + extra;
+      let had = select(due, max(due + min(e, 0.0), 0.0), STRICT_ENERGY) / max(due, 1e-12);
+      spent *= had;
+      extra *= had;
+      if (RECYCLE && l == 0u) { atomicAdd(&delta[RECYCLE_OFF + 4u], fx(extra)); }
+    } else if (STRICT_ENERGY) { spent = max(spent + min(e, 0.0), 0.0); }
     ws = spent;
     // --recycle-waste W: a share W of what a cell spends goes to the pool (back as sunlight at the suns), not to its square
     if (RECYCLE && RECYCLE_WASTE > 0.0) {

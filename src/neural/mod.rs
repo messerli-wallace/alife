@@ -344,6 +344,11 @@ pub struct Cfg {
     pub diff_cap: f32,
     /// extrinsic mortality: per-tick chance any cell dies (not heritable; keeps generations turning over). 0 = off
     pub cull: f32,
+    /// --ladder L: living costs 1x in the leftmost of --strips N upright strips, rising to Lx in the rightmost
+    /// (even steps, or equal factors with --ladder-geo 1). 1 = off
+    pub ladder: f32,
+    pub strips: u32,
+    pub ladder_geo: u32,
     /// energy conservation: everything a cell loses goes back into the field; spawns take from it. 0 = off
     pub conserve: f32,
     /// fraction of a cell's stored energy it loses per tick (heat); 0 = off
@@ -617,6 +622,9 @@ impl Default for Cfg {
             biome_round: 0,
             diff_cap: 0.0,
             cull: 0.0,
+            ladder: 1.0,
+            strips: 10,
+            ladder_geo: 0,
             conserve: 0.0,
             store_leak: 0.0,
             push_grad: 0.0,
@@ -971,6 +979,9 @@ impl Cfg {
             "diff_cap" => self.diff_cap = f()?,
             "poop_ch" => self.poop_ch = f()? as i32,   // -1: waste channels; -2: the first food channel (after the suns)
             "cull" => self.cull = f()?,
+            "ladder" => self.ladder = f()?.max(0.0),
+            "strips" => self.strips = u()?.max(1),
+            "ladder_geo" => self.ladder_geo = u()?,
             "conserve" => self.conserve = f()?,
             "store_leak" => self.store_leak = f()?,
             "push_grad" => self.push_grad = f()?,
@@ -1621,6 +1632,9 @@ impl Engine {
             ("RANDOM_KEYS", if random_inputs { jobs_words as f64 } else { 0.0 }),
             ("GUT_OFF", (n * (ACT as u64 + 8)) as f64),
             ("CULL", cfg.cull as f64),
+            ("LADDER", cfg.ladder as f64),
+            ("STRIPS", cfg.strips as f64),
+            ("LADDER_GEO", if cfg.ladder_geo != 0 { 1.0 } else { 0.0 }),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
             ("STORE_LEAK", cfg.store_leak as f64),
             ("PUSH_GRAD", cfg.push_grad as f64),
@@ -3876,6 +3890,18 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf, brain,
             if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.poop > 0.0 { format!("  poops {:.1e}", s.poops) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
         );
+        if cfg.ladder != 1.0 {
+            // cells and mean energy per strip, easiest first
+            let k = cfg.strips as usize;
+            let mut c = vec![(0u32, 0f32); k];
+            for q in eng.particles().iter().filter(|q| q.alive != 0) {
+                let b = (((q.pos[0] + 1.0) * 0.5 * k as f32) as usize).min(k - 1);
+                c[b].0 += 1;
+                c[b].1 += q.energy;
+            }
+            let j = |v: Vec<String>| v.join(" ");
+            println!("  strips {}  energy {}", j(c.iter().map(|x| x.0.to_string()).collect()), j(c.iter().map(|x| format!("{:.2}", x.1 / x.0.max(1) as f32)).collect()));
+        }
         last = Instant::now();
         last_tick = eng.tick;
         // Turnover watchdog. born/died above are counts for the LAST TICK only; say it in units that cannot be
