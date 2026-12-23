@@ -222,6 +222,8 @@ const MAX_HGT: u32 = 16384u;
 override AGE_DEATH: bool = false;
 override AGE_DEATH_AT: f32 = 0.05;
 override CULL: f32 = 0.0;
+// --fid-rate R: copy fidelity q also scales effective mutation rate by 2^(-R*q) (0 = off, scales sigma only).
+override FID_RATE: f32 = 0.0;
 // --conserve: energy is conserved everywhere except the sun (source) and field decay (sink): absorption
 // losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
 override CONSERVE: bool = false;
@@ -2956,10 +2958,14 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
 }
 
 // --- divide ---------------------------------------------------------------------
-fn mutate(v: f32, key: u32, sigma: f32) -> f32 {
-  if (rnd(key) >= p.mut_rate) { return v; }
+fn mutate_r(v: f32, key: u32, rate: f32, sigma: f32) -> f32 {
+  if (rnd(key) >= rate) { return v; }
   let m = rnd(pcg(key)) + rnd(pcg(key ^ 0x1234567u)) - 1.0;
   return clamp(v + m * sigma, -8.0, 8.0);
+}
+
+fn mutate(v: f32, key: u32, sigma: f32) -> f32 {
+  return mutate_r(v, key, p.mut_rate, sigma);
 }
 
 @compute @workgroup_size(64)
@@ -3078,6 +3084,11 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     let child = atomicLoad(&jobs[jb + 1u]);
     let r0 = atomicLoad(&jobs[jb + 2u]);
     let sigma = bitcast<f32>(atomicLoad(&jobs[jb + 3u]));
+    var mrate = p.mut_rate;
+    if (FID_RATE > 0.0) {
+      let q = clamp(unpack2x16float(gw(i, OFF_TRAIT + 1u)).x, 0.0, 8.0);
+      mrate = p.mut_rate * exp2(-FID_RATE * q);
+    }
     let mk = pcg(r0 ^ 0x6A09E667u);
     var mac = vec3u(0u);
     if (MACRO_P > 0.0 && rnd(mk) < MACRO_P) {
@@ -3086,7 +3097,7 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
       if (l == 0u) { atomicAdd(&stats[26], 1u); }
     }
     if (l == 0u) { set_random_key(child, 0u); }
-    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, w, mac); }
+    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, mrate, w, mac); }
     if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
     if (NN_MOTOR > 0.0 && l < 2u) { act[mslot(child) + l] = select(0.0, act[mslot(i) + l], INHERIT); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
@@ -3392,26 +3403,26 @@ fn arch_step(kh: u32) -> f32 {
   return 1.0 + floor(rnd(pcg(kh ^ 0x7F4A7C15u)) * GROW_STEP);
 }
 
-fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, w: u32, mac: vec3u) {
+fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: vec3u) {
   {
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
     let v = macro_src(i, w, mac, kw);
-    var a = mutate(v.x, kw, sigma);
-    var b = mutate(v.y, kw ^ 0x68E31DA4u, sigma);
+    var a = mutate_r(v.x, kw, mrate, sigma);
+    var b = mutate_r(v.y, kw ^ 0x68E31DA4u, mrate, sigma);
     if (w == OFF_TRAIT) {
       // Brain size: occasionally gain or lose a unit (an architecture mutation).
       let kh = pcg(kw ^ 0xB5297A4Du);
       b = v.y;
-      if (rnd(kh) < p.mut_rate * GROW) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 1.0, f32(H)); }
+      if (rnd(kh) < mrate * GROW) { b = clamp(v.y + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 1.0, f32(H)); }
     }
     if (w == OFF_T2 || w == OFF_T2 + 1u) {
       // Deeper layers gain or lose a unit at a time, like layer 1.
       let kh = pcg(kw ^ 0x2C1B3C6Du);
       a = v.x;
-      if (rnd(kh) < p.mut_rate * GROW) { a = clamp(v.x + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 0.0, f32(H)); }
+      if (rnd(kh) < mrate * GROW) { a = clamp(v.x + select(-1.0, 1.0, rnd(pcg(kh)) < 0.5) * arch_step(kh), 0.0, f32(H)); }
     }
     if (w == OFF_TRAIT + 1u) {
-      // Fidelity mutates at the base scale (else high fidelity would freeze itself).
+      // Fidelity mutates at the base rate and scale (else high fidelity would freeze itself).
       a = clamp(mutate(v.x, kw ^ 0x1B873593u, p.mut_scale), 0.0, 8.0);
       b = fract(v.y + (rnd(kw) - 0.5) * 0.02);  // lineage hue drifts slowly
     }
