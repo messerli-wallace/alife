@@ -2033,8 +2033,9 @@ impl Engine {
 
     fn init_pool(&self) {
         if self.cfg.recycle > 0.0 {
-            // the founders bring spawn_e each; the pool starts with the rest of the budget (the ledger settles the remainder)
-            let founders = self.cfg.n_init.min(self.cfg.n_max) as f32 * self.cfg.spawn_e;
+            // the founders bring spawn_e and their --corpse reserve each; the pool starts with the rest of the budget
+            // (the ledger settles the remainder, but only every 5 reports)
+            let founders = self.cfg.n_init.min(self.cfg.n_max) as f32 * (self.cfg.spawn_e + self.cfg.corpse);
             let pool = (self.cfg.recycle * (self.cfg.res * self.cfg.res) as f32 - founders).max(0.0);
             self.gpu.queue.write_buffer(&self.field, self.recycle_off * 4, bytemuck::cast_slice(&[pool, 0.0f32, 0.0, 0.0]));
             let nr = (self.cfg.recycle_regions * self.cfg.recycle_regions) as usize;
