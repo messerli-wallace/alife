@@ -460,7 +460,7 @@ fn sample_kin(g: vec2f, c1: f32, s1: f32, c2: f32, s2: f32) -> f32 {
   return rk - max(KIN_COHERE - 1.0, 0.0) * ro;
 }
 
-fn fx(v: f32) -> i32 { if (abs(v) > 16384.0) { atomicAdd(&stats[29], 1u); } return i32(round(v * FIX)); }
+fn fx(v: f32) -> i32 { if (abs(v) > 16384.0) { atomicAdd(&stats[29], 1u); } return i32(round(clamp(v, -32767.0, 32767.0) * FIX)); }
 
 // Deposits/removals go to the nearest grid cell (one atomic per channel).
 fn put(g: vec2f, c: u32, amount: f32) {
@@ -1272,7 +1272,27 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
   var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
-  if (p.absorb_ctl != 0.0) { take *= act[i * ACT + 36u + c] * gate_scale(i); }
+  if (p.absorb_ctl != 0.0) {
+    var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
+    if (POISON_LEAK > 0.0) {
+      let ev_d = unpack2x16float(gw(i, OFF_CHEM + c / 2u));
+      var evc_d = clamp(select(ev_d.x, ev_d.y, (c & 1u) == 1u), -1.0, 1.0);
+      if (p.ev_norm == 1u || p.ev_norm == 2u) {
+        s_red[l] = vec4f(evc_d, 0.0, 0.0, 0.0);
+        workgroupBarrier();
+        for (var s = 16u; s > 0u; s = s >> 1u) {
+          if (l < s) { s_red[l] += s_red[l + s]; }
+          workgroupBarrier();
+        }
+        evc_d -= s_red[0].x / f32(F);
+        workgroupBarrier();
+      }
+      if (evc_d < 0.0 && c >= SUN_CH && !(HEAT_IMMUNE && act[i * ACT + 4u + c] > 0.12)) {
+        ag_d = max(ag_d, POISON_LEAK);
+      }
+    }
+    take *= ag_d;
+  }
   if (FIELD_COMPETE && take > 1e-6) {
     take = min(take, field[ci * F + c] * 0.25);
     // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
@@ -1836,6 +1856,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
           if (fv > 0.0) { atomicAdd(&delta[q * F + c], fx(-take * fv / ksum)); }
         }
       }
+    } else if (WRITE_BILINEAR) {
+      // Subtract from ci (the exact square FIELD_COMPETE reserved take from) so bilinear smearing never creates free energy on empty neighbors.
+      atomicAdd(&delta[ci * F + c], fx(-take));
     } else {
       dacc += fx(-take);
     }
@@ -2652,7 +2675,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     } else {
       let rem = min(-sa * amt, val * 0.5);
       if (rem > 1e-6) {
-        dacc += fx(-rem);
+        if (WRITE_BILINEAR) { atomicAdd(&delta[ci * F + c], fx(-rem)); } else { dacc += fx(-rem); }
         atomicAdd(&stats[12], u32(rem * 100000.0));
       }
     }
@@ -2693,7 +2716,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let dep = aim * (0.5 * amt) * p.write_eff;
       if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
       let rem = min(dig_aim * (0.5 * amt), max(val, 0.0) * 0.5);
-      if (rem > 1e-6) { dacc += fx(-rem); wdep -= rem; atomicAdd(&stats[12], u32(rem * 100000.0)); }
+      if (rem > 1e-6) { if (WRITE_BILINEAR) { atomicAdd(&delta[ci * F + c], fx(-rem)); } else { dacc += fx(-rem); } wdep -= rem; atomicAdd(&stats[12], u32(rem * 100000.0)); }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else {
       var amt = min(wamt * p.write_max, max(e, 0.0));
