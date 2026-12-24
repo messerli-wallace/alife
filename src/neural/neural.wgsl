@@ -2647,7 +2647,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
       if (sig && select(aim * amt > 1e-6, abs(aim * amt) > 1e-6, SIGNED_SIG || SIG_WAVE > 0.0)) {
-        if (WRITE_TRAIL != 0.0) { wacc += fx(aim * amt); } else { dacc += fx(aim * amt); }
+        let sdep = aim * amt;
+        if (WRITE_TRAIL != 0.0) { wacc += fx(sdep); } else { dacc += fx(sdep); }
+        wdep = sdep;
       }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else if (AIM_SIGNED) {
@@ -2688,7 +2690,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       if (abs(wdep) > 0.0 && gl > 1e-12) {
         rp = -select(pv.x, pv.y, odd) * (vec2f(gx, gy) / gl) * tanh(wdep * p.push_scale * 5.0 * RECOIL_K);
       }
-    } else if (wdep > 0.0 && gl > 1e-12) {
+    } else if (abs(wdep) > 0.0 && gl > 1e-12) {
       rp = -select(pv.x, pv.y, odd) * (vec2f(gx, gy) / gl) * tanh(wdep * p.push_scale * 5.0 * RECOIL_K);
     }
     workgroupBarrier();
@@ -3175,7 +3177,7 @@ fn merge_pick(@builtin(global_invocation_id) gid: vec3u) {
   if (jn >= MAX_MRG) { return; }
   atomicStore(&jobs[MRG_JOBS + jn * 2u], i);
   atomicStore(&jobs[MRG_JOBS + jn * 2u + 1u], d);
-  pt.energy += max(particles[d].energy, 0.0);
+  pt.energy += max(particles[d].energy, 0.0) + select(0.0, CORPSE, CONSERVE && CORPSE > 0.0);
   particles[i] = pt;
   particles[d].alive = 0u;
   atomicAdd(&stats[17], 1u);
