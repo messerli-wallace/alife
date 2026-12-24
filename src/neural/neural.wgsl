@@ -241,6 +241,13 @@ override PUSH_R: f32 = 1.0;
 override E_MOVE: f32 = 0.0;
 override KIN_COHERE: f32 = 0.0;
 override KIN_COHERE_OFF: u32 = 0u;
+// --waste-trail D (>0): continuous metabolic waste is deposited D * tanh(|v|*3) squares behind velocity
+// (0 at rest so static moss stays round; moving swimmers stream a continuous single-line rear wake).
+override WASTE_TRAIL: f32 = 0.0;
+// --wake-align K (>0): field-mediated hydrodynamic fluid slipstream (3 grid planes px, py, mass at WAKE_OFF).
+// Moving bodies drag the local fluid; trailing cells draft into the slipstream without moving static moss.
+override WAKE_ALIGN: f32 = 0.0;
+override WAKE_OFF: u32 = 0u;
 // --goldilocks G (>0): non-monotonic Goldilocks field potential + cooperative body digestion bonus
 // on PUSH_FREE channels (G = characteristic morphogen concentration scale; 0 = off, bitwise identical).
 override GOLDILOCKS: f32 = 0.0;
@@ -734,6 +741,20 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
       field_next[kc] = f32(atomicLoad(&delta[kc])) * INV_FIX;
     }
   }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    let i0 = cidx(x - 1, y);
+    let i1 = cidx(x + 1, y);
+    let i2 = cidx(x, y - 1);
+    let i3 = cidx(x, y + 1);
+    for (var k = 0u; k < 3u; k++) {
+      let wo = WAKE_OFF + k * cells;
+      let prev = field[wo + id];
+      let lapw = field[wo + i0] + field[wo + i1] + field[wo + i2] + field[wo + i3] - 4.0 * prev;
+      let dep = f32(atomicLoad(&delta[wo + id])) * INV_FIX;
+      field_next[wo + id] = 0.72 * (prev + 0.12 * lapw) + dep;
+    }
+  }
   return rec;
 }
 
@@ -798,6 +819,13 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
       } else {
         field_next[kc] = field[kc];
       }
+    }
+  }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 3u; k++) {
+      let wo = WAKE_OFF + k * cells;
+      field_next[wo + id] = field[wo + id];
     }
   }
 }
@@ -2100,6 +2128,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     atomicAdd(&delta[KIN_COHERE_OFF + 2u * cells + ci], fx(cos(2.0 * kin_hue)));
     atomicAdd(&delta[KIN_COHERE_OFF + 3u * cells + ci], fx(sin(2.0 * kin_hue)));
   }
+  if (WAKE_ALIGN > 0.0 && l == 0u) {
+    let cells = p.res * p.res;
+    atomicAdd(&delta[WAKE_OFF + ci], fx(pt.vel.x));
+    atomicAdd(&delta[WAKE_OFF + cells + ci], fx(pt.vel.y));
+    atomicAdd(&delta[WAKE_OFF + 2u * cells + ci], fx(1.0));
+  }
   // Think (staggered: each particle every think_every ticks).
   var think = ((p.tick + i) % think_t(i)) == 0u;
   if ((FREEZE_ALL || (TEST_DECISIONS && arm == 2u)) && pt.age >= 4u) { think = false; }
@@ -2777,6 +2811,15 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       acc += NN_MOTOR * vec2f(act[ms], act[ms + 1u]);
     }
   }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    let wm = sample_plane(g, WAKE_OFF + 2u * cells);
+    if (wm > 0.1) {
+      let u_fl = vec2f(sample_plane(g, WAKE_OFF), sample_plane(g, WAKE_OFF + cells)) / (wm + 0.5);
+      let ulen = length(u_fl);
+      acc += WAKE_ALIGN * (u_fl - pt.vel) * tanh(ulen * 2.0);
+    }
+  }
   let al = length(acc);
   if (PUSH_LIN > 0.0 || PUSH_FREE > 0.0) {
     if (al > 1e-9) { acc *= ACC_CAP * tanh(al / ACC_CAP) / al; }
@@ -2883,7 +2926,16 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
   }
   let waste = wdir * ws;
-  if (waste > 1e-7) { dacc += fx(waste); }
+  if (waste > 1e-7) {
+    if (WASTE_TRAIL != 0.0) {
+      let wsp = length(v);
+      var woff = vec2f(0.0);
+      if (wsp > 1e-5) { woff = -v / wsp * (WASTE_TRAIL * tanh(wsp * 3.0)); }
+      flush_delta(grid_of(pos) + woff, c, fx(waste));
+    } else {
+      dacc += fx(waste);
+    }
+  }
   pt.age += 1u;
   var old = p.lifespan > 0u && pt.age > p.lifespan;
   if (AGE_DEATH && g_dk < AGE_DEATH_AT) { old = true; }

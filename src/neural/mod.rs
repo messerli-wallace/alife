@@ -434,6 +434,8 @@ pub struct Cfg {
     pub push_r: f32,
     pub e_move: f32,
     pub kin_cohere: f32,
+    pub waste_trail: f32,
+    pub wake_align: f32,
     pub goldilocks: f32,
     pub share_evo: u32,
     pub share_bins: u32,
@@ -675,6 +677,8 @@ impl Default for Cfg {
             push_r: 1.0,
             e_move: 0.0,
             kin_cohere: 0.0,
+            waste_trail: 0.0,
+            wake_align: 0.0,
             goldilocks: 0.0,
             share_evo: 0,
             share_bins: 8,
@@ -1033,6 +1037,8 @@ impl Cfg {
             "push_r" => self.push_r = f()?,
             "e_move" => self.e_move = f()?,
             "kin_cohere" => self.kin_cohere = f()?,
+            "waste_trail" => self.waste_trail = f()?,
+            "wake_align" => self.wake_align = f()?,
             "goldilocks" => self.goldilocks = f()?,
             "share_evo" => self.share_evo = u()?,
             "share_bins" => self.share_bins = u()?.max(1),
@@ -1442,6 +1448,9 @@ impl Engine {
         // kin-selective liquid cohesion (--kin-cohere): 4 blurred hue harmonic planes
         let kin_cohere_off = cells * (F as u64 + 1 + extra);
         let extra = extra + if cfg.kin_cohere > 0.0 { 4 } else { 0 };
+        // hydrodynamic fluid slipstream (--wake-align): 3 viscous momentum/mass planes (px, py, m)
+        let wake_off = cells * (F as u64 + 1 + extra);
+        let extra = extra + if cfg.wake_align > 0.0 { 3 } else { 0 };
         // --recycle: one more plane; its first words are the energy pool and the sun payout factor
         let recycle_off = cells * (F as u64 + 1 + extra);
         let extra = extra + if cfg.recycle > 0.0 { 1 } else { 0 };
@@ -1689,6 +1698,9 @@ impl Engine {
             ("E_MOVE", cfg.e_move as f64),
             ("KIN_COHERE", if cfg.cohere != 0.0 { cfg.kin_cohere as f64 } else { 0.0 }),
             ("KIN_COHERE_OFF", kin_cohere_off as f64),
+            ("WASTE_TRAIL", cfg.waste_trail as f64),
+            ("WAKE_ALIGN", cfg.wake_align as f64),
+            ("WAKE_OFF", wake_off as f64),
             ("FID_RATE", cfg.fid_rate as f64),
             ("RECYCLE", if cfg.recycle > 0.0 { 1.0 } else { 0.0 }),
             ("RECYCLE_OFF", if cfg.recycle > 0.0 { recycle_off as f64 } else { 0.0 }),
