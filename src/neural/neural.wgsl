@@ -209,7 +209,7 @@ override HGT: bool = false;
 override HGT_P: f32 = 0.0;
 override HGT_LEN: u32 = 64u;
 override HGT_DON: u32 = 0u;      // jobs-buffer offset of the per-square donor keys
-const HGT_JOBS: u32 = 65540u;     // 4 + MAX_JOBS * 4: swap jobs, 3 words each
+const HGT_JOBS: u32 = 262148u;    // 4 + MAX_JOBS * 4: swap jobs, 3 words each
 const MAX_HGT: u32 = 16384u;
 // Merging (--merge P, symbiogenesis): a cell absorbs a neighbour whole. Per grid square, one
 // would-be donor and one would-be receiver are picked by hash (as for gene swap). The receiver
@@ -263,6 +263,15 @@ const MAX_MRG: u32 = 16384u;
 fn hgt_role(i: u32) -> u32 { return pcg(i * 0x9E3779B1u ^ p.tick * 0x85EBCA77u ^ p.seed * 0xC2B2AE3Du); }
 // Probe (--write-force 1): the write gate is always open; the net still sets amount and aim.
 override WRITE_FORCE: bool = false;
+// First-principles smooth write gate (--write-smooth 1): removes the hard wgate > 0.5 step cliff
+// by scaling write volume continuously by wgate^2 * wamt (0..1) so cells can emit tiny traces or pulses.
+override WRITE_SMOOTH: bool = false;
+// Universal passive membrane permeability (--passive-abs P): every channel has at least a small
+// passive exposure floor P before active transport modulation: ag = P + (1 - P) * ag.
+override PASSIVE_ABS: f32 = 0.0;
+// Clean Xavier weight init with zero hidden/output biases (--xavier-init 1) so early brains respond
+// to field gradients instead of being drowned out by static bias.
+override XAVIER_INIT: bool = false;
 // Ablation (--gate-static 2): the whole net freezes after a cell's first ticks (split, child share,
 // writes, aim, absorb gates): does anything the net does in the moment matter?
 override FREEZE_ALL: bool = false;
@@ -331,7 +340,7 @@ struct Particle {
 // `divide` decides and records; `divide_copy` copies the genomes with many threads each.
 @group(0) @binding(8) var<storage, read_write> jobs: array<atomic<u32>>;
 {{GENOME_BUFFERS}}
-const MAX_JOBS: u32 = 16384u;
+const MAX_JOBS: u32 = 65536u;
 
 // --- genome storage: slots are spread over up to 32 buffers (a binding caps at 2 GB) ---
 // One genome buffer (the usual case up to ~90k slots): plain indexing, no switch or division,
@@ -849,6 +858,13 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
       field_next[wo + id] = field[wo + id];
     }
   }
+  if (RECYCLE && id == 0u) {
+    for (var k = 0u; k < 4u; k++) { field_next[RECYCLE_OFF + k] = field[RECYCLE_OFF + k]; }
+    if (RECYCLE_REG > 1u) {
+      let nr2 = 2u * RECYCLE_REG * RECYCLE_REG;
+      for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
+    }
+  }
 }
 
 // --- a random particle (initial seeding and continuous spawning) ------------------
@@ -883,9 +899,10 @@ fn seed_state(slot: u32, key: u32) {
 
 fn random_input_word(key: u32, w: u32) -> u32 {
   let r = pcg(key ^ (w * 0x9E3779B9u));
-  let scale = p.init_w / sqrt(f32(NIN) * 0.5);
-  let x = (rnd(r) * 2.0 - 1.0) * scale;
+  let scale = select(p.init_w / sqrt(f32(NIN) * 0.5), p.init_w * sqrt(3.0 / (f32(NIN) * 0.5)), XAVIER_INIT);
+  var x = (rnd(r) * 2.0 - 1.0) * scale;
   let y = (rnd(r ^ 0x5bd1e995u) * 2.0 - 1.0) * scale;
+  if (XAVIER_INIT && (w % L1W) == 49u) { x = 0.0; }
   return pack2x16float(vec2f(x, y));
 }
 
@@ -900,7 +917,12 @@ fn random_word(slot: u32, key: u32, w: u32) {
     var a = rnd(k) * 2.0 - 1.0;
     var b = rnd(k ^ 0x5bd1e995u) * 2.0 - 1.0;
     if (w < OFF_CHEM) {
-      a *= p.init_w * 0.35; b *= p.init_w * 0.35;
+      if (XAVIER_INIT) {
+        if ((w - OFF_W2) % L2W == H / 2u) { a = 0.0; b = 0.0; }
+        else { let s = p.init_w * sqrt(3.0 / f32(H)); a *= s; b *= s; }
+      } else {
+        a *= p.init_w * 0.35; b *= p.init_w * 0.35;
+      }
     } else if (w < OFF_CHEM + 32u) {
       // energy value and push/pull per channel: uniform in [-1, 1]
       if ((SPAWN_PUSH != 1.0 || SPAWN_SPREAD != 0.0) && w >= OFF_CHEM + 16u) {
@@ -932,7 +954,13 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_TRAIT + 3u) {
       b = 0.0;                           // x: cohesion (pull up the head-count gradient)
     } else if (w >= OFF_L2 && w < OFF_T2) {
-      a *= p.init_w / sqrt(f32(H)); b *= p.init_w / sqrt(f32(H));   // deeper layers
+      if (XAVIER_INIT) {
+        let lay_off = select(OFF_L2, OFF_L3, w >= OFF_L3);
+        if ((w - lay_off) % L2RW == H) { a = 0.0; b = 0.0; }
+        else { let s = p.init_w * sqrt(3.0 / f32(H)); a *= s; b *= s; }
+      } else {
+        a *= p.init_w / sqrt(f32(H)); b *= p.init_w / sqrt(f32(H));   // deeper layers
+      }
     } else if (w == OFF_T2) {
       a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
       if (UNITS_HI > 0.0) { a = rnd(k ^ 31u) * min(UNITS_HI, f32(H)); }
@@ -1840,6 +1868,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   var ag_push = 1.0;
   if (p.absorb_ctl != 0.0) {
     ag = act[i * ACT + 36u + c] * gate_scale(i);
+    if (PASSIVE_ABS > 0.0) { ag = PASSIVE_ABS + (1.0 - PASSIVE_ABS) * ag; }
     ag_push = ag;
     if (POISON_LEAK > 0.0 && evc < 0.0 && c >= SUN_CH && !(HEAT_IMMUNE && act[i * ACT + 4u + c] > 0.12)) { ag = max(ag, POISON_LEAK); }
     take *= ag;
@@ -2424,7 +2453,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       for (var k = 0u; k < F; k++) { z += s_tint_exp[k].w; }
     }
     aim = channel_exp / z;
-    if (p.signals != 0u) {
+    if (p.signals != 0u && !WRITE_ALL) {
       // With signal channels the aim is two softmaxes: over the food channels (where
       // waste goes) and over the signal channels (where writes go). Each lane keeps its own.
       var zz = 0.0;
@@ -2578,7 +2607,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       // after loading an old checkpoint, or every tick when genes can be swapped), then cached in
       // the spare act slots 69..71.
       var proj = vec3f(act[i * ACT + 69u], act[i * ACT + 70u], act[i * ACT + 71u]);
-      if (pt.age <= 1u || HGT || MERGE || all(proj == vec3f(0.0))) {
+      if (pt.age <= think_t(i) || HGT || MERGE || all(proj == vec3f(0.0))) {
         var gp = vec3f(0.0);
         for (var w = l; w < OFF_SMASK; w += 32u) {   // (sense genes left out: same colours as before they existed)
           let v = unpack2x16float(gw(i, w));
@@ -2682,7 +2711,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         let it = inc.x + inc.y + inc.z;
         var ac = vec3f(0.35);
         if (it > 1e-7) { ac = (inc.z * vec3f(1.0, 0.1, 0.1) + inc.x * vec3f(0.15, 0.85, 0.2) + inc.y * vec3f(0.95, 0.85, 0.1)) / it; }
-        let wr = select(0.0, clamp(wamt * 4.0, 0.0, 1.0), wgate > 0.5);
+        let wr = select(select(0.0, clamp(wamt * 4.0, 0.0, 1.0), wgate > 0.5), clamp(wgate * wgate * wamt * 4.0, 0.0, 1.0), WRITE_SMOOTH);
         ac = mix(ac, vec3f(0.2, 0.45, 1.0), wr);
         if (MINERAL) { ac = mix(ac, vec3f(0.95, 0.25, 0.95), clamp(act[nslot(i) + 1u] * 500.0 / N_DIV, 0.0, 1.0)); }
         pt.colour = pack(ac * bright);
@@ -2736,21 +2765,25 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   }
   // Write: spend energy, deposit it into the field along the aim.
   var wdep = 0.0;   // what lane c wrote this tick (for --recoil)
-  if (wgate > 0.5 && p.signed_writes != 0.0 && p.signals == 0u) {
-    let amt = min(wamt * p.write_max, max(e, 0.0));
+  let weff = select(p.write_eff, 1.0, CONSERVE);
+  let wscale = select(wamt, wgate * wgate * wamt, WRITE_SMOOTH);
+  let do_write = WRITE_SMOOTH || wgate > 0.5 || WRITE_FORCE;
+  if ((WRITE_SMOOTH || wgate > 0.5) && p.signed_writes != 0.0 && p.signals == 0u) {
+    let amt = min(wscale * p.write_max, max(e, 0.0));
     e -= amt;
     if (sa > 0.0) {
-      let dep = sa * amt * p.write_eff;
-      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } }
+      let dep = sa * amt * weff;
+      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
     } else {
       let rem = min(-sa * amt, val * 0.5);
       if (rem > 1e-6) {
         if (WRITE_BILINEAR) { atomicAdd(&delta[ci * F + c], fx(-rem)); } else { dacc += fx(-rem); }
+        wdep = -rem;
         atomicAdd(&stats[12], u32(rem * 100000.0));
       }
     }
     if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
-  } else if (wgate > 0.5 || WRITE_FORCE) {
+  } else if (do_write) {
     if (p.signals != 0u && WRITE_ALL) {
       workgroupBarrier();
       s_red[l] = vec4f(select(aim, 0.0, sig), 0.0, 0.0, 0.0);
@@ -2762,16 +2795,16 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let af = s_red[0].x;
       workgroupBarrier();
       let unit = af + (1.0 - af) * p.signal_cost;
-      let amt = min(wamt * p.write_max, max(e, 0.0) / max(unit, 1e-6));
+      let amt = min(wscale * p.write_max, max(e, 0.0) / max(unit, 1e-6));
       e -= amt * unit;
       var dep = aim * amt;
-      if (!sig) { dep *= p.write_eff; }
+      if (!sig) { dep *= weff; }
       if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
       if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * af * 100000.0)); }
     } else if (p.signals != 0u) {
       // Signals carry information, not energy: writing them costs a small fraction.
-      let amt = min(wamt * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
+      let amt = min(wscale * p.write_max, max(e, 0.0) / max(p.signal_cost, 1e-6));
       e -= amt * p.signal_cost;
       if (sig && select(aim * amt > 1e-6, abs(aim * amt) > 1e-6, SIGNED_SIG || SIG_WAVE > 0.0)) {
         let sdep = aim * amt;
@@ -2780,22 +2813,26 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       }
       if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
     } else if (AIM_SIGNED) {
-      var amt = min(wamt * p.write_max, max(e, 0.0));
-      if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
-      e -= amt;
-      let dep = aim * (0.5 * amt) * p.write_eff;
+      var amt = min(wscale * p.write_max, max(e, 0.0));
+      if (WRITE_FRAC) { amt = wscale * p.write_max * max(e, 0.0); }
+      let dig_amt = select(0.0, 0.5 * amt, think);
+      let dep_amt = 0.5 * amt;
+      e -= dep_amt + dig_amt;
+      let dep = aim * dep_amt * weff;
       if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
-      let rem = min(dig_aim * (0.5 * amt), max(val, 0.0) * 0.5);
+      let rem = min(dig_aim * dig_amt, max(val, 0.0) * 0.5);
       if (rem > 1e-6) { if (WRITE_BILINEAR) { atomicAdd(&delta[ci * F + c], fx(-rem)); } else { dacc += fx(-rem); } wdep -= rem; atomicAdd(&stats[12], u32(rem * 100000.0)); }
-      if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+      if (l == 0u) { atomicAdd(&stats[6], u32((dep_amt + dig_amt) * 100000.0)); }
     } else {
-      var amt = min(wamt * p.write_max, max(e, 0.0));
-      if (WRITE_FRAC) { amt = wamt * p.write_max * max(e, 0.0); }
-      e -= amt;
-      var dep = aim * amt * p.write_eff;
-      if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
-      if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
-      if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+      var amt = min(wscale * p.write_max, max(e, 0.0));
+      if (WRITE_FRAC) { amt = wscale * p.write_max * max(e, 0.0); }
+      if (amt > 1e-6) {
+        e -= amt;
+        var dep = aim * amt * weff;
+        if (MINERAL && c == MIN_CH) { dep = min(aim * amt, max(act[nslot(i)] + nut_in + nut_sh, 0.0)); }
+        if (dep > 1e-6) { if (WRITE_TRAIL != 0.0) { wacc += fx(dep); } else { dacc += fx(dep); } wdep = dep; }
+        if (l == 0u) { atomicAdd(&stats[6], u32(amt * 100000.0)); }
+      }
     }
   }
   if (MINERAL && N_LEAK > 0.0 && c == MIN_CH) {
@@ -2976,7 +3013,18 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     wdir = wx / s_red[0].x;
   }
-  if (MINERAL && c == MIN_CH) { wdir = 0.0; }
+  if (MINERAL) {
+    if (c == MIN_CH) { wdir = 0.0; }
+    workgroupBarrier();
+    s_red[l] = vec4f(wdir, 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    if (s_red[0].x > 1e-9) { wdir /= s_red[0].x; }
+    workgroupBarrier();
+  }
   // ws: this tick's waste amount (the same in every lane); each lane releases wdir * ws on its channel.
   var ws = cost * p.excrete + bal_lost * BAL_PASS;
   if (CONSERVE) {
@@ -3037,12 +3085,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (e <= 0.0 || old) {
     // What a dying cell still holds spills into the field along its aim.
     // (--conserve with --corpse: the corpse already holds what was left, so no spill as well)
-    let spill = select(wdir * max(e, 0.0) * p.write_eff, 0.0, CONSERVE && CORPSE > 0.0);
-    if (spill > 1e-6) { dacc += fx(spill); }
-    if (POOP > 0.0 && pdir * gut > 1e-7) { dacc += fx(pdir * gut); }   // the gut spills where it dies
     var left = max(e, 0.0);
     if (CONSERVE && !NO_ECAP) { left = min(left, p.div_min * 8.0); }   // the clipped rest already went out as waste
-    if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + left); }
+    let spill = select(wdir * left * weff, 0.0, CONSERVE && CORPSE > 0.0);
+    if (spill > 1e-6) { dacc += fx(spill); }
+    if (POOP > 0.0 && pdir * gut > 1e-7) { dacc += fx(pdir * gut); }   // the gut spills where it dies
+    if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + select(0.0, left, CONSERVE)); }
     if (MINERAL && c == MIN_CH) { dacc += fx(max(act[nslot(i)] + nut_in + nut_sh - nut_out, 0.0)); }
     flush_delta(g, c, dacc);
     flush_trail(g, pt.vel, c, wacc);
@@ -3090,7 +3138,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     var top = h_act;
     if (n2 > 0u) { top = n2; }
     if (n3 > 0u) { top = n3; }
-    let prm = h_act * (nin + h_act) + n2 * (h_act + n2 + 1u) + n3 * (n2 + n3 + 1u) + (top + 1u) * NOUT;
+    let prm = h_act * (nin + h_act) + n2 * (h_act + n2 + 1u) + n3 * (n2 + n3 + 1u) + (top + 1u) * (NOUT + select(0u, F, p.absorb_ctl != 0.0));
     atomicAdd(&stats[53], prm / 16u);
   }
   if (DIV_REG > 0.0) { atomicAdd(&stats[64u + dreg_kind(i)], 1u); }
@@ -3124,9 +3172,10 @@ fn free_collect(@builtin(global_invocation_id) gid: vec3u) {
   if (pt.alive == 0u) {
     let idx = atomicAdd(&jobs[FREE_OFF], 1u);
     atomicStore(&jobs[FREE_OFF + 2u + idx], i);
-  } else if (DIV_LOCAL > 0.0 && pt.age >= 10u && (i & 1u) == (p.tick & 1u)) {
+  } else if (DIV_LOCAL > 0.0 && pt.age >= 10u && (i & 1u) != (p.tick & 1u)) {
     // Register the weakest live candidate per grid square (higher key = lower energy; 0u = empty).
-    // Alternating slot parity with divide() guarantees a victim is never simultaneously a parent.
+    // Victims have (i + tick) odd while parents have (i + tick) even, preventing races AND
+    // staying compatible with even think_t(i) (including think_every=2 and --clock 1).
     let gi = vec2i(round(grid_of(pt.pos)));
     let eq = u32(clamp(pt.energy * 64.0, 0.0, 511.0));
     let key = ((511u - eq) << 23u) | (i + 1u);
@@ -3146,7 +3195,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   var pt = particles[i];
   // age 0 = dead or born this tick (its genome may be mid-copy).
   if (pt.alive == 0u || pt.age == 0u) { return; }
-  if (DIV_LOCAL > 0.0 && (i & 1u) == (p.tick & 1u)) { return; }
+  if (DIV_LOCAL > 0.0 && (i & 1u) != (p.tick & 1u)) { return; }
   if (((p.tick + i) % think_t(i)) != 0u) { return; }
   if (act[i * ACT] < 0.5 || pt.energy < p.div_min * clamp(1.0 / tempo(i), 0.5, 2.0)) { return; }
   if (MINERAL && act[nslot(i)] < N_DIV) { return; }
@@ -3324,7 +3373,8 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
       if (l == 0u) { atomicAdd(&stats[26], 1u); }
     }
     if (l == 0u) { set_random_key(child, 0u); }
-    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, mrate, w, mac); }
+    let dn = layer_sizes(i);
+    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, mrate, w, mac, dn); }
     if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
     if (NN_MOTOR > 0.0 && l < 2u) { act[mslot(child) + l] = select(0.0, act[mslot(i) + l], INHERIT); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
@@ -3403,6 +3453,8 @@ fn merge_pick(@builtin(global_invocation_id) gid: vec3u) {
   atomicStore(&jobs[MRG_JOBS + jn * 2u], i);
   atomicStore(&jobs[MRG_JOBS + jn * 2u + 1u], d);
   pt.energy += max(particles[d].energy, 0.0) + select(0.0, CORPSE, CONSERVE && CORPSE > 0.0);
+  if (POOP > 0.0) { act[GUT_OFF + i] += act[GUT_OFF + d]; act[GUT_OFF + d] = 0.0; }
+  if (MINERAL) { act[nslot(i)] += act[nslot(d)]; act[nslot(d)] = 0.0; }
   particles[i] = pt;
   particles[d].alive = 0u;
   atomicAdd(&stats[17], 1u);
@@ -3436,7 +3488,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
       s_k = min(b, vec3u(H) - a);
     }
     if (l < 32u) {
-      let hr = 64u + l;   // rate logit half of channel l
+      let hr = 2u * OFF_CHEM + 64u + l;   // rate logit half of channel l
       s_cd[l] = select(0u, 1u, gh(d, hr) > gh(r, hr));
     }
     workgroupBarrier();
@@ -3536,6 +3588,17 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
       }
       gw_set(r, w, pack2x16float(o));
     }
+    for (var u = l; u < H; u += 256u) {
+      if (u >= nr.x && u < nr.x + k.x) {
+        hidden[r * NL * H + u] = select(0.0, hidden[d * NL * H + (u - nr.x)], INHERIT);
+      }
+      if (nr.y > 0u && u >= nr.y && u < nr.y + k.y) {
+        hidden[r * NL * H + H + u] = select(0.0, hidden[d * NL * H + H + (u - nr.y)], INHERIT);
+      }
+      if (nr.z > 0u && u >= nr.z && u < nr.z + k.z) {
+        hidden[r * NL * H + 2u * H + u] = select(0.0, hidden[d * NL * H + 2u * H + (u - nr.z)], INHERIT);
+      }
+    }
     workgroupBarrier();
   }
 }
@@ -3594,9 +3657,21 @@ fn macro_src(i: u32, w: u32, mac: vec3u, key: u32) -> vec2f {
   if (w >= OFF_ABS && w < OFF_SENSE) {
     return unpack2x16float(gw(i, OFF_ABS + swp((w - OFF_ABS) / L2W, a, b) * L2W + (w - OFF_ABS) % L2W));
   }
-  if (w >= OFF_SENSE && w < OFF_SENSE + 16u) {
+  if (SENSE_CH && w >= OFF_SENSE && w < OFF_SENSE + 16u) {
     let k = w - OFF_SENSE;
     return vec2f(gh(i, 2u * OFF_SENSE + swp(2u * k, a, b)), gh(i, 2u * OFF_SENSE + swp(2u * k + 1u, a, b)));
+  }
+  if (SENSE_MUT > 0.0 && w >= OFF_SMASK && w < OFF_SMASK + 50u) {
+    let k = w - OFF_SMASK;
+    var o = vec2f(0.0);
+    for (var e = 0u; e < 2u; e++) {
+      let x = 2u * k + e;
+      var xs = x;
+      if (x < F) { xs = swp(x, a, b); }
+      else if (x < 3u * F) { xs = F + 2u * swp((x - F) / 2u, a, b) + (x - F) % 2u; }
+      o[e] = gh(i, 2u * OFF_SMASK + xs);
+    }
+    return o;
   }
   return v;
 }
@@ -3630,10 +3705,19 @@ fn arch_step(kh: u32) -> f32 {
   return 1.0 + floor(rnd(pcg(kh ^ 0x7F4A7C15u)) * GROW_STEP);
 }
 
-fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: vec3u) {
+fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: vec3u, dn: vec3u) {
   {
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
     let v = macro_src(i, w, mac, kw);
+    // Keep dormant hidden units at their clean initial weights instead of letting them drift to +-8
+    // before architecture growth activates them.
+    let dormant = (w < OFF_W2 && w / L1W >= dn.x)
+      || (w >= OFF_L2 && w < OFF_L3 && (w - OFF_L2) / L2RW >= dn.y)
+      || (w >= OFF_L3 && w < OFF_T2 && (w - OFF_L3) / L2RW >= dn.z);
+    if (dormant) {
+      gw_set(child, w, pack2x16float(v));
+      return;
+    }
     var a = mutate_r(v.x, kw, mrate, sigma);
     var b = mutate_r(v.y, kw ^ 0x68E31DA4u, mrate, sigma);
     if (w == OFF_TRAIT) {

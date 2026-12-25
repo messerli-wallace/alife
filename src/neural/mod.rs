@@ -430,6 +430,12 @@ pub struct Cfg {
     pub coop_pair: f32,
     /// > 0: extra isotropic 9-point field diffusion substeps per tick (expands macroscopic ring/vacuole scale L=20-50)
     pub field_substeps: u32,
+    /// 1 = continuous smooth write gate (wgate^2 * wamt) without the hard wgate > 0.5 step cliff
+    pub write_smooth: f32,
+    /// > 0: universal passive membrane permeability floor across all 32 channels (ag = P + (1 - P) * ag)
+    pub passive_abs: f32,
+    /// 1 = Xavier uniform weight init with zero hidden/output biases so early brains respond to gradients
+    pub xavier_init: f32,
     /// 1 = initialize OFF_ABS gate biases centered at 0.0 for immediate signed isocontour locking
     pub abs_bias_zero: f32,
     /// > 0: override diffusion rate on sun channels (c < sun_channels) for Turing activator-inhibitor morphogenesis
@@ -681,6 +687,9 @@ impl Default for Cfg {
             coop_half: 0.06,
             coop_pair: 0.0,
             field_substeps: 0,
+            write_smooth: 0.0,
+            passive_abs: 0.0,
+            xavier_init: 0.0,
             abs_bias_zero: 0.0,
             sun_diff: 0.0,
             steric: 0.0,
@@ -1045,6 +1054,9 @@ impl Cfg {
             "coop_half" => self.coop_half = f()?,
             "coop_pair" => self.coop_pair = f()?,
             "field_substeps" => self.field_substeps = f()? as u32,
+            "write_smooth" => self.write_smooth = f()?,
+            "passive_abs" => self.passive_abs = f()?.clamp(0.0, 1.0),
+            "xavier_init" => self.xavier_init = f()?,
             "abs_bias_zero" => self.abs_bias_zero = f()?,
             "sun_diff" => self.sun_diff = f()?,
             "steric" => self.steric = f()?,
@@ -1486,12 +1498,13 @@ impl Engine {
         let field_next = storage_init(device, queue, "field_next", &[], fsize);
         let delta = storage_init(device, queue, "delta", &[], fsize);
         let stats = storage_init(device, queue, "stats", &[], STATS as u64 * 4);
-        // division jobs: count + 3 pad, then 4 words per job (MAX_JOBS in the shader)
+        // division jobs: count + 3 pad, then 4 words per job (MAX_JOBS = 65536 in the shader)
         // gene swap (--hgt): then 3 words per swap job, then a donor key per grid square
-        let hgt_don = 4 + 16384 * 4 + 16384 * 3;
+        const MAX_JOBS: u64 = 65536;
+        let hgt_don = 4 + MAX_JOBS * 4 + 16384 * 3;
         // merging (--merge): receiver keys after the donor keys, then 2 words per merge job
         let mrg_jobs = hgt_don + 2 * cells;
-        let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 };
+        let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + MAX_JOBS * 4 };
         let use_free = cfg.div_free != 0.0 || cfg.div_local > 0.0;
         anyhow::ensure!(cfg.div_local <= 0.0 || cfg.n_max < (1 << 23),
             "--div-local requires --particles < 8388608");
@@ -1509,7 +1522,7 @@ impl Engine {
             && device.features().contains(wgpu::Features::IMMEDIATES)
             && lim.max_immediate_size >= 4
             && std::env::var("ALIFE_SEGMENTED_AGENTS").as_deref() != Ok("0");
-        let random_inputs = segmented && lay.h == H && cfg.init_w == 1.0
+        let random_inputs = segmented && lay.h == H && cfg.init_w == 1.0 && cfg.xavier_init == 0.0
             && (jobs_words + n) * 4 <= lim.max_storage_buffer_binding_size as u64
             && gpu.adapter.get_info().name == "Apple M5 Max"
             && std::env::var("ALIFE_RANDOM_INPUTS").as_deref() != Ok("0");
@@ -1575,9 +1588,10 @@ impl Engine {
             immediate_size: 0,
         });
         // brain width: the shader derives every genome offset from H
-        let want = cfg.coop == 1 || (cfg.coop == 2 && lay.h > 32);
+        let want = cfg.coop == 1 || (cfg.coop == 2 && lay.h > 32 && cfg.plast == 0.0);
         let coop = want && gpu.subgroup32;
         anyhow::ensure!(!coop || cfg.assay != Assay::Feedback, "feedback trials require --coop 0");
+        anyhow::ensure!(!coop || cfg.plast == 0.0, "--plast requires --coop 0");
         if want && !coop {
             eprintln!("--coop: this GPU has no 32-wide subgroups; using the per-lane brain");
         }
@@ -1598,6 +1612,9 @@ impl Engine {
             ("WRITE_FRAC", if cfg.write_frac != 0.0 { 1.0 } else { 0.0 }),
             ("PUSH_ABSORB", if cfg.push_absorb != 0.0 { 1.0 } else { 0.0 }),
             ("WRITE_FORCE", if cfg.write_force != 0.0 { 1.0 } else { 0.0 }),
+            ("WRITE_SMOOTH", if cfg.write_smooth != 0.0 { 1.0 } else { 0.0 }),
+            ("PASSIVE_ABS", cfg.passive_abs as f64),
+            ("XAVIER_INIT", if cfg.xavier_init != 0.0 { 1.0 } else { 0.0 }),
             ("FREEZE_ALL", if cfg.gate_static >= 2.0 && cfg.gate_static < 3.0 { 1.0 } else { 0.0 }),
             ("FREEZE_HALF", if cfg.gate_static >= 3.0 { 1.0 } else { 0.0 }),
             ("FREEZE_SHAM", if cfg.gate_static == 4.0 || cfg.gate_static == 6.0 { 1.0 } else { 0.0 }),
@@ -2203,7 +2220,7 @@ impl Engine {
             // donor (and merge receiver) keys, one per grid square
             let cells = self.cfg.res as u64 * self.cfg.res as u64;
             let n = if self.cfg.merge > 0.0 { 2 * cells } else { cells };
-            enc.clear_buffer(&self.jobs, (4 + 16384 * 4 + 16384 * 3) * 4, Some(n * 4));
+            enc.clear_buffer(&self.jobs, (4 + 65536 * 4 + 16384 * 3) * 4, Some(n * 4));
         }
         let cleared = self.p_channels.as_ref().filter(|_| self.tick != 0).map_or(0, |(_, bytes)| *bytes);
         if self.cfg.diff_multi != 0.0 {
@@ -2255,7 +2272,7 @@ impl Engine {
             order.encode(enc, &self.bind, &self.jobs, self.cfg.n_max);
         }
         {
-            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
+            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 || self.cfg.kin_share > 0.0 {
                 // field-only competition / predation: register this tick's demand before anyone absorbs
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
                 self.dispatch_agents(&mut pass, &self.p_demand);
