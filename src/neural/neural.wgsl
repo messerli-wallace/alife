@@ -1945,16 +1945,17 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     let gl = length(g_rel);
     let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
     let pvc = tanh(select(pv.x, pv.y, odd));
-    let eff_take = select(take, ag * 0.025, sig);
+    let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
     push = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
   } else if (PUSH_ABSORB) {
     // Chemistry push from absorption: the more of channel c a cell takes in, the harder it is
     // pushed (pv > 0) up that channel's gradient or pulled (pv < 0) down it.
-    // Signal channels (sig) aren't consumed (take=0) so they couple through their absorb gate ag.
+    // Signal channels (sig) aren't consumed (take=0) so they couple through their absorb gate ag,
+    // receptor rate, and local |val| (giving finite-radius clearing halos & zero far-field chatter).
     let gl = length(vec2f(gx, gy));
     var dir = vec2f(0.0);
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
-    let eff_take = select(take, ag * 0.025, sig);
+    let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
     push = select(pv.x, pv.y, odd) * dir * tanh(eff_take * p.push_scale * 5.0);
     // --push-grad S: the push also scales with how steep the gradient is (relative to |val| + floor), so a
     // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
@@ -2091,13 +2092,14 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let gl = length(g_rel);
       let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
       let pvc = tanh(select(pv.x, pv.y, odd));
-      let eff_take = select(take0, ag * 0.025, sig);
+      let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
       pf = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
     } else if (PUSH_ABSORB) {
       let gl = length(vec2f(gx, gy));
       var dir = vec2f(0.0);
       if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
-      pf = select(pv.x, pv.y, odd) * dir * tanh(take0 * p.push_scale * 5.0);
+      let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
+      pf = select(pv.x, pv.y, odd) * dir * tanh(eff_take * p.push_scale * 5.0);
     }
     let ang = rnd(i * 7717u + p.tick * 31u + p.seed * 13u) * 6.2831853;
     let u = vec2f(cos(ang), sin(ang));
