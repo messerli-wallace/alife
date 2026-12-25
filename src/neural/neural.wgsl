@@ -1950,13 +1950,15 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   } else if (PUSH_ABSORB) {
     // Chemistry push from absorption: the more of channel c a cell takes in, the harder it is
     // pushed (pv > 0) up that channel's gradient or pulled (pv < 0) down it.
+    // Signal channels (sig) aren't consumed (take=0) so they couple through their absorb gate ag.
     let gl = length(vec2f(gx, gy));
     var dir = vec2f(0.0);
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
-    push = select(pv.x, pv.y, odd) * dir * tanh(take * p.push_scale * 5.0);
-    // --push-grad S: the push also scales with how steep the gradient is (relative to the value here), so a
+    let eff_take = select(take, ag * 0.025, sig);
+    push = select(pv.x, pv.y, odd) * dir * tanh(eff_take * p.push_scale * 5.0);
+    // --push-grad S: the push also scales with how steep the gradient is (relative to |val| + floor), so a
     // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
-    if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (val + p.floor) * PUSH_GRAD); }
+    if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (abs(val) + p.floor) * PUSH_GRAD); }
   }
   if (PUSH_PROP > 0.0) {
     let raw_g = vec2f(gx, gy) / (2.0 * rr);
