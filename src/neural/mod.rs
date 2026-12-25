@@ -2437,6 +2437,7 @@ impl Engine {
         let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
         let out = slice.get_mapped_range().expect("mapped").to_vec();
         staging.unmap();
+        staging.destroy();
         out
     }
 
@@ -2851,6 +2852,7 @@ impl Engine {
         let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
         let out: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().expect("mapped")).to_vec();
         staging.unmap();
+        staging.destroy();
         out
     }
 
