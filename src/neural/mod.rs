@@ -387,6 +387,12 @@ pub struct Cfg {
     pub div_free: f32,
     /// > 0: local Moran birth-death replacement at cap (replace weakest 3x3 neighbor with energy < parent * div_local)
     pub div_local: f32,
+    /// > 0: pure Fraser absorption-driven proportional local-gradient (d=1) basin force (replaces bang-bang unit-vector PUSH_ABSORB)
+    pub push_basin: f32,
+    /// 1 = per-channel multi-scale isotropic lap9 diffusion (D_eff up to 2.5 on fast channels, slow channels unblurred, zero pre-read smear) + clean div_cost
+    pub diff_multi: f32,
+    /// gradient input gain for RNN field gradients (default 0.25; higher e.g. 4.0 lets RNN sense smooth L=30 halos + feeds speed in s_x[97])
+    pub grad_gain: f32,
     /// > 0: minimum passive exposure to poison/heat channels (evc < 0) even when NN closes absorb gate
     pub poison_leak: f32,
     /// > 0: uniform ambient energy drizzle per tick on c < sun_channels (zero circular spotlights)
@@ -650,6 +656,9 @@ impl Default for Cfg {
             field_force_val: 0.0,
             div_free: 0.0,
             div_local: 0.0,
+            push_basin: 0.0,
+            diff_multi: 0.0,
+            grad_gain: 0.25,
             poison_leak: 0.0,
             sun_base: 0.0,
             push_prop: 0.0,
@@ -1011,6 +1020,9 @@ impl Cfg {
             "field_force_val" => self.field_force_val = f()?,
             "div_free" => self.div_free = f()?,
             "div_local" => self.div_local = f()?,
+            "push_basin" => self.push_basin = f()?,
+            "diff_multi" => self.diff_multi = f()?,
+            "grad_gain" => self.grad_gain = f()?,
             "poison_leak" => self.poison_leak = f()?,
             "sun_base" => self.sun_base = f()?,
             "push_prop" => self.push_prop = f()?,
@@ -1051,7 +1063,7 @@ impl Cfg {
             "field_scale" => self.field_scale = f()?,
             "range_max" => self.range_max = f()?,
             "diff_min" => self.diff_min = f()?,
-            "diff_max" => self.diff_max = f()?.min(0.24),
+            "diff_max" => self.diff_max = f()?.min(2.5),
             "decay_min" => self.decay_min = f()?,
             "decay_max" => self.decay_max = f()?,
             "assay" => self.assay = match v {
@@ -1163,16 +1175,18 @@ impl World {
         let mut r = pick(c.chem_seed);
         let mut diff = [0f32; F];
         let mut decay = [0f32; F];
+        let max_d = if c.diff_multi != 0.0 { 2.5 } else { 0.24 };
+        let diff_max = c.diff_max.min(max_d);
         for k in 0..F {
             if c.diff_log != 0.0 {
                 let d0 = c.diff_min.max(1e-5);
-                let d1 = c.diff_max.max(d0);
+                let d1 = diff_max.max(d0);
                 let k0 = c.decay_min.max(1e-5);
                 let k1 = c.decay_max.max(k0);
                 diff[k] = d0 * (d1 / d0).powf(r.f());
                 decay[k] = k0 * (k1 / k0).powf(r.f());
             } else {
-                diff[k] = c.diff_min + r.f() * (c.diff_max - c.diff_min);
+                diff[k] = c.diff_min + r.f() * (diff_max - c.diff_min);
                 decay[k] = c.decay_min + r.f() * (c.decay_max - c.decay_min);
             }
             if c.signal_decay > 0.0 && k >= F - c.signals as usize {
@@ -1677,6 +1691,10 @@ impl Engine {
             ("DIV_FREE", if use_free { 1.0 } else { 0.0 }),
             ("DIV_LOCAL", cfg.div_local.max(0.0) as f64),
             ("LOCAL_OFF", local_off as f64),
+            ("PUSH_BASIN", cfg.push_basin.max(0.0) as f64),
+            ("DIFF_MULTI", if cfg.diff_multi != 0.0 { 1.0 } else { 0.0 }),
+            ("DIFF_SUBS", cfg.field_substeps.max(1) as f64),
+            ("GRAD_GAIN", cfg.grad_gain as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
             ("TEST_DECISIONS", (cfg.assay == Assay::Decisions) as u8 as f64),
@@ -2163,8 +2181,6 @@ impl Engine {
     /// 0 field, 1 spawn, 2 agents, 3 divide, 4 genome copies.
     fn encode_tick(&mut self, enc: &mut wgpu::CommandEncoder, qs: Option<&wgpu::QuerySet>) {
         let cells = self.cfg.res * self.cfg.res;
-        let channels = self.p_channels.as_ref().filter(|_| self.tick != 0);
-        let cleared = channels.map_or(0, |(_, bytes)| *bytes);
         let desc = |k: u32| wgpu::ComputePassDescriptor {
             label: None,
             timestamp_writes: qs.map(|q| wgpu::ComputePassTimestampWrites {
@@ -2189,10 +2205,24 @@ impl Engine {
             let n = if self.cfg.merge > 0.0 { 2 * cells } else { cells };
             enc.clear_buffer(&self.jobs, (4 + 16384 * 4 + 16384 * 3) * 4, Some(n * 4));
         }
+        let cleared = self.p_channels.as_ref().filter(|_| self.tick != 0).map_or(0, |(_, bytes)| *bytes);
+        if self.cfg.diff_multi != 0.0 {
+            // Run multi-scale diffusion substeps BEFORE p_field adds fresh delta, so agents see 1-tick deposits unblurred!
+            for _ in 0..self.cfg.field_substeps {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
+                    pass.set_bind_group(0, &self.bind, &[]);
+                    pass.set_pipeline(&self.p_diffuse);
+                    pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+                }
+                self.advance_field(enc);
+            }
+        }
         {
+            let p_f = self.p_channels.as_ref().filter(|_| self.tick != 0).map_or(&self.p_field, |(pipeline, _)| pipeline);
             let mut pass = enc.begin_compute_pass(&desc(0));
             pass.set_bind_group(0, &self.bind, &[]);
-            pass.set_pipeline(channels.map_or(&self.p_field, |(pipeline, _)| pipeline));
+            pass.set_pipeline(p_f);
             pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             if self.cfg.recycle > 0.0 {
                 pass.set_pipeline(&self.p_recycle);
@@ -2200,14 +2230,16 @@ impl Engine {
             }
         }
         self.advance_field(enc);
-        for _ in 0..self.cfg.field_substeps {
-            {
-                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
-                pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_diffuse);
-                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+        if self.cfg.diff_multi == 0.0 {
+            for _ in 0..self.cfg.field_substeps {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
+                    pass.set_bind_group(0, &self.bind, &[]);
+                    pass.set_pipeline(&self.p_diffuse);
+                    pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+                }
+                self.advance_field(enc);
             }
-            self.advance_field(enc);
         }
         if cleared < self.delta.size() {
             enc.clear_buffer(&self.delta, cleared, None);
