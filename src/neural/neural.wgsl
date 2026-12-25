@@ -976,16 +976,16 @@ fn random_word(slot: u32, key: u32, w: u32) {
       a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
       if (UNITS_HI > 0.0) { a = rnd(k ^ 31u) * min(UNITS_HI, f32(H)); }
       b = rnd(k ^ 32u) * 1.5 - 1.0;      // layer-1 recurrence gate: clamp(1 + b, 0, 1)
-      if (MLP_START) { a = 0.0; b = -1.2; }
+      if (MLP_START) { a = 0.0; b = -1.0; }
     } else if (w == OFF_T2 + 1u) {
       a = rnd(k ^ 33u) * f32(H);         // layer-3 units, 0..H
       if (UNITS_HI > 0.0) { a = rnd(k ^ 33u) * min(UNITS_HI, f32(H)); }
       b = rnd(k ^ 34u) * 1.5 - 1.0;      // layer-2 recurrence gate
-      if (MLP_START) { a = 0.0; b = -1.2; }
+      if (MLP_START) { a = 0.0; b = -1.0; }
     } else if (w == OFF_T2 + 2u) {
       a = rnd(k ^ 35u) * 1.5 - 1.0;      // layer-3 recurrence gate
       b = rnd(k ^ 36u) * 4.0 - 2.0;      // ageing-rate logit (used with --age-rate)
-      if (MLP_START) { a = -1.2; }
+      if (MLP_START) { a = -1.0; }
     } else if (w >= OFF_SMASK) {
       // sense genes: uniform in [P - 1, P], so each input is held (gene >= 0) with chance P;
       // ordinary mutation moves them, so genes near 0 switch their input on and off
@@ -1002,13 +1002,19 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w >= OFF_SENSE) {
       a = a * 2.0; b = b * 2.0;          // per-channel sense range logits, like the global one
     } else if (w >= OFF_ABS) {
-      // absorb-gate output rows: wide enough that a random net opens and shuts channels
-      // differently and with state (logit sd ~2 from the hidden units); the bias starts
-      // at 1.5 +- 1.5 so most channels start mostly open.
-      if ((w - OFF_ABS) % L2W == H / 2u) {
-        if (ABS_BIAS_ZERO) { a = a * 1.2; b = 0.0; } else { a = 1.5 + a * 1.5; b = 0.0; }
+      // absorb-gate output rows: under XAVIER_INIT, scale cleanly by sqrt(3/H) so logits aren't 10x saturated.
+      if (XAVIER_INIT) {
+        if ((w - OFF_ABS) % L2W == H / 2u) {
+          if (ABS_BIAS_ZERO) { a = 0.0; b = 0.0; } else { a = 1.0; b = 0.0; }
+        } else {
+          let s = p.init_w * sqrt(3.0 / f32(H)); a *= s; b *= s;
+        }
+      } else {
+        if ((w - OFF_ABS) % L2W == H / 2u) {
+          if (ABS_BIAS_ZERO) { a = a * 1.2; b = 0.0; } else { a = 1.5 + a * 1.5; b = 0.0; }
+        }
+        else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
       }
-      else { a *= p.init_w * 2.0; b *= p.init_w * 2.0; }
     } else {
       a = 0.0; b = 0.0;
     }
@@ -1334,6 +1340,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) {
     var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
+    if (PASSIVE_ABS > 0.0) { ag_d = PASSIVE_ABS + (1.0 - PASSIVE_ABS) * ag_d; }
     if (POISON_LEAK > 0.0) {
       let ev_d = unpack2x16float(gw(i, OFF_CHEM + c / 2u));
       var evc_d = clamp(select(ev_d.x, ev_d.y, (c & 1u) == 1u), -1.0, 1.0);
@@ -1878,9 +1885,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   var ag = 1.0;
   var ag_push = 1.0;
   if (p.absorb_ctl != 0.0) {
-    ag = act[i * ACT + 36u + c] * gate_scale(i);
+    let raw_ag = act[i * ACT + 36u + c];
+    ag_push = select(raw_ag * gate_scale(i), raw_ag, PUSH_SIGNED);
+    ag = raw_ag * gate_scale(i);
     if (PASSIVE_ABS > 0.0) { ag = PASSIVE_ABS + (1.0 - PASSIVE_ABS) * ag; }
-    ag_push = ag;
+    if (!PUSH_SIGNED && PASSIVE_ABS > 0.0) { ag_push = ag; }
     if (POISON_LEAK > 0.0 && evc < 0.0 && c >= SUN_CH && !(HEAT_IMMUNE && act[i * ACT + 4u + c] > 0.12)) { ag = max(ag, POISON_LEAK); }
     take *= ag;
   }
@@ -3147,8 +3156,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     var nin = NIN;
     if (SENSE_MUT > 0.0) { let sh = senses_held(i); nin = sh + 1u; atomicAdd(&stats[52], sh); }
     var top = h_act;
-    if (n2 > 0u) { top = n2; }
-    if (n3 > 0u) { top = n3; }
+    if (RES_LAYERS) {
+      top = max(h_act, max(n2, n3));
+    } else {
+      if (n2 > 0u) { top = n2; }
+      if (n3 > 0u) { top = n3; }
+    }
     let prm = h_act * (nin + h_act) + n2 * (h_act + n2 + 1u) + n3 * (n2 + n3 + 1u) + (top + 1u) * (NOUT + select(0u, F, p.absorb_ctl != 0.0));
     atomicAdd(&stats[53], prm / 16u);
   }
@@ -3508,8 +3521,13 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
     // top layer (the one the output rows read)
     var nt = nr.x;
     var kt = k.x;
-    if (nr.y > 0u) { nt = nr.y; kt = k.y; }
-    if (nr.z > 0u) { nt = nr.z; kt = k.z; }
+    if (RES_LAYERS) {
+      if (nr.y > nt) { nt = nr.y; kt = k.y; }
+      if (nr.z > nt) { nt = nr.z; kt = k.z; }
+    } else {
+      if (nr.y > 0u) { nt = nr.y; kt = k.y; }
+      if (nr.z > 0u) { nt = nr.z; kt = k.z; }
+    }
     for (var w = l; w < GW; w += 256u) {
       let rv = unpack2x16float(gw(r, w));
       var o = rv;
@@ -3720,11 +3738,34 @@ fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: v
   {
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
     let v = macro_src(i, w, mac, kw);
-    // Keep dormant hidden units at their clean initial weights instead of letting them drift to +-8
-    // before architecture growth activates them.
-    let dormant = (w < OFF_W2 && w / L1W >= dn.x)
-      || (w >= OFF_L2 && w < OFF_L3 && (w - OFF_L2) / L2RW >= dn.y)
-      || (w >= OFF_L3 && w < OFF_T2 && (w - OFF_L3) / L2RW >= dn.z);
+    // Keep dormant hidden rows AND dormant output/recurrent columns at their clean initial weights
+    // instead of letting them drift to +-8 before architecture growth activates them.
+    var top_dn = dn.x;
+    if (RES_LAYERS) {
+      top_dn = max(dn.x, max(dn.y, dn.z));
+    } else {
+      if (dn.y > 0u) { top_dn = dn.y; }
+      if (dn.z > 0u) { top_dn = dn.z; }
+    }
+    var dormant = (w < OFF_W2 && (w / L1W >= dn.x || ((w % L1W) * 2u >= NIN + dn.x)))
+      || (w >= OFF_L2 && w < OFF_L3 && ((w - OFF_L2) / L2RW >= dn.y
+          || (((w - OFF_L2) % L2RW) < H / 2u && ((w - OFF_L2) % L2RW) * 2u >= dn.x)
+          || (((w - OFF_L2) % L2RW) >= H / 2u && ((w - OFF_L2) % L2RW) < H && (((w - OFF_L2) % L2RW) - H / 2u) * 2u >= dn.y)))
+      || (w >= OFF_L3 && w < OFF_T2 && ((w - OFF_L3) / L2RW >= dn.z
+          || (((w - OFF_L3) % L2RW) < H / 2u && ((w - OFF_L3) % L2RW) * 2u >= dn.y)
+          || (((w - OFF_L3) % L2RW) >= H / 2u && ((w - OFF_L3) % L2RW) < H && (((w - OFF_L3) % L2RW) - H / 2u) * 2u >= dn.z)));
+    if (!dormant) {
+      if (w >= OFF_W2 && w < OFF_CHEM) {
+        let q = (w - OFF_W2) % L2W;
+        if (q < H / 2u && 2u * q >= top_dn) { dormant = true; }
+      } else if (w >= OFF_ABS && w < OFF_SENSE) {
+        let q = (w - OFF_ABS) % L2W;
+        if (q < H / 2u && 2u * q >= top_dn) { dormant = true; }
+      } else if (w >= OFF_BITE && w < OFF_SMASK) {
+        let q = (w - OFF_BITE) % L2W;
+        if (q < H / 2u && 2u * q >= top_dn) { dormant = true; }
+      }
+    }
     if (dormant) {
       gw_set(child, w, pack2x16float(v));
       return;
