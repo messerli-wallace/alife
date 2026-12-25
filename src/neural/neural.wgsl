@@ -1933,15 +1933,20 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * rr) / p.floor + nzs * p.sense_noise * 2.45; }
   var push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
   if (PUSH_BASIN > 0.0) {
-    // Pure Fraser absorption-driven proportional local-gradient (d=1) basin force:
-    // preserves |grad| so cells settle calmly into 1-cell spines, rings, and half-pipe basins.
+    // Pure Fraser absorption-driven proportional local-gradient (d=1) basin force with per-channel
+    // smooth tanh saturation: smooth linear spring near ridges/basins (|grad| -> 0, zero chatter),
+    // yet full-strength unit push on smooth long-range (L=20..40) halos without sharp L=1 spikes
+    // drowning out broad clearing halos.
     let lg = 0.5 * vec2f(
       sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
       sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
     );
+    let g_rel = lg / (abs(val) + p.floor);
+    let gl = length(g_rel);
+    let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
     let pvc = tanh(select(pv.x, pv.y, odd));
-    let eff_take = select(take, ag * 0.05, sig);
-    push = pvc * tanh(eff_take * p.push_scale * 2.0) * (lg / (abs(val) + p.floor)) * PUSH_BASIN;
+    let eff_take = select(take, ag * 0.025, sig);
+    push = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
   } else if (PUSH_ABSORB) {
     // Chemistry push from absorption: the more of channel c a cell takes in, the harder it is
     // pushed (pv > 0) up that channel's gradient or pulled (pv < 0) down it.
@@ -2076,16 +2081,17 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (STEER_PROBE) {
     var pf = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
     if (PUSH_BASIN > 0.0) {
-    // Pure Fraser absorption-driven proportional local-gradient (d=1) basin force:
-    // preserves |grad| so cells settle calmly into 1-cell spines, rings, and half-pipe basins.
-    let lg = 0.5 * vec2f(
-      sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
-      sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
-    );
-    let pvc = tanh(select(pv.x, pv.y, odd));
-    let eff_take = select(take, ag * 0.05, sig);
-    push = pvc * tanh(eff_take * p.push_scale * 2.0) * (lg / (abs(val) + p.floor)) * PUSH_BASIN;
-  } else if (PUSH_ABSORB) {
+      let lg = 0.5 * vec2f(
+        sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
+        sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
+      );
+      let g_rel = lg / (abs(val) + p.floor);
+      let gl = length(g_rel);
+      let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
+      let pvc = tanh(select(pv.x, pv.y, odd));
+      let eff_take = select(take0, ag * 0.025, sig);
+      pf = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
+    } else if (PUSH_ABSORB) {
       let gl = length(vec2f(gx, gy));
       var dir = vec2f(0.0);
       if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
