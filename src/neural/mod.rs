@@ -385,6 +385,8 @@ pub struct Cfg {
     pub field_force_val: f32,
     /// 1 = compacted free-list slot allocation for division (reclaims every dead slot even at 99.9% cap)
     pub div_free: f32,
+    /// > 0: local Moran birth-death replacement at cap (replace weakest 3x3 neighbor with energy < parent * div_local)
+    pub div_local: f32,
     /// > 0: minimum passive exposure to poison/heat channels (evc < 0) even when NN closes absorb gate
     pub poison_leak: f32,
     /// > 0: uniform ambient energy drizzle per tick on c < sun_channels (zero circular spotlights)
@@ -647,6 +649,7 @@ impl Default for Cfg {
             aim_signed: 0.0,
             field_force_val: 0.0,
             div_free: 0.0,
+            div_local: 0.0,
             poison_leak: 0.0,
             sun_base: 0.0,
             push_prop: 0.0,
@@ -1007,6 +1010,7 @@ impl Cfg {
             "aim_signed" => self.aim_signed = f()?,
             "field_force_val" => self.field_force_val = f()?,
             "div_free" => self.div_free = f()?,
+            "div_local" => self.div_local = f()?,
             "poison_leak" => self.poison_leak = f()?,
             "sun_base" => self.sun_base = f()?,
             "push_prop" => self.push_prop = f()?,
@@ -1289,6 +1293,7 @@ pub struct Engine {
     p_merge_copy: wgpu::ComputePipeline,
     p_free: wgpu::ComputePipeline,
     free_off: u64,
+    local_off: u64,
     /// colour mode 6: population mean (row 0) and 1/sd (row 1) of the genome projection
     gnorm: [[f32; 4]; 2],
     dreg: [[f32; 4]; 16],
@@ -1473,8 +1478,12 @@ impl Engine {
         // merging (--merge): receiver keys after the donor keys, then 2 words per merge job
         let mrg_jobs = hgt_don + 2 * cells;
         let jobs_base = if cfg.merge > 0.0 { mrg_jobs + 16384 * 2 } else if cfg.hgt > 0.0 { hgt_don + cells } else { 4 + 16384 * 4 };
+        let use_free = cfg.div_free != 0.0 || cfg.div_local > 0.0;
+        anyhow::ensure!(cfg.div_local <= 0.0 || cfg.n_max < (1 << 23),
+            "--div-local requires --particles < 8388608");
         let free_off = jobs_base;
-        let assay_offset = if cfg.div_free != 0.0 { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
+        let local_off = if use_free { free_off + 2 + cfg.n_max as u64 } else { jobs_base };
+        let assay_offset = if cfg.div_local > 0.0 { local_off + cells } else { local_off };
         let jobs_words = assay_offset + n * match cfg.assay {
             Assay::Decisions => 98,
             Assay::Feedback | Assay::Sham => 1,
@@ -1499,7 +1508,7 @@ impl Engine {
         let bin_words = nbuf * BIN_SIDE * BIN_SIDE;
         let job_limit = (lim.max_storage_buffer_binding_size as u64).min(lim.max_buffer_size) / 4;
         let mark_slots = tiled_weights && cfg.n_init < cfg.n_max / 2
-            && cfg.tempo == 0.0 && cfg.div_free == 0.0
+            && cfg.tempo == 0.0 && !use_free
             && slot_start + n + bin_words + n + 3 * nbuf <= job_limit
             && std::env::var("ALIFE_SLOT_MARKS").as_deref() != Ok("0");
         let bin_start = slot_start + if mark_slots { n } else { 0 };
@@ -1665,7 +1674,9 @@ impl Engine {
             ("RES_LAYERS", if cfg.res_layers != 0.0 { 1.0 } else { 0.0 }),
             ("AIM_SIGNED", if cfg.aim_signed != 0.0 { 1.0 } else { 0.0 }),
             ("FF_VAL", if cfg.field_force_val != 0.0 { 1.0 } else { 0.0 }),
-            ("DIV_FREE", if cfg.div_free != 0.0 { 1.0 } else { 0.0 }),
+            ("DIV_FREE", if use_free { 1.0 } else { 0.0 }),
+            ("DIV_LOCAL", cfg.div_local.max(0.0) as f64),
+            ("LOCAL_OFF", local_off as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
             ("TEST_DECISIONS", (cfg.assay == Assay::Decisions) as u8 as f64),
@@ -1888,6 +1899,7 @@ impl Engine {
             p_merge_copy,
             p_free,
             free_off,
+            local_off,
             assay_offset,
             gnorm: [[0.0; 4], [1.0, 1.0, 1.0, 0.0]],
             dreg: [[1.0; 4]; 16],
@@ -2163,8 +2175,13 @@ impl Engine {
         };
         enc.clear_buffer(&self.stats, 0, None);
         enc.clear_buffer(&self.jobs, 0, Some(16));
-        if self.cfg.div_free != 0.0 {
+        let use_free = self.cfg.div_free != 0.0 || self.cfg.div_local > 0.0;
+        if use_free {
             enc.clear_buffer(&self.jobs, self.free_off * 4, Some(8));
+        }
+        if self.cfg.div_local > 0.0 {
+            let cells = self.cfg.res as u64 * self.cfg.res as u64;
+            enc.clear_buffer(&self.jobs, self.local_off * 4, Some(cells * 4));
         }
         if self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 {
             // donor (and merge receiver) keys, one per grid square
@@ -2219,7 +2236,7 @@ impl Engine {
             }).unwrap_or(&self.p_agents);
             self.dispatch_agents(&mut pass, agents);
         }
-        if self.cfg.div_free != 0.0 {
+        if use_free {
             let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("free_collect"), timestamp_writes: None });
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_pipeline(&self.p_free);

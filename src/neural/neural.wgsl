@@ -1390,6 +1390,10 @@ override FF_VAL: bool = false;
 // --div-free 1: race-free compacted free list for division child slots (reclaims every dead slot immediately even at 99.9% cap).
 override DIV_FREE: bool = false;
 override FREE_OFF: u32 = 0u;
+// --div-local R (>0): local Moran birth-death at cap. When free slots are exhausted, a dividing cell replaces the
+// lowest-energy live neighbor in its 3x3 grid neighborhood whose energy < parent.energy * R (strictly energy-conserving).
+override DIV_LOCAL: f32 = 0.0;
+override LOCAL_OFF: u32 = 0u;
 // --poison-leak L (>0): minimum passive exposure to cell-emitted poison/heat channels (evc < 0, c >= SUN_CH) even
 // when the NN closes its absorb gate, so organisms emitting heat genuinely burn/repel non-immune competitors and carve
 // sharp dark moats while NN softmax gates still freely choose which food channels (evc > 0) and sun channels to eat.
@@ -3049,10 +3053,18 @@ fn mutate(v: f32, key: u32, sigma: f32) -> f32 {
 fn free_collect(@builtin(global_invocation_id) gid: vec3u) {
   let i = gid.x;
   if (i >= p.n) { return; }
-  if (particles[i].alive == 0u) {
-    if (SPAWN_RESERVE > 0u && i >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
+  if (SPAWN_RESERVE > 0u && i >= p.n - min(SPAWN_RESERVE, p.n)) { return; }
+  let pt = particles[i];
+  if (pt.alive == 0u) {
     let idx = atomicAdd(&jobs[FREE_OFF], 1u);
     atomicStore(&jobs[FREE_OFF + 2u + idx], i);
+  } else if (DIV_LOCAL > 0.0 && pt.age >= 10u && (i & 1u) == (p.tick & 1u)) {
+    // Register the weakest live candidate per grid square (higher key = lower energy; 0u = empty).
+    // Alternating slot parity with divide() guarantees a victim is never simultaneously a parent.
+    let gi = vec2i(round(grid_of(pt.pos)));
+    let eq = u32(clamp(pt.energy * 64.0, 0.0, 511.0));
+    let key = ((511u - eq) << 23u) | (i + 1u);
+    atomicMax(&jobs[LOCAL_OFF + cidx(gi.x, gi.y)], key);
   }
 }
 
@@ -3068,26 +3080,59 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   var pt = particles[i];
   // age 0 = dead or born this tick (its genome may be mid-copy).
   if (pt.alive == 0u || pt.age == 0u) { return; }
+  if (DIV_LOCAL > 0.0 && (i & 1u) == (p.tick & 1u)) { return; }
   if (((p.tick + i) % think_t(i)) != 0u) { return; }
   if (act[i * ACT] < 0.5 || pt.energy < p.div_min * clamp(1.0 / tempo(i), 0.5, 2.0)) { return; }
   if (MINERAL && act[nslot(i)] < N_DIV) { return; }
-  // Space is local: no room to divide where the grid cell is already full.
-  if (p.crowd_max > 0.0) {
-    let gi = vec2i(round(grid_of(pt.pos)));
-    if (field[p.res * p.res * F + cidx(gi.x, gi.y)] >= p.crowd_max) { return; }
-  }
+  let gi_p = vec2i(round(grid_of(pt.pos)));
+  let crowded = p.crowd_max > 0.0 && field[p.res * p.res * F + cidx(gi_p.x, gi_p.y)] >= p.crowd_max;
   var child: u32;
   var q: f32;
   var e: f32;
+  var replaced = false;
   if (DIV_FREE) {
     let tr1 = unpack2x16float(gw(i, OFF_TRAIT + 1u));
     q = clamp(tr1.x, 0.0, 8.0);
     e = pt.energy - p.div_cost - p.fid_cost * q - CORPSE;
     if (e <= 0.0) { return; }
-    let fslot = atomicAdd(&jobs[FREE_OFF + 1u], 1u);
-    if (fslot >= atomicLoad(&jobs[FREE_OFF])) { return; }
-    child = atomicLoad(&jobs[FREE_OFF + 2u + fslot]);
+    var got_free = false;
+    if (!crowded) {
+      let fslot = atomicAdd(&jobs[FREE_OFF + 1u], 1u);
+      if (fslot < atomicLoad(&jobs[FREE_OFF])) {
+        child = atomicLoad(&jobs[FREE_OFF + 2u + fslot]);
+        got_free = true;
+      }
+    }
+    if (!got_free) {
+      if (DIV_LOCAL <= 0.0) { return; }
+      // Local Moran replacement: claim the weakest candidate in the 3x3 neighborhood with energy < pt.energy * DIV_LOCAL.
+      var best_key = 0u;
+      var best_ci = 0u;
+      let res_i = i32(p.res);
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          let nx = gi_p.x + dx;
+          let ny = gi_p.y + dy;
+          if (!WRAP_POS && (nx < 0 || nx >= res_i || ny < 0 || ny >= res_i)) { continue; }
+          let nci = cidx(nx, ny);
+          let k = atomicLoad(&jobs[LOCAL_OFF + nci]);
+          if (k > best_key) {
+            let cand = (k & 0x7FFFFFu) - 1u;
+            if (cand != i && particles[cand].energy < pt.energy * DIV_LOCAL) {
+              best_key = k;
+              best_ci = nci;
+            }
+          }
+        }
+      }
+      if (best_key == 0u) { return; }
+      let cas = atomicCompareExchangeWeak(&jobs[LOCAL_OFF + best_ci], best_key, 0u);
+      if (!cas.exchanged) { return; }
+      child = (best_key & 0x7FFFFFu) - 1u;
+      replaced = true;
+    }
   } else {
+    if (crowded) { return; }
     var k = pcg(p.tick ^ (p.seed * 0x9E3779B9u)) % p.n;
     if (k == 0u) { k = 1u; }
     child = (i + k) % p.n;
@@ -3102,6 +3147,38 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
   // Room in this tick's job list? (16k divisions per tick; beyond that, wait a tick.)
   let jn = atomicAdd(&jobs[0], 1u);
   if (jn >= MAX_JOBS) { return; }
+  if (replaced) {
+    // Strictly conserve the displaced victim's remaining energy (and corpse/gut/mineral) into its square.
+    let vpt = particles[child];
+    let vgq = grid_of(vpt.pos);
+    let nf = F - p.signals;
+    var vleft = max(vpt.energy, 0.0);
+    if (CONSERVE && !NO_ECAP) { vleft = min(vleft, p.div_min * 8.0); }
+    if (CORPSE > 0.0) {
+      flush_delta(vgq, CORPSE_CH, fx(CORPSE + vleft));
+    } else if (CONSERVE && vleft > 1e-6) {
+      let vper = fx(vleft / f32(nf));
+      for (var cc = 0u; cc < nf; cc++) { flush_delta(vgq, cc, vper); }
+    }
+    if (POOP > 0.0) {
+      let vgut = act[GUT_OFF + child];
+      if (vgut > 1e-6) {
+        if (POOP_CH >= 0) {
+          flush_delta(vgq, u32(POOP_CH), fx(vgut));
+        } else {
+          let gper = fx(vgut / f32(nf));
+          for (var cc = 0u; cc < nf; cc++) { flush_delta(vgq, cc, gper); }
+        }
+      }
+      act[GUT_OFF + child] = 0.0;
+    }
+    if (MINERAL) {
+      let vnut = max(act[nslot(child)], 0.0);
+      if (vnut > 1e-6) { flush_delta(vgq, MIN_CH, fx(vnut)); }
+    }
+    atomicAdd(&stats[2], 1u);
+    if (FREEZE_PARITY && (child & 1u) == 1u) { atomicAdd(&stats[35], 1u); }
+  }
   let share = act[i * ACT + 1u];
   pt.energy = e * (1.0 - share);
   if (CONSERVE) {
