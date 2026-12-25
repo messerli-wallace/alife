@@ -471,10 +471,21 @@ fn sample_kin(g: vec2f, c1: f32, s1: f32, c2: f32, s2: f32) -> f32 {
 
 fn fx(v: f32) -> i32 { if (abs(v) > 16384.0) { atomicAdd(&stats[29], 1u); } return i32(round(clamp(v, -32767.0, 32767.0) * FIX)); }
 
+// Guard fixed-point i32 accumulation against signed wraparound (+-32767) if many cells pile onto one square.
+fn safe_delta_add(idx: u32, v: i32) {
+  if (v == 0) { return; }
+  let cur = atomicLoad(&delta[idx]);
+  if ((v > 0 && cur > 1073741824) || (v < 0 && cur < -1073741824)) {
+    atomicAdd(&stats[29], 1u);
+    return;
+  }
+  atomicAdd(&delta[idx], v);
+}
+
 // Deposits/removals go to the nearest grid cell (one atomic per channel).
 fn put(g: vec2f, c: u32, amount: f32) {
   let i = vec2i(round(g));
-  atomicAdd(&delta[cidx(i.x, i.y) * F + c], fx(amount));
+  safe_delta_add(cidx(i.x, i.y) * F + c, fx(amount));
 }
 
 override WRITE_BILINEAR: bool = false;
@@ -488,14 +499,14 @@ fn flush_delta(g: vec2f, c: u32, v: i32) {
     let v10 = i32(round(fv * f.x * (1.0 - f.y)));
     let v01 = i32(round(fv * (1.0 - f.x) * f.y));
     let v11 = v - v00 - v10 - v01;
-    if (v00 != 0) { atomicAdd(&delta[cidx(i.x, i.y) * F + c], v00); }
-    if (v10 != 0) { atomicAdd(&delta[cidx(i.x + 1, i.y) * F + c], v10); }
-    if (v01 != 0) { atomicAdd(&delta[cidx(i.x, i.y + 1) * F + c], v01); }
-    if (v11 != 0) { atomicAdd(&delta[cidx(i.x + 1, i.y + 1) * F + c], v11); }
+    safe_delta_add(cidx(i.x, i.y) * F + c, v00);
+    safe_delta_add(cidx(i.x + 1, i.y) * F + c, v10);
+    safe_delta_add(cidx(i.x, i.y + 1) * F + c, v01);
+    safe_delta_add(cidx(i.x + 1, i.y + 1) * F + c, v11);
     return;
   }
   let i = vec2i(round(g));
-  atomicAdd(&delta[cidx(i.x, i.y) * F + c], v);
+  safe_delta_add(cidx(i.x, i.y) * F + c, v);
 }
 // --write-trail D (Physarum-style trails, Jones 2010): a cell's writes land D grid squares behind it along its
 // velocity (D < 0: ahead), so a moving cell lays a line instead of a round cloud on its own square. A still cell
@@ -1923,7 +1934,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       }
     } else if (WRITE_BILINEAR) {
       // Subtract from ci (the exact square FIELD_COMPETE reserved take from) so bilinear smearing never creates free energy on empty neighbors.
-      atomicAdd(&delta[ci * F + c], fx(-take));
+      safe_delta_add(ci * F + c, fx(-take));
     } else {
       dacc += fx(-take);
     }
