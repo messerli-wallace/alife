@@ -2302,8 +2302,8 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       s_x[c] = tanh(log(1.0 + val / p.floor) * p.field_scale * 0.125);
     }
     if (NN_MOTOR_BODY) {
-      s_x[32u + 2u * c] = tanh(dot(rgd, hd) * p.field_scale * 0.25);
-      s_x[33u + 2u * c] = tanh(dot(rgd, hp) * p.field_scale * 0.25);
+      s_x[32u + 2u * c] = tanh(dot(rgd, hd) * p.field_scale * GRAD_GAIN);
+      s_x[33u + 2u * c] = tanh(dot(rgd, hp) * p.field_scale * GRAD_GAIN);
     } else {
       s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * GRAD_GAIN);
       s_x[33u + 2u * c] = tanh(rgd.y * p.field_scale * GRAD_GAIN);
@@ -2349,10 +2349,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       }
     }
     if (SENSE_MUT > 0.0) {
-      // --sense-mut: inputs this genome does not hold read 0 (the bias input 98 is always held)
-      if (!sense_on(i, c)) { s_x[c] = 0.0; }
-      if (!sense_on(i, 32u + 2u * c)) { s_x[32u + 2u * c] = 0.0; }
-      if (!sense_on(i, 33u + 2u * c)) { s_x[33u + 2u * c] = 0.0; }
+      // --sense-mut: each chemical channel c toggles its whole (val, gx, gy) triplet together (bias 98 always held)
+      if (!sense_on(i, c)) {
+        s_x[c] = 0.0;
+        s_x[32u + 2u * c] = 0.0;
+        s_x[33u + 2u * c] = 0.0;
+      }
       if (l == 0u) {
         if (!sense_on(i, 96u)) { s_x[96] = 0.0; }
         if (!sense_on(i, 97u)) { s_x[97] = 0.0; }
@@ -3710,14 +3712,16 @@ fn sense_on(i: u32, k: u32) -> bool {
   return gh(i, 2u * OFF_SMASK + k) >= 0.0;
 }
 
-// inputs held, of the 99 that can be lost (not the bias)
+// inputs held, of the 99 that can be lost (not the bias): 32 whole-channel (val, gx, gy) triplets + 3 internal senses
 fn senses_held(i: u32) -> u32 {
   var n = 0u;
-  for (var w = 0u; w < 50u; w++) {
+  for (var w = 0u; w < 16u; w++) {
     let v = unpack2x16float(gw(i, OFF_SMASK + w));
-    n += select(0u, 1u, v.x >= 0.0) + select(0u, 1u, v.y >= 0.0);
+    n += select(0u, 3u, v.x >= 0.0) + select(0u, 3u, v.y >= 0.0);
   }
-  if (gh(i, 2u * OFF_SMASK + 98u) >= 0.0) { n -= 1u; }
+  if (sense_on(i, 96u)) { n += 1u; }
+  if (sense_on(i, 97u)) { n += 1u; }
+  if (sense_on(i, 99u)) { n += 1u; }
   return n;
 }
 
