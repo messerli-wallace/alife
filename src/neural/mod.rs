@@ -1750,7 +1750,7 @@ impl Engine {
             ("FID_RATE", cfg.fid_rate as f64),
             ("RECYCLE", if cfg.recycle > 0.0 { 1.0 } else { 0.0 }),
             ("RECYCLE_OFF", if cfg.recycle > 0.0 { recycle_off as f64 } else { 0.0 }),
-            ("RECYCLE_KMAX", (cfg.sun_cap / cfg.sun_amp.max(1e-6)).max(1.0) as f64),
+            ("RECYCLE_KMAX", (cfg.sun_cap / cfg.sun_amp.max(cfg.sun_base).max(1e-6)).clamp(1.0, 20.0) as f64),
             ("RECYCLE_RATE", cfg.recycle_rate.clamp(0.0, 1.0) as f64),
             ("RECYCLE_WASTE", cfg.recycle_waste.clamp(0.0, 1.0) as f64),
             ("STRICT_ENERGY", cfg.strict_energy as f64),
