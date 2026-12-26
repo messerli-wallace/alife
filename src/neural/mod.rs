@@ -1249,6 +1249,9 @@ impl Cfg {
         if self.assay == Assay::Decisions && self.age_rate > 0.0 {
             w.push(format!("--assay decisions with --age-rate {:.4} confounds Arm 2 (think=false freezes gates at age 3, bypassing neural senescence and causing artificial immortality); interpret Arm 0 (blind) and Arm 1 (no recurrence) against controls, or run with --age-rate 0 to test Arm 2", self.age_rate));
         }
+        if self.grad_gain > 0.25 && self.nn_motor == 0.0 && self.nn_motor_body == 0.0 && self.field_force > 0.0 && self.sun_channels >= 16 {
+            w.push(format!("--grad-gain {:.2} (> 0.25) silently replaces sensory input s_x[97] with deterministic speed instead of stochastic noise (and boosts gradient saturation), collapsing Law 1 radiation-shielding foam from 64-80% in-groups to 4-19% mist; keep --grad-gain 0.25", self.grad_gain));
+        }
         if self.n_src == 0 && self.sun_base > 0.0 && self.sun_diff == 0.0 && self.push_free >= 20.0 {
             w.push(format!("--n-src 0 with --sun-diff 0 and --push-free {:.1} causes 1-pixel pinhole pinball; set --sun-diff >= 0.4", self.push_free));
         }
@@ -4898,6 +4901,7 @@ mod shader_variants {
             (&["--n-src", "0", "--sun-channels", "24", "--res", "512", "--particles", "240000"], "wall-to-wall"),
             (&["--e-cap", "1", "--move-gain", "0.35", "--max-speed", "3.0"], "outrun their own morphogen"),
             (&["--assay", "decisions", "--age-rate", "0.008"], "artificial immortality"),
+            (&["--grad-gain", "0.4", "--field-force", "2.0", "--sun-channels", "24"], "s_x[97]"),
             (&["--biome", "0.5", "--biome-round", "0"], "45-degree"),
             (&["--ladder", "4.0", "--wrap", "1"], "Strip-1"),
             (&["--n-src", "0", "--sun-base", "0"], "heat death"),
