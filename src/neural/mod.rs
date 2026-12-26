@@ -1358,6 +1358,9 @@ impl Cfg {
         if self.drift != 0.0 && self.flow_x == 0.0 && self.flow_y == 0.0 {
             w.push(format!("--drift {:.2} has no effect when --flow-x 0 and --flow-y 0", self.drift));
         }
+        if self.replay_bursts > 0 && !self.replay_during {
+            w.push(format!("--replay-bursts {} is silently ignored when --replay-during 0 (records only at the end of the run); set --replay-during 1 to sample bursts across the run", self.replay_bursts));
+        }
         w
     }
 
@@ -4902,6 +4905,7 @@ mod shader_variants {
             (&["--e-cap", "1", "--move-gain", "0.35", "--max-speed", "3.0"], "outrun their own morphogen"),
             (&["--assay", "decisions", "--age-rate", "0.008"], "artificial immortality"),
             (&["--grad-gain", "0.4", "--field-force", "2.0", "--sun-channels", "24"], "s_x[97]"),
+            (&["--replay-bursts", "6"], "replay-during"),
             (&["--biome", "0.5", "--biome-round", "0"], "45-degree"),
             (&["--ladder", "4.0", "--wrap", "1"], "Strip-1"),
             (&["--n-src", "0", "--sun-base", "0"], "heat death"),
