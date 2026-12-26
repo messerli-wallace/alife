@@ -965,12 +965,14 @@ fn random_word(slot: u32, key: u32, w: u32) {
     } else if (w == OFF_TRAIT + 3u) {
       b = 0.0;                           // x: cohesion (pull up the head-count gradient)
     } else if (w >= OFF_L2 && w < OFF_T2) {
+      let rscale = select(1.0, 0.1, RES_LAYERS);
       if (XAVIER_INIT) {
         let lay_off = select(OFF_L2, OFF_L3, w >= OFF_L3);
         if ((w - lay_off) % L2RW == H) { a = 0.0; b = 0.0; }
-        else { let s = p.init_w * sqrt(3.0 / f32(H)); a *= s; b *= s; }
+        else { let s = p.init_w * sqrt(3.0 / f32(H)) * rscale; a *= s; b *= s; }
       } else {
-        a *= p.init_w / sqrt(f32(H)); b *= p.init_w / sqrt(f32(H));   // deeper layers
+        let s = p.init_w / sqrt(f32(H)) * rscale;
+        a *= s; b *= s;   // deeper layers (near-identity residual init when RES_LAYERS)
       }
     } else if (w == OFF_T2) {
       a = rnd(k ^ 31u) * f32(H);         // layer-2 units, 0..H
@@ -2422,11 +2424,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     recurrent_pairs = active_pairs(n2, trim);
     row_pairs = max(feed_pairs, recurrent_pairs);
     if (n2 > 0u) { deep_layer(i, c, OFF_L2, n2, g2, i * NL * H + H); }
-    feed_pairs = active_pairs(n2, trim);
+    feed_pairs = active_pairs(select(n2, max(h_act, n2), RES_LAYERS), trim);
     recurrent_pairs = active_pairs(n3, trim);
     row_pairs = max(feed_pairs, recurrent_pairs);
     if (n3 > 0u) { deep_layer(i, c, OFF_L3, n3, g3, i * NL * H + 2u * H); }
-    let top = select(select(h_act, n2, n2 > 0u), n3, n3 > 0u);
+    let top = select(select(select(h_act, n2, n2 > 0u), n3, n3 > 0u), max(h_act, max(n2, n3)), RES_LAYERS);
     row_pairs = active_pairs(top, trim);
     // Aim logits (outputs 4-35) are sharpened by aim_gain so a write goes somewhere.
     if (COOP) {
@@ -3588,7 +3590,7 @@ fn merge_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: ve
         var kb = k.x;
         var nl = nr.y;
         var kl = k.y;
-        if (w >= OFF_L3) { lay = OFF_L3; nb = nr.y; kb = k.y; nl = nr.z; kl = k.z; }
+        if (w >= OFF_L3) { lay = OFF_L3; nb = select(nr.y, max(nr.x, nr.y), RES_LAYERS); kb = select(k.y, max(k.x, k.y), RES_LAYERS); nl = nr.z; kl = k.z; }
         let u = (w - lay) / L2RW;
         let q = w - lay - u * L2RW;
         if (nl > 0u && u < nl + kl) {
@@ -3756,7 +3758,7 @@ fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: v
           || (((w - OFF_L2) % L2RW) < H / 2u && ((w - OFF_L2) % L2RW) * 2u >= dn.x)
           || (((w - OFF_L2) % L2RW) >= H / 2u && ((w - OFF_L2) % L2RW) < H && (((w - OFF_L2) % L2RW) - H / 2u) * 2u >= dn.y)))
       || (w >= OFF_L3 && w < OFF_T2 && ((w - OFF_L3) / L2RW >= dn.z
-          || (((w - OFF_L3) % L2RW) < H / 2u && ((w - OFF_L3) % L2RW) * 2u >= dn.y)
+          || (((w - OFF_L3) % L2RW) < H / 2u && ((w - OFF_L3) % L2RW) * 2u >= select(dn.y, max(dn.x, dn.y), RES_LAYERS))
           || (((w - OFF_L3) % L2RW) >= H / 2u && ((w - OFF_L3) % L2RW) < H && (((w - OFF_L3) % L2RW) - H / 2u) * 2u >= dn.z)));
     if (!dormant) {
       if (w >= OFF_W2 && w < OFF_CHEM) {

@@ -3436,7 +3436,12 @@ impl Engine {
             }
             n += 1.0;
             let a = &act[s * ACT..(s + 1) * ACT];
-            if a[2] > 0.5 {
+            let is_writer = if self.cfg.write_smooth != 0.0 {
+                a[2] * a[2] * a[3] > 0.01
+            } else {
+                a[2] > 0.5
+            };
+            if is_writer {
                 writers += 1.0;
             }
             peak += a[4..4 + F].iter().cloned().fold(0f32, f32::max);
@@ -3469,7 +3474,7 @@ impl Engine {
                 bucket.entry(cell(&parts[s])).or_default().push(s);
             }
         }
-        let wm = self.cfg.waste_mode == 1;
+        let wm = self.cfg.waste_mode == 1 || self.cfg.waste_mode == 2;
         let ag = self.cfg.aim_gain;
         // What particle o puts into the field: its aim, or in waste_mode its waste.
         let out_dir = |o: usize| -> [f32; F] {
@@ -4267,7 +4272,11 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let hid = bytemuck::cast_slice(&hidden);
                 let ba = eng.brain_activity_from(&parts, hid);
                 let (p10, p50, p90, s_h, f_h) = eng.brain_spread_from(&parts, hid);
-                println!("  brain: {}  | cell|h| p10/50/90 {p10:.2}/{p50:.2}/{p90:.2} (slow {s_h:.2} vs fast {f_h:.2})", ba.iter().enumerate().map(|(l, (m, z))| format!("L{l} mean|h| {m:.2} ({:.0}% off)", z * 100.0)).collect::<Vec<_>>().join("  "));
+                println!("  brain: {}  | cell|h| p10/50/90 {p10:.2}/{p50:.2}/{p90:.2} (slow {s_h:.2} vs fast {f_h:.2})", ba.iter().enumerate().map(|(l, (m, z))| {
+                    let act_frac = (1.0 - z).max(0.0);
+                    let m_act = if act_frac > 1e-4 { m / act_frac } else { 0.0 };
+                    format!("L{l} mean|h| {m:.2} ({:.0}% active, act|h| {m_act:.2})", act_frac * 100.0)
+                }).collect::<Vec<_>>().join("  "));
             }
             {
                 let cells = fld.len() / F;
