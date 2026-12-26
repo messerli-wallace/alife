@@ -559,6 +559,16 @@ pub struct Cfg {
     pub signal_pull: f32,
     /// --strict-fraser 1: hard-error on any flag/setting outside Fraser Price's minimal field-only spec
     pub strict_fraser: bool,
+    /// --sense-inv K (>0): feed rotationally invariant field derivatives (|rgd| and dot(rgd, v_hat)) scaled by field_scale * K
+    pub sense_inv: f32,
+    /// --input-noise N (default 1.0): scale of s_x[97] white noise (0.0 feeds own speed cleanly)
+    pub input_noise: f32,
+    /// --push-soft 1: remove 5x saturation cliff in PUSH_ABSORB and bound pv with tanh(pv)
+    pub push_soft: f32,
+    /// --mut-drake N (>0): Drake's Law genome-size scaling for brain weights (mrate * min(1, N / active_params))
+    pub mut_drake: f32,
+    /// --gate-cost K (>0): metabolic upkeep per open absorb gate per tick (K * sum_c ag_c)
+    pub gate_cost: f32,
 }
 
 impl Default for Cfg {
@@ -809,6 +819,11 @@ impl Default for Cfg {
             balance_pass: 0.0,
             satiety: 0.0,
             strict_fraser: false,
+            sense_inv: 0.0,
+            input_noise: 1.0,
+            push_soft: 0.0,
+            mut_drake: 0.0,
+            gate_cost: 0.0,
         }
     }
 }
@@ -974,6 +989,11 @@ impl Cfg {
             "recycle_waste" => self.recycle_waste = f()?,
             "strict_energy" => self.strict_energy = u()?.min(1),
             "strict_fraser" => self.strict_fraser = u()? != 0,
+            "sense_inv" => self.sense_inv = f()?.max(0.0),
+            "input_noise" => self.input_noise = f()?.max(0.0),
+            "push_soft" => self.push_soft = f()?,
+            "mut_drake" => self.mut_drake = f()?.max(0.0),
+            "gate_cost" => self.gate_cost = f()?.max(0.0),
             "recycle_regions" => self.recycle_regions = u()?.max(1),
             "bite_ahead" => self.bite_ahead = f()?,
             "pain" => self.pain = f()?,
@@ -1197,6 +1217,9 @@ impl Cfg {
         }
         if self.n_src == 0 && self.recycle > 0.0 && self.recycle / (self.sun_channels.max(1) as f32) < 0.35 {
             w.push(format!("--n-src 0 with --recycle {:.2} across {} sun channels yields only {:.2}/px/ch (may starve newborns)", self.recycle, self.sun_channels, self.recycle / self.sun_channels.max(1) as f32));
+        }
+        if self.absorb_max > 0.25 {
+            w.push(format!("--absorb-max {:.2} exceeds the 0.25*val per-cell uptake cap in neural.wgsl (silently clipped to 0.25)", self.absorb_max));
         }
         if self.balance >= 0.72 {
             w.push(format!("--balance {:.2} discards most tick-0 food before organic channels (16..31) populate (likely extinction); keep --balance in 0.35..0.55", self.balance));
@@ -1428,15 +1451,13 @@ impl Cfg {
         ban_f(&mut v, "push-basin", self.push_basin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-signed", self.push_signed, "non-Fraser signed push");
         ban_f(&mut v, "gate-softmax", self.gate_softmax, "non-Fraser 1-hot gate softmax (blinds 31/32 channels)");
-        ban_f(&mut v, "gate-budget", self.gate_budget, "non-Fraser gate budget cap");
         ban_f(&mut v, "gate-after", self.gate_after, "non-Fraser gate-after");
         ban_f(&mut v, "gate-static", self.gate_static, "non-Fraser static gate ablation");
         ban_u(&mut v, "absorb-r", self.absorb_r, "non-Fraser multi-cell absorption radius");
-        // Non-Fraser chemistry, waste & metabolism crutches
-        ban_f(&mut v, "conserve", self.conserve, "non-Fraser passive conserved waste swamps NN writes");
+        // Non-Fraser chemistry, waste & metabolism crutches (1st-law --conserve, --gate-budget/--gate-cost, --write-smooth, --res-layers allowed)
         ban_u(&mut v, "waste-mode", self.waste_mode, "non-Fraser waste routing");
-        ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion");
-        ban_f(&mut v, "corpse", self.corpse, "non-Fraser corpse dump");
+        ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion (use 1st-law --conserve 1)");
+        ban_f(&mut v, "corpse", self.corpse, "non-Fraser extra corpse bonus");
         ban_f(&mut v, "poop", self.poop, "non-Fraser poop gut");
         ban_f(&mut v, "balance", self.balance, "non-Fraser diet balance penalty");
         ban_f(&mut v, "recycle", self.recycle, "non-Fraser global pool recycling");
@@ -1458,7 +1479,6 @@ impl Cfg {
         ban_f(&mut v, "write-trail", self.write_trail, "non-Fraser write trail");
         ban_f(&mut v, "waste-trail", self.waste_trail, "non-Fraser waste trail");
         ban_f(&mut v, "write-force", self.write_force, "non-Fraser forced writes");
-        ban_f(&mut v, "write-smooth", self.write_smooth, "non-Fraser smooth write gate");
         ban_f(&mut v, "recoil", self.recoil, "non-Fraser write recoil");
         ban_f(&mut v, "e-move", self.e_move, "non-Fraser e-move");
         ban_f(&mut v, "poison-leak", self.poison_leak, "non-Fraser poison leak");
@@ -1489,7 +1509,6 @@ impl Cfg {
         ban_f(&mut v, "sun-decay", self.sun_decay, "non-Fraser sun decay override");
         if (self.sun_elong - 1.0).abs() > 1e-4 { v.push(format!("--sun-elong {} (non-Fraser elongated suns)", self.sun_elong)); }
         ban_f(&mut v, "cull", self.cull, "non-Fraser random extrinsic cull");
-        ban_f(&mut v, "res-layers", self.res_layers, "non-Fraser residual skip connections");
         v
     }
 }
@@ -2081,6 +2100,11 @@ impl Engine {
             ("COOP_HALF", cfg.coop_half as f64),
             ("COOP_PAIR", if cfg.coop_pair != 0.0 { 1.0 } else { 0.0 }),
             ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
+            ("SENSE_INV", cfg.sense_inv as f64),
+            ("INPUT_NOISE", cfg.input_noise as f64),
+            ("PUSH_SOFT", if cfg.push_soft != 0.0 { 1.0 } else { 0.0 }),
+            ("MUT_DRAKE", cfg.mut_drake as f64),
+            ("GATE_COST", cfg.gate_cost as f64),
             ("STERIC", cfg.steric as f64),
             ("STERIC_R", cfg.steric_r.max(1) as f64),
             ("STERIC_BLUR", cfg.steric_blur as f64),
@@ -3321,17 +3345,21 @@ impl Engine {
             half::f16::from_bits(if h % 2 == 0 { w as u16 } else { (w >> 16) as u16 }).to_f32()
         };
         let rmin = self.cfg.rate_min;
-        let evn = self.cfg.ev_norm != 0;
+        let evn = self.cfg.ev_norm;
         let pg = self.cfg.poison_gain;
         let feat = |j: usize| -> [f32; D] {
             let mut ev = [0f32; F];
             for (c, x) in ev.iter_mut().enumerate() {
                 *x = half(j, c).clamp(-1.0, 1.0);
             }
-            if evn {
+            if evn == 1 {
                 let mean = ev.iter().sum::<f32>() / F as f32;
                 let nrm = ev.iter().map(|x| (x - mean).powi(2)).sum::<f32>().max(1e-6).sqrt();
                 ev.iter_mut().for_each(|x| *x = (*x - mean) / nrm);
+            } else if evn == 2 {
+                let mean = ev.iter().sum::<f32>() / F as f32;
+                let mx = ev.iter().map(|x| (*x - mean).abs()).fold(1e-6f32, f32::max);
+                ev.iter_mut().for_each(|x| *x = (*x - mean) / mx);
             }
             let mut f = [0f32; D];
             for c in 0..F {
@@ -3527,7 +3555,7 @@ impl Engine {
         };
         let off = self.lay.off_chem * 2; // OFF_CHEM in halves
         let rmin = self.cfg.rate_min;
-        let evn = self.cfg.ev_norm != 0;
+        let evn = self.cfg.ev_norm;
         let pg = self.cfg.poison_gain;
         // Per slot: (energy value, absorption rate) per channel, as the shader sees them.
         let chem: Vec<[(f32, f32); F]> = (0..k)
@@ -3536,11 +3564,17 @@ impl Engine {
                 for c in 0..F {
                     e[c] = (half(s, off + c).clamp(-1.0, 1.0), rmin + (1.0 - rmin) / (1.0 + (-half(s, off + 64 + c)).exp()));
                 }
-                if evn {
+                if evn == 1 {
                     let mean = e.iter().map(|x| x.0).sum::<f32>() / F as f32;
                     let nrm = e.iter().map(|x| (x.0 - mean).powi(2)).sum::<f32>().max(1e-6).sqrt();
                     for x in e.iter_mut() {
                         x.0 = (x.0 - mean) / nrm;
+                    }
+                } else if evn == 2 {
+                    let mean = e.iter().map(|x| x.0).sum::<f32>() / F as f32;
+                    let mx = e.iter().map(|x| (x.0 - mean).abs()).fold(1e-6f32, f32::max);
+                    for x in e.iter_mut() {
+                        x.0 = (x.0 - mean) / mx;
                     }
                 }
                 for x in e.iter_mut() {
@@ -5052,6 +5086,7 @@ mod shader_variants {
             (&["--signed-sig", "1", "--signals", "4", "--aim-l2", "0"], "aim-l2"),
             (&["--predation", "0.5", "--pain", "1", "--nn-motor-body", "0"], "nn-motor-body"),
             (&["--xavier-init", "1", "--absorb-ctl", "1", "--gate-softmax", "1.0"], "starvation"),
+            (&["--absorb-max", "0.4"], "silently clipped to 0.25"),
         ];
         for (args, needle) in cases {
             let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
@@ -5069,24 +5104,25 @@ mod shader_variants {
         let ok = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
             "--diff-max", "0.08", "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
-            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "16",
+            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "16", "--n-src", "24",
             "--sense-mut", "0.7", "--aim-gain", "6.0",
+            "--conserve", "1", "--res-layers", "1", "--gate-cost", "0.0004",
+            "--sense-inv", "12.0", "--input-noise", "0.1", "--push-soft", "1", "--mut-drake", "120.0",
+            "--write-smooth", "1",
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
 
         let banned: &[&[&str]] = &[
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "1"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-softmax", "1.5"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-budget", "6.0"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--poison-leak", "0.14"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--steric", "0.1"],
             &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--nn-motor", "1.0"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--goldilocks", "0.5"],
         ];
         for args in banned {
             let err = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap_err();

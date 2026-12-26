@@ -1527,6 +1527,20 @@ override COOP_PAIR: bool = false;
 // --abs-bias-zero 1: initialize OFF_ABS gate biases centered at 0.0 (instead of +1.5), so under PUSH_SIGNED
 // random cells immediately cross zero across field values and lock onto 1-cell-thick closed isocontours & rings.
 override ABS_BIAS_ZERO: bool = false;
+// --sense-inv K (>0): feed rotationally invariant field derivatives (|rgd| and dot(rgd, v_hat))
+// scaled by field_scale * K instead of tiny world-axis (rgd.x, rgd.y) gradients.
+override SENSE_INV: f32 = 0.0;
+// --input-noise N (default 1.0): scale of s_x[97] white noise (0.0 feeds own speed cleanly).
+override INPUT_NOISE: f32 = 1.0;
+// --push-soft 1: remove the 5x tanh saturation cliff in PUSH_ABSORB and bound pv with tanh(pv)
+// so NN absorption gates keep full [0, 1] steering authority inside bright fields.
+override PUSH_SOFT: bool = false;
+// --mut-drake N (>0): Drake's Law genome-scaled mutation for brain weights:
+// scales brain-weight mrate by min(1, N / active_brain_params) to prevent Eigen error catastrophe.
+override MUT_DRAKE: f32 = 0.0;
+// --gate-cost K (>0): metabolic maintenance upkeep per open absorb gate (K * sum_c ag_c per tick),
+// conserved into the field under --conserve 1. Eliminates the static all-open-gates free lunch.
+override GATE_COST: f32 = 0.0;
 fn gate_scale(i: u32) -> f32 {
   if (GATE_BUDGET <= 0.0) { return 1.0; }
   var s = 0.0;
@@ -2007,7 +2021,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     var dir = vec2f(0.0);
     if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
     let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
-    push = select(pv.x, pv.y, odd) * dir * tanh(eff_take * p.push_scale * 5.0);
+    let pvc = select(select(pv.x, pv.y, odd), tanh(select(pv.x, pv.y, odd)), PUSH_SOFT);
+    let p_gain = select(5.0, 1.0, PUSH_SOFT);
+    push = pvc * dir * tanh(eff_take * p.push_scale * p_gain);
     // --push-grad S: the push also scales with how steep the gradient is (relative to |val| + floor), so a
     // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
     if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (abs(val) + p.floor) * PUSH_GRAD); }
@@ -2150,7 +2166,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       var dir = vec2f(0.0);
       if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
       let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
-      pf = select(pv.x, pv.y, odd) * dir * tanh(eff_take * p.push_scale * 5.0);
+      let pvc = select(select(pv.x, pv.y, odd), tanh(select(pv.x, pv.y, odd)), PUSH_SOFT);
+      let p_gain = select(5.0, 1.0, PUSH_SOFT);
+      pf = pvc * dir * tanh(eff_take * p.push_scale * p_gain);
+      if (PUSH_GRAD > 0.0) { pf *= tanh(gl / (2.0 * rr) / (abs(val) + p.floor) * PUSH_GRAD); }
     }
     let ang = rnd(i * 7717u + p.tick * 31u + p.seed * 13u) * 6.2831853;
     let u = vec2f(cos(ang), sin(ang));
@@ -2306,6 +2325,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     if (NN_MOTOR_BODY) {
       s_x[32u + 2u * c] = tanh(dot(rgd, hd) * p.field_scale * GRAD_GAIN);
       s_x[33u + 2u * c] = tanh(dot(rgd, hp) * p.field_scale * GRAD_GAIN);
+    } else if (SENSE_INV > 0.0) {
+      let vl = length(pt.vel);
+      let vh = select(vec2f(0.0), pt.vel / vl, vl > 1e-4);
+      s_x[32u + 2u * c] = tanh(length(rgd) * p.field_scale * SENSE_INV);
+      s_x[33u + 2u * c] = tanh(dot(rgd, vh) * p.field_scale * SENSE_INV);
     } else {
       s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * GRAD_GAIN);
       s_x[33u + 2u * c] = tanh(rgd.y * p.field_scale * GRAD_GAIN);
@@ -2324,10 +2348,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         s_x[98] = 1.0;
         s_x[99] = clamp(pt.vel.y / ms, -1.0, 1.0);
       } else {
-        if (GRAD_GAIN > 0.25) {
+        if (GRAD_GAIN > 0.25 || INPUT_NOISE <= 0.0) {
           s_x[97] = tanh(length(pt.vel) / max(p.max_speed, 0.1));
         } else {
-          s_x[97] = rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0;
+          s_x[97] = (rnd(i * 9781u + p.tick * 6271u + p.seed) * 2.0 - 1.0) * INPUT_NOISE;
         }
         s_x[98] = 1.0;
         s_x[99] = tanh(f32(pt.age) / 1000.0);
@@ -3010,6 +3034,17 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
   var cost = p.upkeep * tempo(i) + p.brain_cost * f32(units) * select(1.0, f32(max(p.think_every, 1u)) / f32(think_t(i)), CLOCK) + p.move_cost * dot(v, v);
+  if (GATE_COST > 0.0 && p.absorb_ctl != 0.0) {
+    workgroupBarrier();
+    s_red[l] = vec4f(ag, 0.0, 0.0, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    cost += GATE_COST * s_red[0].x;
+    workgroupBarrier();
+  }
   // --store-leak k: holding energy costs energy (a fraction k of the store per tick, like heat loss), so hoarding
   // has a price. Under --conserve it goes back to the field, where decay is the sink.
   if (STORE_LEAK > 0.0) { cost += STORE_LEAK * max(e, 0.0); }
@@ -3402,7 +3437,21 @@ fn divide_copy(@builtin(workgroup_id) wid: vec3u, @builtin(num_workgroups) nw: v
     }
     if (l == 0u) { set_random_key(child, 0u); }
     let dn = layer_sizes(i);
-    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, mrate, w, mac, dn); }
+    var brain_scale = 1.0;
+    if (MUT_DRAKE > 0.0) {
+      var top_d = dn.x;
+      if (RES_LAYERS) {
+        top_d = max(dn.x, max(dn.y, dn.z));
+      } else {
+        if (dn.y > 0u) { top_d = dn.y; }
+        if (dn.z > 0u) { top_d = dn.z; }
+      }
+      var n_act = f32(dn.x * (NIN + dn.x) + (NOUT + F) * (top_d + 1u));
+      if (dn.y > 0u) { n_act += f32(dn.y * (dn.x + dn.y + 1u)); }
+      if (dn.z > 0u) { n_act += f32(dn.z * (select(dn.y, max(dn.x, dn.y), RES_LAYERS) + dn.z + 1u)); }
+      brain_scale = min(1.0, MUT_DRAKE / max(n_act, 1.0));
+    }
+    for (var w = l; w < GW; w += 256u) { copy_word(i, child, r0, sigma, mrate, brain_scale, w, mac, dn); }
     if (SOURCES && l < 4u) { act[p.n * ACT + child * 4u + l] = act[p.n * ACT + i * 4u + l]; }
     if (NN_MOTOR > 0.0 && l < 2u) { act[mslot(child) + l] = select(0.0, act[mslot(i) + l], INHERIT); }
     for (var k = l; k < NL * H; k += 256u) { hidden[child * NL * H + k] = select(0.0, hidden[i * NL * H + k], INHERIT); }
@@ -3740,7 +3789,7 @@ fn arch_step(kh: u32) -> f32 {
   return 1.0 + floor(rnd(pcg(kh ^ 0x7F4A7C15u)) * GROW_STEP);
 }
 
-fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: vec3u, dn: vec3u) {
+fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, brain_scale: f32, w: u32, mac: vec3u, dn: vec3u) {
   {
     let kw = pcg(r0 ^ (w * 0x27D4EB2Fu));
     let v = macro_src(i, w, mac, kw);
@@ -3776,8 +3825,10 @@ fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, w: u32, mac: v
       gw_set(child, w, pack2x16float(v));
       return;
     }
-    var a = mutate_r(v.x, kw, mrate, sigma);
-    var b = mutate_r(v.y, kw ^ 0x68E31DA4u, mrate, sigma);
+    let is_brain = (w < OFF_CHEM) || (w >= OFF_L2 && w < OFF_T2) || (w >= OFF_ABS && w < OFF_SENSE) || (w >= OFF_BITE && w < OFF_SMASK);
+    let wm = select(mrate, mrate * brain_scale, is_brain);
+    var a = mutate_r(v.x, kw, wm, sigma);
+    var b = mutate_r(v.y, kw ^ 0x68E31DA4u, wm, sigma);
     if (w == OFF_TRAIT) {
       // Brain size: occasionally gain or lose a unit (an architecture mutation).
       let kh = pcg(kw ^ 0xB5297A4Du);
