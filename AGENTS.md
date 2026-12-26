@@ -29,10 +29,22 @@ Before proposing or implementing any new physics parameter, verify it passes **a
 
 - **Judge with raw discrete particles first.** Primary inspection and milestone clips must use `--render 0 --dots full` at both wide (`1x`) and zoomed (`4x`, `8x`) scales.
 - **Never use Voronoi to disguise noise.** Voronoi rendering (`--dots voronoi`) turns fuzzy particle clouds into organic-looking cellular textures; treat it strictly as an optional artistic lens, never as evidence of emergent structure.
-- **Inspect images before making claims.** Always view rendered frames and pair visual observations with quantitative ledger and evolution metrics.
+- **Inspect multi-second video frames before making claims.** Never declare emergent organisms from a single still PNG or single-frame `groups`/`swimmers` counts (boiling thermal gas triggers hundreds of transient "groups" that dissolve in 1 second). Always watch consecutive frames of the rendered `--dots full` video and pair visual observations with quantitative ledger and evolution metrics.
 - **Avoid spinning on micro-tweaks.** When a pure-physics run stalls, audit the fundamental math/code/timescales rather than bolting on another flag.
 
-## 3. Public Repository Hygiene
+## 3. Known Dead Settings & Parameter Traps (Do Not Repeat)
+
+Every run MUST pass a fast 3,000-tick ignition check (`born > 0`, `ovf 0`, `negative field 0.0`, healthy `gain > upkeep`) before scaling to long/multi-GPU runs. Avoid these empirically verified dead-end combinations:
+
+- **`--xavier-init 1` + `--gate-softmax` in `(0, 4.0]` -> instant tick-0 starvation:** Small Xavier `OFF_ABS` weights flatten softmax to uniform `~0.03` across all 32 channels. Use either `--xavier-init 0` with `--gate-softmax 1..2` (sharp 1-hot receptors) OR `--gate-softmax >= 6.0` / `--gate-budget 6..10` with `--xavier-init 1`.
+- **Over-diffused fields (`--diff-max >= 1.0` with `--field-substeps >= 4`, `D_eff = 6..24`) -> boiling static:** Smears every cell's emitted basin flat across 15+ pixels in 1 tick (`self-pull ~ 0.03`), leaving only 1-pixel shot noise (`turn 20–44 deg/tick`). Keep local-basin diffusion tight (`--diff-max 0.04..0.12`, `--field-substeps 1`) with fast sun decay (`--sun-decay 0.035 >> decay-min 0.003`).
+- **`--n-src 0` + `--sun-diff 0.0` + strong `--push-free` -> 1-pixel pinhole pinball:** Eating one pixel creates a jagged 1-pixel cliff next to an uneaten pixel, bouncing every dot randomly (`speed ~ 1.0`, `100% moving`) into uniform mist.
+- **`--n-src 0` + low `--recycle` (`<= 1.4`) across `4..8` sun channels -> diluted starvation:** Total energy `recycle * res^2` spread uniformly across every pixel and channel yields `0.10–0.35/px`, starving sharp-softmax newborns.
+- **`--balance >= 0.72` (or high `--write-max 0.25` with `--balance > 0`) -> tick-0 extinction:** Loses `80–94%` of food before organic channels (`16..31`) populate, while newborns bleed energy writing. Keep `--balance` in `0.35..0.55`, `--write-max <= 0.10`, and `--corpse-ch >= 16`.
+- **`--push-basin` under `--gate-budget` / `--gate-softmax` / uniform light -> 60% extinction & zero groups:** Multiplies push by tiny `take` while erasing the gradient it tries to surf.
+- **Short timescales (`15k` ticks at slow upkeep = `~25` gens) -> premature evaluation:** Real multicellular organization and multi-layer recurrent brain divergence require `80k–150k+` ticks (`200–600+` generations).
+
+## 4. Public Repository Hygiene
 
 - This repository is public (MIT). Never put local usernames, emails, hostnames, private network names, or local absolute paths in committed files or commit messages.
 - Never `git add -f` gitignored research/handoff/local files, and never bypass pre-commit hooks (`--no-verify`).
