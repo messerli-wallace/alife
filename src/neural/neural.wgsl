@@ -2051,7 +2051,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
       );
     }
-    var pfac = 1.0;
+    var pfac = ag;
     if (PUSH_SIGNED) {
       pfac = 2.0 * ag_push - 1.0;
       if (PUSH_SHARP != 1.0) { pfac = tanh(PUSH_SHARP * pfac); }
