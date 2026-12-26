@@ -13,6 +13,9 @@ The goal of this project is **broad, open-ended emergent artificial life** — l
 - **No fitness functions or teleology.** Persistence, division, mutation, copy-fidelity costs, energy scarcity, and open-ended space are the only selection pressures.
 - **Keep worlds broad.** Default to large worlds (`1024x1024`, hundreds of thousands to millions of cells) with spatially and temporally heterogeneous energy (shifting sunlight) and continuous random spawning, so many distinct ecological niches can coexist in one world. Do NOT shrink to small tiles (`320x320`) or flatten light to overfit a single pattern.
 
+### Strict Minimal Fraser Mode (`--strict-fraser 1`)
+Use `--fraser 1 --strict-energy 1 --strict-fraser 1` for pure Fraser-core experiments: the CLI hard-errors on any non-Fraser crutch or override (direct forces, `--field-force`, `--push-lin`/`--push-free`, `--gate-softmax`/`--gate-budget`, `--conserve`, `--waste-mode`, `--corpse`, `--poison-leak`, `--sun-base`, `--res-layers`, `--write-smooth`, etc.), keeping only Fraser's minimal 32-channel field, Gaussian sunlight, absorption-driven chemistry, and evolving RNN/senses core.
+
 ### Banned Hack Flags (Must Stay `0` / Off in Research Runs)
 Unless running an explicit historical ablation clearly labeled as a control, keep all organism-forcing shortcuts disabled:
 - Direct particle interactions / morphology crutches: `--steric 0`, `--predation 0`, `--kin-bite 0`, `--cohere 0`, `--kin-cohere 0`, `--wake-align 0`

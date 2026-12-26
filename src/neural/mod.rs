@@ -557,6 +557,8 @@ pub struct Cfg {
     pub signal_decay: f32,
     /// newborns' push response to the signal channels (+ = attracted); heritable after that
     pub signal_pull: f32,
+    /// --strict-fraser 1: hard-error on any flag/setting outside Fraser Price's minimal field-only spec
+    pub strict_fraser: bool,
 }
 
 impl Default for Cfg {
@@ -806,6 +808,7 @@ impl Default for Cfg {
             balance: 0.0,
             balance_pass: 0.0,
             satiety: 0.0,
+            strict_fraser: false,
         }
     }
 }
@@ -868,6 +871,16 @@ impl Cfg {
         }
         if c.recycle > 0.0 && c.recycle_regions > 1 && c.res % (64 * c.recycle_regions) != 0 {
             anyhow::bail!("--recycle-regions {}: the field side {} must be a multiple of {}", c.recycle_regions, c.res, 64 * c.recycle_regions);
+        }
+        if c.strict_fraser {
+            let bad = c.fraser_violations();
+            if !bad.is_empty() {
+                anyhow::bail!(
+                    "--strict-fraser 1 rejected {} non-Fraser setting(s):\n  - {}",
+                    bad.len(),
+                    bad.join("\n  - ")
+                );
+            }
         }
         Ok(c)
     }
@@ -960,6 +973,7 @@ impl Cfg {
             "recycle_rate" => self.recycle_rate = f()?,
             "recycle_waste" => self.recycle_waste = f()?,
             "strict_energy" => self.strict_energy = u()?.min(1),
+            "strict_fraser" => self.strict_fraser = u()? != 0,
             "recycle_regions" => self.recycle_regions = u()?.max(1),
             "bite_ahead" => self.bite_ahead = f()?,
             "pain" => self.pain = f()?,
@@ -1368,6 +1382,115 @@ impl Cfg {
         for msg in self.known_traps() {
             eprintln!("warning: {msg}");
         }
+    }
+
+    /// Settings that deviate from Fraser Price's minimal field-only setup (DESIGN-fraser.md / spec.md).
+    /// Enforced as a hard error when `--strict-fraser 1` is passed.
+    pub fn fraser_violations(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        fn ban_f(v: &mut Vec<String>, name: &str, val: f32, why: &str) {
+            if val != 0.0 { v.push(format!("--{name} {val} ({why})")); }
+        }
+        fn ban_u(v: &mut Vec<String>, name: &str, val: u32, why: &str) {
+            if val != 0 { v.push(format!("--{name} {val} ({why})")); }
+        }
+        // Required Fraser core invariants
+        if self.absorb_ctl != 1.0 { v.push(format!("--absorb-ctl {} (Fraser requires NN-gated absorption = 1)", self.absorb_ctl)); }
+        if self.crowd_share != 2 { v.push(format!("--crowd-share {} (requires strict field-only sharing = 2)", self.crowd_share)); }
+        if self.strict_energy != 1 { v.push("--strict-energy 0 (requires strict energy accounting = 1)".into()); }
+        if self.sense_ch == 0.0 { v.push("--sense-ch 0 (Fraser requires per-channel evolved sense ranges = 1)".into()); }
+        if self.push_absorb == 0.0 { v.push("--push-absorb 0 (Fraser drives motion from absorption = 1)".into()); }
+        if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
+        if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
+        if self.think_every != 1 { v.push(format!("--think-every {} (Fraser thinks every tick = 1)", self.think_every)); }
+        if self.lifespan != 0 { v.push(format!("--lifespan {} (Fraser uses evolved ageing --age-rate, not fixed lifespan)", self.lifespan)); }
+        ban_f(&mut v, "noise", self.noise, "Fraser has zero movement noise");
+        ban_f(&mut v, "sense-noise", self.sense_noise, "Fraser has zero sensory noise");
+        // Direct particle interactions & morphology hacks
+        ban_f(&mut v, "steric", self.steric, "non-Fraser direct/head-count repulsion");
+        ban_f(&mut v, "steric-blur", self.steric_blur, "non-Fraser steric blur");
+        ban_f(&mut v, "crowd-max", self.crowd_max, "non-Fraser crowd cap");
+        ban_f(&mut v, "cohere", self.cohere, "non-Fraser head-count cohesion");
+        ban_f(&mut v, "kin-cohere", self.kin_cohere, "non-Fraser kin cohesion");
+        ban_f(&mut v, "wake-align", self.wake_align, "non-Fraser wake alignment");
+        ban_f(&mut v, "predation", self.predation, "non-Fraser direct predation");
+        ban_f(&mut v, "kin-bite", self.kin_bite, "non-Fraser kin bite");
+        ban_f(&mut v, "bite-ahead", self.bite_ahead, "non-Fraser predation");
+        ban_f(&mut v, "bite-tax", self.bite_tax, "non-Fraser predation");
+        ban_f(&mut v, "pain", self.pain, "non-Fraser predation pain");
+        ban_f(&mut v, "nn-motor", self.nn_motor, "Fraser has no NN motor outputs; motion is field-absorption only");
+        ban_f(&mut v, "nn-motor-body", self.nn_motor_body, "Fraser has no NN motor outputs");
+        // Non-Fraser force & gate overrides
+        ban_f(&mut v, "field-force", self.field_force, "disconnects NN absorption gates from motion");
+        ban_f(&mut v, "push-prop", self.push_prop, "non-Fraser force override (use --push-absorb 1)");
+        ban_f(&mut v, "push-lin", self.push_lin, "non-Fraser force override (use --push-absorb 1)");
+        ban_f(&mut v, "push-free", self.push_free, "non-Fraser force override (use --push-absorb 1)");
+        ban_f(&mut v, "push-basin", self.push_basin, "non-Fraser force override (use --push-absorb 1)");
+        ban_f(&mut v, "push-signed", self.push_signed, "non-Fraser signed push");
+        ban_f(&mut v, "gate-softmax", self.gate_softmax, "non-Fraser 1-hot gate softmax (blinds 31/32 channels)");
+        ban_f(&mut v, "gate-budget", self.gate_budget, "non-Fraser gate budget cap");
+        ban_f(&mut v, "gate-after", self.gate_after, "non-Fraser gate-after");
+        ban_f(&mut v, "gate-static", self.gate_static, "non-Fraser static gate ablation");
+        ban_u(&mut v, "absorb-r", self.absorb_r, "non-Fraser multi-cell absorption radius");
+        // Non-Fraser chemistry, waste & metabolism crutches
+        ban_f(&mut v, "conserve", self.conserve, "non-Fraser passive conserved waste swamps NN writes");
+        ban_u(&mut v, "waste-mode", self.waste_mode, "non-Fraser waste routing");
+        ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion");
+        ban_f(&mut v, "corpse", self.corpse, "non-Fraser corpse dump");
+        ban_f(&mut v, "poop", self.poop, "non-Fraser poop gut");
+        ban_f(&mut v, "balance", self.balance, "non-Fraser diet balance penalty");
+        ban_f(&mut v, "recycle", self.recycle, "non-Fraser global pool recycling");
+        ban_f(&mut v, "mineral-frac", self.mineral_frac, "non-Fraser mineral channel");
+        ban_u(&mut v, "soil", self.soil, "non-Fraser soil");
+        ban_f(&mut v, "sky-sink", self.sky_sink, "non-Fraser sky sink");
+        ban_f(&mut v, "store-leak", self.store_leak, "non-Fraser storage leak");
+        ban_f(&mut v, "goldilocks", self.goldilocks, "non-Fraser Goldilocks potential");
+        ban_f(&mut v, "catalyst", self.catalyst, "non-Fraser enzyme catalysis");
+        ban_f(&mut v, "coop-abs", self.coop_abs, "non-Fraser cooperative absorption");
+        ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser cooperative absorption");
+        ban_u(&mut v, "signals", self.signals, "non-Fraser non-energy signal channels");
+        ban_f(&mut v, "sig-wave", self.sig_wave, "non-Fraser wave channels");
+        ban_f(&mut v, "signed-sig", self.signed_sig, "non-Fraser signed signals");
+        ban_f(&mut v, "signed-writes", self.signed_writes, "non-Fraser digging writes");
+        ban_f(&mut v, "aim-signed", self.aim_signed, "non-Fraser signed aim");
+        ban_f(&mut v, "aim-hard", self.aim_hard, "non-Fraser hard argmax aim");
+        ban_f(&mut v, "aim-l2", self.aim_l2, "non-Fraser L2 aim (Fraser uses unit-vector softmax aim)");
+        ban_f(&mut v, "write-trail", self.write_trail, "non-Fraser write trail");
+        ban_f(&mut v, "waste-trail", self.waste_trail, "non-Fraser waste trail");
+        ban_f(&mut v, "write-force", self.write_force, "non-Fraser forced writes");
+        ban_f(&mut v, "write-smooth", self.write_smooth, "non-Fraser smooth write gate");
+        ban_f(&mut v, "recoil", self.recoil, "non-Fraser write recoil");
+        ban_f(&mut v, "e-move", self.e_move, "non-Fraser e-move");
+        ban_f(&mut v, "poison-leak", self.poison_leak, "non-Fraser poison leak");
+        ban_f(&mut v, "heat-immune", self.heat_immune, "non-Fraser heat immunity");
+        ban_f(&mut v, "passive-abs", self.passive_abs, "non-Fraser passive absorption floor");
+        ban_f(&mut v, "satiety", self.satiety, "non-Fraser satiety");
+        ban_f(&mut v, "focus", self.focus, "non-Fraser generalist focus tax");
+        ban_u(&mut v, "diet-k", self.diet_k, "non-Fraser diet-k clamp");
+        // Non-Fraser evolutionary & environment shortcuts
+        ban_f(&mut v, "div-reg", self.div_reg, "non-Fraser diversity regulator");
+        ban_f(&mut v, "div-local", self.div_local, "non-Fraser local division cap");
+        ban_f(&mut v, "hgt", self.hgt, "non-Fraser horizontal gene transfer");
+        ban_f(&mut v, "merge", self.merge, "non-Fraser cell merge");
+        ban_f(&mut v, "kin-share", self.kin_share, "non-Fraser kin sharing");
+        ban_u(&mut v, "share-evo", self.share_evo, "non-Fraser evolved sharing");
+        ban_f(&mut v, "macro-p", self.macro_p, "non-Fraser macro jumps");
+        ban_f(&mut v, "plast", self.plast, "non-Fraser Hebbian plasticity");
+        ban_f(&mut v, "clock", self.clock, "non-Fraser evolved clock");
+        ban_f(&mut v, "tempo", self.tempo, "non-Fraser evolved tempo");
+        ban_f(&mut v, "season-flip", self.season_flip, "non-Fraser binary season flip");
+        ban_f(&mut v, "biome", self.biome, "non-Fraser static biome map");
+        if self.ladder != 1.0 { v.push(format!("--ladder {} (non-Fraser strip ladder)", self.ladder)); }
+        ban_f(&mut v, "flow-x", self.flow_x, "non-Fraser advection current");
+        ban_f(&mut v, "flow-y", self.flow_y, "non-Fraser advection current");
+        ban_f(&mut v, "drift", self.drift, "non-Fraser current drift");
+        ban_f(&mut v, "sun-base", self.sun_base, "non-Fraser uniform ambient drizzle (Fraser uses Gaussian sources)");
+        ban_f(&mut v, "sun-diff", self.sun_diff, "non-Fraser sun diffusion override");
+        ban_f(&mut v, "sun-decay", self.sun_decay, "non-Fraser sun decay override");
+        if (self.sun_elong - 1.0).abs() > 1e-4 { v.push(format!("--sun-elong {} (non-Fraser elongated suns)", self.sun_elong)); }
+        ban_f(&mut v, "cull", self.cull, "non-Fraser random extrinsic cull");
+        ban_f(&mut v, "res-layers", self.res_layers, "non-Fraser residual skip connections");
+        v
     }
 }
 
@@ -4937,6 +5060,40 @@ mod shader_variants {
                 traps.iter().any(|m| m.contains(needle)),
                 "args {:?} missed expected warning containing {:?}; got {:?}",
                 args, needle, traps
+            );
+        }
+    }
+
+    #[test]
+    fn strict_fraser_enforces_minimal_core() {
+        let ok = Cfg::parse([
+            "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
+            "--diff-max", "0.08", "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
+            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "16",
+            "--sense-mut", "0.7", "--aim-gain", "6.0",
+        ].into_iter().map(String::from)).unwrap();
+        assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
+        assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
+
+        let banned: &[&[&str]] = &[
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "1"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-softmax", "1.5"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-budget", "6.0"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--poison-leak", "0.14"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--steric", "0.1"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"],
+            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"],
+        ];
+        for args in banned {
+            let err = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap_err();
+            assert!(
+                err.to_string().contains("--strict-fraser 1 rejected"),
+                "expected strict-fraser error for {:?}, got: {}",
+                args, err
             );
         }
     }
