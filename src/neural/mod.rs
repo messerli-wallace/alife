@@ -1231,6 +1231,24 @@ impl Cfg {
         if self.diff_multi != 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
             w.push(format!("over-diffused field (--diff-max {:.2} x --field-substeps {}) smears cell basins flat into boiling static; prefer --diff-max 0.04..0.12 --field-substeps 1", self.diff_max, self.field_substeps));
         }
+        if self.diff_multi != 0.0 && self.field_substeps >= 2 && self.diff_max >= 0.14 && self.field_force > 0.0 {
+            w.push(format!("multi-substep diffusion (--diff-multi 1 --field-substeps {} --diff-max {:.2}) with --field-force {:.1} dilutes local morphogen peaks ~19x, turning hollow foam into speckle; prefer --diff-multi 0 --field-substeps 1 --diff-max 0.04..0.10", self.field_substeps, self.diff_max, self.field_force));
+        }
+        if self.push_absorb != 0.0 && self.gate_softmax > 0.0 && self.field_force == 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
+            w.push(format!("--push-absorb 1 with --gate-softmax {:.2} and --field-force 0 makes cells force-blind to all non-eaten cell-emitted channels (take=0 except toxic poison-leak, driving self-pull < 0); use --push-absorb 0 --field-force 1.5..3.0 --field-force-val 1", self.gate_softmax));
+        }
+        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share == 2 && self.ev_norm != 0 && self.steric == 0.0 && self.cohere == 0.0 {
+            w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels under --crowd-share 2 --ev-norm 1 lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0 or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels));
+        }
+        if self.n_src == 0 && self.sun_channels >= 16 && self.res > 0 && (self.n_max as f32) / ((self.res * self.res) as f32) >= 0.85 {
+            w.push(format!("high slot density ({:.2} cells/px = {}/{}^2) under broad-spectrum radiation shielding (--sun-channels {}) jams hollow cellular foam wall-to-wall into speckle; keep 0.45..0.68 cells/px", (self.n_max as f32) / ((self.res * self.res) as f32), self.n_max, self.res, self.sun_channels));
+        }
+        if self.e_cap != 0.0 && (self.move_gain >= 0.30 || self.max_speed >= 2.5) && self.write_max > 0.0 {
+            w.push(format!("fast kinematics (--move-gain {:.2} --max-speed {:.2}) with --e-cap 1 makes cells outrun their own morphogen basins and drives writers to ~0%; use --e-cap 0 and calmer --move-gain 0.12..0.22 --max-speed 0.5..1.0", self.move_gain, self.max_speed));
+        }
+        if self.assay == Assay::Decisions && self.age_rate > 0.0 {
+            w.push(format!("--assay decisions with --age-rate {:.4} confounds Arm 2 (think=false freezes gates at age 3, bypassing neural senescence and causing artificial immortality); interpret Arm 0 (blind) and Arm 1 (no recurrence) against controls, or run with --age-rate 0 to test Arm 2", self.age_rate));
+        }
         if self.n_src == 0 && self.sun_base > 0.0 && self.sun_diff == 0.0 && self.push_free >= 20.0 {
             w.push(format!("--n-src 0 with --sun-diff 0 and --push-free {:.1} causes 1-pixel pinhole pinball; set --sun-diff >= 0.4", self.push_free));
         }
@@ -4860,9 +4878,11 @@ mod shader_variants {
         // Healthy pure-field production config should produce zero warnings.
         let clean = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--crowd-share", "2", "--conserve", "1",
+            "--push-absorb", "0", "--push-scale", "0", "--field-force", "2.0", "--field-force-val", "1",
             "--diff-max", "0.06", "--waste-mode", "2", "--aim-hard", "1", "--fade-once", "1",
-            "--age-death", "0.05", "--mut-rate", "0.035", "--mut-scale", "0.18",
-            "--gate-softmax", "1.0", "--xavier-init", "0",
+            "--age-rate", "0.006", "--age-death", "0.15", "--mut-rate", "0.04", "--mut-scale", "0.18",
+            "--gate-softmax", "1.5", "--xavier-init", "0", "--sun-channels", "24", "--n-src", "0",
+            "--sun-base", "0.0185", "--res", "512", "--particles", "180000",
         ].into_iter().map(String::from)).unwrap();
         assert!(clean.known_traps().is_empty(), "unexpected warnings: {:?}", clean.known_traps());
 
@@ -4872,6 +4892,12 @@ mod shader_variants {
             (&["--goldilocks", "1.0", "--push-free", "0"], "0.25x"),
             (&["--aim-hard", "1", "--signals", "4", "--write-all", "0"], "zeroes aim"),
             (&["--diff-multi", "0", "--diff-max", "0.2"], "checkerboard"),
+            (&["--diff-multi", "1", "--field-substeps", "2", "--diff-max", "0.16", "--field-force", "2.0"], "dilutes local morphogen"),
+            (&["--push-absorb", "1", "--gate-softmax", "1.5", "--field-force", "0"], "force-blind"),
+            (&["--n-src", "0", "--sun-base", "0.02", "--sun-channels", "4", "--crowd-share", "2", "--ev-norm", "1"], "confetti"),
+            (&["--n-src", "0", "--sun-channels", "24", "--res", "512", "--particles", "240000"], "wall-to-wall"),
+            (&["--e-cap", "1", "--move-gain", "0.35", "--max-speed", "3.0"], "outrun their own morphogen"),
+            (&["--assay", "decisions", "--age-rate", "0.008"], "artificial immortality"),
             (&["--biome", "0.5", "--biome-round", "0"], "45-degree"),
             (&["--ladder", "4.0", "--wrap", "1"], "Strip-1"),
             (&["--n-src", "0", "--sun-base", "0"], "heat death"),
