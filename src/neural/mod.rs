@@ -828,12 +828,30 @@ impl Cfg {
     }
 
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Self> {
+        const FRASER_CLOBBERS: &[&str] = &[
+            "absorb_ctl", "crowd_share", "sense_ch",
+            "write_frac", "write_max", "write_eff",
+            "push_absorb", "e_cap", "excrete",
+            "think_every", "noise", "lifespan", "age_rate",
+            "mut_rate", "mut_scale", "diff_min", "brain_cost",
+        ];
         let mut c = Self::default();
         let v: Vec<String> = args.collect();
+        let mut seen_fraser_key: Option<String> = None;
         let mut i = 0;
         while i < v.len() {
             let k = v[i].trim_start_matches("--").replace('-', "_");
             let val = v.get(i + 1).cloned().context(format!("--{k} needs a value"))?;
+            if k == "fraser" && val.parse::<f32>().unwrap_or(0.0) != 0.0 {
+                if let Some(ref prev) = seen_fraser_key {
+                    eprintln!(
+                        "warning: --fraser 1 appeared after --{} and overwrote earlier flags; pass --fraser 1 first",
+                        prev.replace('_', "-")
+                    );
+                }
+            } else if FRASER_CLOBBERS.contains(&k.as_str()) {
+                seen_fraser_key = Some(k.clone());
+            }
             c.set(&k, &val)?;
             i += 2;
         }
@@ -1148,27 +1166,183 @@ impl Cfg {
         }
         Ok(())
     }
-    fn warn_known_traps(&self) {
+    fn known_traps(&self) -> Vec<String> {
+        let mut w = Vec::new();
+        // Conservation / energy-accounting exploits
+        if self.crowd_share == 0 {
+            w.push("--crowd-share 0 lets overlapping cells each take 25% of the same grid square (free-energy exploit); use --crowd-share 2".into());
+        } else if (self.conserve != 0.0 || self.recycle > 0.0) && (self.crowd_share != 2 || self.strict_energy == 0) {
+            w.push("energy conservation (--conserve/--recycle) without --crowd-share 2 --strict-energy 1 leaks free energy via overdraw and poison debt".into());
+        }
+        // Ignition / starvation / impossible division traps
         if self.xavier_init != 0.0 && self.gate_softmax > 0.0 && self.gate_softmax <= 4.0 {
-            eprintln!("warning: --xavier-init 1 with --gate-softmax {:.2} flattens initial gates to ~{:.3}/ch (likely tick-0 starvation); use --xavier-init 0 for sharp 1-hot softmax or --gate-softmax >= 6", self.gate_softmax, self.gate_softmax / F as f32);
+            w.push(format!("--xavier-init 1 with --gate-softmax {:.2} flattens initial gates to ~{:.3}/ch (likely tick-0 starvation); use --xavier-init 0 for sharp 1-hot softmax or --gate-softmax >= 6", self.gate_softmax, self.gate_softmax / F as f32));
         }
-        if self.diff_multi != 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
-            eprintln!("warning: over-diffused field (--diff-max {:.2} x --field-substeps {}) smears cell basins flat into boiling static; prefer --diff-max 0.04..0.12 --field-substeps 1", self.diff_max, self.field_substeps);
-        }
-        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_diff == 0.0 && self.push_free >= 20.0 {
-            eprintln!("warning: --n-src 0 with --sun-diff 0 and --push-free {:.1} causes 1-pixel pinhole pinball; set --sun-diff >= 0.4", self.push_free);
+        if self.n_src == 0 && self.sun_base == 0.0 {
+            w.push("--n-src 0 with --sun-base 0 injects zero sunlight energy (guaranteed heat death); set --n-src > 0 or --sun-base > 0".into());
         }
         if self.n_src == 0 && self.recycle > 0.0 && self.recycle / (self.sun_channels.max(1) as f32) < 0.35 {
-            eprintln!("warning: --n-src 0 with --recycle {:.2} across {} sun channels yields only {:.2}/px/ch (may starve newborns)", self.recycle, self.sun_channels, self.recycle / self.sun_channels.max(1) as f32);
+            w.push(format!("--n-src 0 with --recycle {:.2} across {} sun channels yields only {:.2}/px/ch (may starve newborns)", self.recycle, self.sun_channels, self.recycle / self.sun_channels.max(1) as f32));
         }
         if self.balance >= 0.72 {
-            eprintln!("warning: --balance {:.2} discards most tick-0 food before organic channels (16..31) populate (likely extinction); keep --balance in 0.35..0.55", self.balance);
+            w.push(format!("--balance {:.2} discards most tick-0 food before organic channels (16..31) populate (likely extinction); keep --balance in 0.35..0.55", self.balance));
         }
         if self.balance > 0.0 && self.corpse > 0.0 && self.corpse_ch >= 0 && self.corpse_ch < (F / 2) as i32 {
-            eprintln!("warning: --balance {:.2} with --corpse-ch {} deposits corpses in the sun half (0..15) instead of the organic half (16..31)", self.balance, self.corpse_ch);
+            w.push(format!("--balance {:.2} with --corpse-ch {} deposits corpses in the sun half (0..15) instead of the organic half (16..31)", self.balance, self.corpse_ch));
+        }
+        if self.load.is_none() && self.focus >= 0.6 && self.focus_ref <= 1.5 && self.focus_ramp == 0.0 {
+            w.push(format!("--focus {:.2} with --focus-ref {:.2} and no --focus-ramp heavily penalizes random generalist founders (likely tick-0 starvation); raise --focus-ref or set --focus-ramp", self.focus, self.focus_ref));
+        }
+        if self.e_cap != 0.0 && self.div_cost + self.corpse >= self.div_min * 8.0 {
+            w.push(format!("--div-cost ({:.2}) + --corpse ({:.2}) >= energy cap (8 * --div-min = {:.2}); division is mathematically impossible (set --e-cap 0 or raise --div-min)", self.div_cost, self.corpse, self.div_min * 8.0));
+        }
+        if self.spawn_reserve >= self.n_max {
+            w.push(format!("--spawn-reserve {} >= --particles {} reserves all slots for random spawns, blocking all cell division", self.spawn_reserve, self.n_max));
+        }
+        // Silent shader bugs & channel collisions
+        if self.goldilocks > 0.0 && self.push_free == 0.0 {
+            w.push(format!("--goldilocks {:.2} requires --push-free > 0; with --push-free 0 it never matches and silently cuts all food digestion to 0.25x", self.goldilocks));
+        }
+        if self.aim_hard != 0.0 && self.signals > 0 && self.write_all == 0 {
+            w.push(format!("--aim-hard 1 with --signals {} and --write-all 0 zeroes aim on all signal channels (writes cost energy but deposit nothing, breaking catalysis/recoil)", self.signals));
+        }
+        let nfood = (F as u32).saturating_sub(self.signals.min(F as u32 - 2)) as i32;
+        let eff_corpse_ch = if self.corpse_ch >= 0 { self.corpse_ch } else { nfood - 1 };
+        if self.corpse > 0.0 && eff_corpse_ch >= nfood {
+            w.push(format!("--corpse-ch {} lands in a signal channel (>= {}), which can never be eaten or recycled (energy sink)", eff_corpse_ch, nfood));
+        }
+        if self.poop > 0.0 && self.dung_ch() >= nfood {
+            w.push(format!("--poop-ch {} lands in a signal channel (>= {}), which can never be eaten or recycled (energy sink)", self.dung_ch(), nfood));
+        }
+        if self.mineral_frac > 0.0 && self.corpse > 0.0 && eff_corpse_ch == self.min_ch() as i32 {
+            w.push(format!("--corpse-ch {} collides with the non-food mineral channel {} (set an explicit --corpse-ch < {})", eff_corpse_ch, self.min_ch(), self.min_ch()));
+        }
+        if self.mineral_frac > 0.0 && self.sun_channels > self.min_ch() {
+            w.push(format!("--sun-channels {} overlaps the non-food mineral channel {}; reduce --sun-channels below {}", self.sun_channels, self.min_ch(), self.min_ch()));
+        }
+        // Diffusion, physics, & false-emergence traps
+        let eff_diff = {
+            let d = self.diff_max.min(0.24).max(self.sun_diff);
+            if self.diff_cap > 0.0 { d.min(self.diff_cap) } else { d }
+        };
+        if self.diff_multi == 0.0 && eff_diff > 0.125 {
+            w.push(format!("explicit 5-point diffusion reaches {:.3} > 0.125 (checkerboard overshoot/instability); set --diff-cap 0.125, --diff-max <= 0.125, or --diff-multi 1", eff_diff));
+        }
+        if self.diff_multi != 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
+            w.push(format!("over-diffused field (--diff-max {:.2} x --field-substeps {}) smears cell basins flat into boiling static; prefer --diff-max 0.04..0.12 --field-substeps 1", self.diff_max, self.field_substeps));
+        }
+        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_diff == 0.0 && self.push_free >= 20.0 {
+            w.push(format!("--n-src 0 with --sun-diff 0 and --push-free {:.1} causes 1-pixel pinhole pinball; set --sun-diff >= 0.4", self.push_free));
         }
         if self.push_basin > 0.0 && (self.gate_budget > 0.0 || self.gate_softmax > 0.0 || self.n_src == 0) {
-            eprintln!("warning: --push-basin {:.1} under gated uptake or uniform light has high extinction and suppresses grouping", self.push_basin);
+            w.push(format!("--push-basin {:.1} under gated uptake or uniform light has high extinction and suppresses grouping", self.push_basin));
+        }
+        if self.biome != 0.0 && self.biome_round == 0 {
+            w.push(format!("--biome {:.2} with --biome-round 0 uses a 45-degree striped habitat map that creates fake aligned rod bodies; set --biome-round 1 or --biome 0", self.biome));
+        }
+        if self.ladder != 1.0 && self.wrap != 0.0 {
+            w.push(format!("--ladder {:.1} with --wrap 1 lets Strip-1 cells spill directly into the hardest strip across the wrap seam; use --wrap 0", self.ladder));
+        }
+        if self.n_src > 0 && self.sun_elong >= 2.0 && self.sun_speed <= 0.0005 && self.sun_jump == 0 {
+            w.push(format!("slow elongated suns (--sun-elong {:.2}, --sun-speed {:.5}, --sun-jump 0) impersonate oval membrane-rimmed cells; check on-sun% or use round/moving/jumping suns", self.sun_elong, self.sun_speed));
+        }
+        if (self.flow_x != 0.0 || self.flow_y != 0.0) && self.drift > 0.5 {
+            w.push(format!("--drift {:.2} with nonzero current sweeps cells passively and suppresses swimmers; keep --drift <= 0.3", self.drift));
+        }
+        // Brain, evolution, & assay traps
+        if self.gate_static >= 5.0 && self.clock == 0.0 && self.think_every % 2 == 0 && self.report_every % 2 == 0 {
+            w.push(format!("parity knockout (--gate-static {:.0}) with even --think-every {} and even --report-every {} only samples even ticks, so frozen odd-slot births always read 0; use an odd --report-every", self.gate_static, self.think_every, self.report_every));
+        }
+        if self.osc_probe > 0 && self.osc_probe < 256 {
+            w.push(format!("--osc-probe {} is too short and produces spurious negative autocorrelation dips from mean subtraction; use >= 256", self.osc_probe));
+        }
+        if self.age_rate > 0.0 && self.brain_layers > 1 && self.fade_once == 0.0 {
+            w.push(format!("--age-rate {:.4} with --brain-layers {} and --fade-once 0 compounds ageing across layers (g^{}), silencing deep hidden layers into static biases; set --fade-once 1", self.age_rate, self.brain_layers, self.brain_layers));
+        }
+        if self.brain_cost >= 1e-4 || (self.brain_cost >= 5e-5 && (self.brain_layers > 1 || self.brain_width > 32 || self.plast > 0.0)) {
+            w.push(format!("--brain-cost {:.1e} aggressively prunes brains toward ~1-2 hidden units; use --brain-cost 0 (or <= 1e-5)", self.brain_cost));
+        }
+        if self.div_reg > 0.0 && self.div_reg < 0.1 {
+            w.push(format!("--div-reg {:.4} adds <{:.1}% living cost even in a 100% monoculture (cost scales as 1 + K*f); use 1.0..4.0 for active diversity selection", self.div_reg, self.div_reg * 100.0));
+        }
+        if self.load.is_none() && self.div_reg >= 1.0 && self.goldilocks == 0.0 && self.catalyst > 0.0 && self.n_init < 80_000 {
+            w.push(format!("--div-reg {:.2} from tick 0 in a small Zero-Goldilocks catalyst world (--n-init {}) creates an Allee nucleation barrier; start with --n-init >= 80000 or enable --div-reg in stage 2 via --load", self.div_reg, self.n_init));
+        }
+        if self.diet_k == 1 && self.sun_channels == 1 && (self.corpse > 0.0 || self.excrete > 0.0 || self.conserve != 0.0) {
+            w.push("--diet-k 1 with --sun-channels 1 creates a fitness valley blocking evolution from sunlight to corpses/waste; use --diet-k 0 or >= 2".into());
+        }
+        if self.signals > 0 && self.write_all != 0 && (self.catalyst > 0.0 || self.signal_cost < 0.25) {
+            w.push(format!("--write-all 1 with --signals {} charges full food-energy cost on non-signal aim weight, driving voluntary writes to ~0; use --write-all 0 for cheap signal/enzyme secretion", self.signals));
+        }
+        if self.recycle > 0.0 && self.conserve != 0.0 && self.spawn_n > 0 && self.spawn_pool == 0.0 && (self.corpse > 0.0 || self.sun_base == 0.0) {
+            w.push(format!("--spawn-n {} under --recycle with --spawn-pool 0 fails on empty pixels (spawns silently abort); set --spawn-pool 0.01..0.05 to fund spawns from the pool", self.spawn_n));
+        }
+        if self.lifespan == 0 && self.age_death == 0.0 && self.cull == 0.0 && self.ticks >= 20_000 {
+            w.push("--lifespan 0 with --age-death 0 and --cull 0 gives cells no age/extrinsic mortality (risks slot-cap turnover freeze); set --age-death, --cull, or --lifespan".into());
+        }
+        if self.mut_rate >= 0.15 && self.mut_scale >= 0.25 {
+            w.push(format!("high mutation (--mut-rate {:.2} --mut-scale {:.2}) mutates thousands of weights per division, destroying kin relatedness and multicellular body plans; consider --mut-rate 0.003..0.05", self.mut_rate, self.mut_scale));
+        }
+        if self.aim_gain <= 2.0 && self.aim_hard == 0.0 && self.aim_l2 == 0.0 && self.aim_signed == 0.0 && self.waste_mode == 0 && (self.excrete > 0.0 || self.conserve != 0.0 || self.write_max > 0.0) {
+            w.push(format!("softmax --aim-gain {:.2} smears emissions nearly uniformly across channels (aim-peak ~0.05, no lineage signal); use --aim-gain >= 6, --aim-l2 1, or --aim-hard 1", self.aim_gain));
+        }
+        // Silent no-op / dead-knob feature mismatches
+        if self.sig_wave > 0.0 && self.signals < 2 {
+            w.push(format!("--sig-wave {:.2} requires --signals >= 2 (currently {}); wave dynamics are silently disabled", self.sig_wave, self.signals));
+        }
+        if self.kin_cohere > 0.0 && (self.cohere == 0.0 || self.steric_blur == 0.0) {
+            w.push(format!("--kin-cohere {:.2} is silently ignored unless both --cohere != 0 and --steric-blur > 0 (still allocates 4 extra field planes)", self.kin_cohere));
+        }
+        if self.signed_sig != 0.0 && (self.signals == 0 || (self.aim_l2 == 0.0 && self.sig_wave == 0.0)) {
+            w.push("--signed-sig 1 requires --signals > 0 and --aim-l2 1; with softmax aim all deposits stay positive and signal channels never go negative".into());
+        }
+        if self.catalyst > 0.0 && self.signals == 0 {
+            w.push(format!("--catalyst {:.2} has no effect when --signals 0 (enzymes live on signal channels)", self.catalyst));
+        }
+        if (self.signed_writes != 0.0 || self.aim_signed != 0.0) && self.signals > 0 {
+            w.push("--signed-writes / --aim-signed are silently disabled when --signals > 0".into());
+        }
+        if (self.push_scale - 20.0).abs() > 1e-3 && (self.push_free > 0.0 || self.push_prop > 0.0 || self.push_lin > 0.0) && self.recoil == 0.0 && (self.field_force == 0.0 || self.field_force_val != 0.0) {
+            w.push(format!("--push-scale {:.1} is ignored by --push-free/--push-prop/--push-lin (tune those directly instead)", self.push_scale));
+        }
+        if self.push_signed != 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
+            w.push("--push-signed 1 only affects --push-free/--push-prop/--push-lin and is ignored in default push mode".into());
+        }
+        if self.push_r > 1.0 && self.push_free == 0.0 {
+            w.push(format!("--push-r {:.1} only affects --push-free > 0 and is silently ignored otherwise", self.push_r));
+        }
+        if self.predation == 0.0 && (self.kin_bite > 0.0 || self.bite_ahead > 0.0 || self.bite_tax > 0.0 || self.pain != 0.0) {
+            w.push("--kin-bite/--bite-ahead/--bite-tax/--pain have no effect when --predation 0".into());
+        } else if self.pain != 0.0 && self.nn_motor_body == 0.0 {
+            w.push("--pain 1 is only wired into sensory input 99 when --nn-motor-body 1 (currently ignored)".into());
+        }
+        if self.absorb_ctl == 0.0 && (self.gate_budget > 0.0 || self.gate_softmax > 0.0 || self.passive_abs > 0.0 || self.abs_bias_zero != 0.0) {
+            w.push("--gate-budget/--gate-softmax/--passive-abs/--abs-bias-zero have no effect when --absorb-ctl 0".into());
+        }
+        if self.age_death > 0.0 && self.age_rate == 0.0 {
+            w.push(format!("--age-death {:.3} has no effect when --age-rate 0 (weights never decay)", self.age_death));
+        }
+        if self.poop > 0.0 && self.conserve == 0.0 && self.excrete == 0.0 && (self.balance == 0.0 || self.balance_pass == 0.0) {
+            w.push(format!("--poop {:.2} gut never fills when --conserve 0 and --excrete 0 (zero waste produced)", self.poop));
+        }
+        if self.gate_after != 0.0 && self.absorb_r == 0 {
+            w.push("--gate-after 1 has no effect when --absorb-r 0".into());
+        }
+        if self.sense_cost > 0.0 && self.sense_mut == 0.0 {
+            w.push(format!("--sense-cost {:.1e} has no effect when --sense-mut 0", self.sense_cost));
+        }
+        if self.sky_sink > 0.0 && self.mineral_frac == 0.0 {
+            w.push(format!("--sky-sink {:.3} has no effect when --mineral-frac 0", self.sky_sink));
+        }
+        if self.drift != 0.0 && self.flow_x == 0.0 && self.flow_y == 0.0 {
+            w.push(format!("--drift {:.2} has no effect when --flow-x 0 and --flow-y 0", self.drift));
+        }
+        w
+    }
+
+    fn warn_known_traps(&self) {
+        for msg in self.known_traps() {
+            eprintln!("warning: {msg}");
         }
     }
 }
@@ -4678,6 +4852,49 @@ mod shader_variants {
                 naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
                     .validate(&module).unwrap();
             }
+        }
+    }
+
+    #[test]
+    fn known_traps_catch_footguns_without_false_positives() {
+        // Healthy pure-field production config should produce zero warnings.
+        let clean = Cfg::parse([
+            "--fraser", "1", "--strict-energy", "1", "--crowd-share", "2", "--conserve", "1",
+            "--diff-max", "0.06", "--waste-mode", "2", "--aim-hard", "1", "--fade-once", "1",
+            "--age-death", "0.05", "--mut-rate", "0.035", "--mut-scale", "0.18",
+            "--gate-softmax", "1.0", "--xavier-init", "0",
+        ].into_iter().map(String::from)).unwrap();
+        assert!(clean.known_traps().is_empty(), "unexpected warnings: {:?}", clean.known_traps());
+
+        // High-severity silent shader bugs & dead settings must fire.
+        let cases: &[(&[&str], &str)] = &[
+            (&["--conserve", "1", "--crowd-share", "1"], "strict-energy"),
+            (&["--goldilocks", "1.0", "--push-free", "0"], "0.25x"),
+            (&["--aim-hard", "1", "--signals", "4", "--write-all", "0"], "zeroes aim"),
+            (&["--diff-multi", "0", "--diff-max", "0.2"], "checkerboard"),
+            (&["--biome", "0.5", "--biome-round", "0"], "45-degree"),
+            (&["--ladder", "4.0", "--wrap", "1"], "Strip-1"),
+            (&["--n-src", "0", "--sun-base", "0"], "heat death"),
+            (&["--corpse", "0.5", "--corpse-ch", "30", "--signals", "4"], "signal channel"),
+            (&["--mineral-frac", "0.2", "--corpse", "0.5"], "mineral channel"),
+            (&["--focus", "0.8", "--focus-ref", "1.0"], "focus-ramp"),
+            (&["--e-cap", "1", "--div-min", "0.2", "--div-cost", "1.0", "--corpse", "0.8"], "impossible"),
+            (&["--gate-static", "5", "--think-every", "2", "--report-every", "1000"], "odd --report-every"),
+            (&["--brain-layers", "3", "--age-rate", "0.01", "--fade-once", "0"], "fade-once"),
+            (&["--div-reg", "0.002"], "monoculture"),
+            (&["--kin-cohere", "0.5", "--cohere", "1.0", "--steric-blur", "0"], "steric-blur"),
+            (&["--signed-sig", "1", "--signals", "4", "--aim-l2", "0"], "aim-l2"),
+            (&["--predation", "0.5", "--pain", "1", "--nn-motor-body", "0"], "nn-motor-body"),
+            (&["--xavier-init", "1", "--absorb-ctl", "1", "--gate-softmax", "1.0"], "starvation"),
+        ];
+        for (args, needle) in cases {
+            let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
+            let traps = cfg.known_traps();
+            assert!(
+                traps.iter().any(|m| m.contains(needle)),
+                "args {:?} missed expected warning containing {:?}; got {:?}",
+                args, needle, traps
+            );
         }
     }
 }
