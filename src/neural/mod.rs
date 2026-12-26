@@ -1148,6 +1148,29 @@ impl Cfg {
         }
         Ok(())
     }
+    fn warn_known_traps(&self) {
+        if self.xavier_init != 0.0 && self.gate_softmax > 0.0 && self.gate_softmax <= 4.0 {
+            eprintln!("warning: --xavier-init 1 with --gate-softmax {:.2} flattens initial gates to ~{:.3}/ch (likely tick-0 starvation); use --xavier-init 0 for sharp 1-hot softmax or --gate-softmax >= 6", self.gate_softmax, self.gate_softmax / F as f32);
+        }
+        if self.diff_multi != 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
+            eprintln!("warning: over-diffused field (--diff-max {:.2} x --field-substeps {}) smears cell basins flat into boiling static; prefer --diff-max 0.04..0.12 --field-substeps 1", self.diff_max, self.field_substeps);
+        }
+        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_diff == 0.0 && self.push_free >= 20.0 {
+            eprintln!("warning: --n-src 0 with --sun-diff 0 and --push-free {:.1} causes 1-pixel pinhole pinball; set --sun-diff >= 0.4", self.push_free);
+        }
+        if self.n_src == 0 && self.recycle > 0.0 && self.recycle / (self.sun_channels.max(1) as f32) < 0.35 {
+            eprintln!("warning: --n-src 0 with --recycle {:.2} across {} sun channels yields only {:.2}/px/ch (may starve newborns)", self.recycle, self.sun_channels, self.recycle / self.sun_channels.max(1) as f32);
+        }
+        if self.balance >= 0.72 {
+            eprintln!("warning: --balance {:.2} discards most tick-0 food before organic channels (16..31) populate (likely extinction); keep --balance in 0.35..0.55", self.balance);
+        }
+        if self.balance > 0.0 && self.corpse > 0.0 && self.corpse_ch >= 0 && self.corpse_ch < (F / 2) as i32 {
+            eprintln!("warning: --balance {:.2} with --corpse-ch {} deposits corpses in the sun half (0..15) instead of the organic half (16..31)", self.balance, self.corpse_ch);
+        }
+        if self.push_basin > 0.0 && (self.gate_budget > 0.0 || self.gate_softmax > 0.0 || self.n_src == 0) {
+            eprintln!("warning: --push-basin {:.1} under gated uptake or uniform light has high extinction and suppresses grouping", self.push_basin);
+        }
+    }
 }
 
 struct Rng(u64);
@@ -3888,6 +3911,7 @@ fn focus(g: &Groups, zoom: f32) -> View {
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
     let cfg = Cfg::parse(args)?;
     println!("neural: {:?}", cfg);
+    cfg.warn_known_traps();
     BODY_G.store((512.0 * cfg.world_scale).round() as usize, std::sync::atomic::Ordering::Relaxed);
     let mut eng = Engine::new(cfg.clone())?;
     let t0 = Instant::now();
