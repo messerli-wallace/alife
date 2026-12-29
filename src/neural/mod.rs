@@ -979,11 +979,11 @@ impl Cfg {
             "fraser" => {
                 if f()? != 0.0 {
                     (self.absorb_ctl, self.crowd_share, self.sense_ch) = (1.0, 2, 1.0);
-                    (self.write_frac, self.write_max, self.write_eff, self.write_smooth) = (1.0, 0.2, 1.0, 0.0);
+                    (self.write_frac, self.write_max, self.write_eff, self.write_smooth) = (1.0, 0.04, 1.0, 0.0);
                     (self.push_absorb, self.e_cap, self.excrete) = (1.0, 0.0, 0.0);
-                    (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.003);
-                    (self.mut_rate, self.mut_scale, self.diff_min, self.decay_min) = (0.2, 0.3, 0.001, 0.001);
-                    (self.sun_radius, self.sun_speed, self.sun_channels, self.rate_min) = (0.55, 0.0004, 8, 0.0);
+                    (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.0015);
+                    (self.mut_rate, self.mut_scale, self.diff_min, self.decay_min) = (0.02, 0.22, 0.001, 0.001);
+                    (self.sun_radius, self.sun_speed, self.sun_channels, self.rate_min) = (0.25, 0.002, 8, 0.0);
                     if self.diff_multi == 0.0 && self.diff_max > 0.125 { self.diff_max = 0.12; }
                     // Match Fraser's ~3.0 cells/px density by default (576^2 x 1M = 3.01 cells/px)
                     // when the user left the global 1024^2 x 1M defaults untouched.
@@ -1297,6 +1297,21 @@ impl Cfg {
         if self.conserve >= 1.5 && self.ev_norm == 0 {
             w.push("--conserve 2 with --ev-norm 0 lets genomes evolve all-positive evc (leaving no evc <= 0 exhaust channels); set --ev-norm 1, 2, or 3".into());
         }
+        if self.conserve >= 1.0 && (self.conserve < 1.5 || self.excrete == 0.0) && self.decay_min < 0.004 && self.res > 0 {
+            let dens = (self.n_max as f32) / ((self.res * self.res) as f32);
+            if dens >= 1.5 {
+                w.push(format!("100% metabolic recycling (--conserve {:.0} --excrete 0) with slow --decay-min {:.4} at Fraser density ({:.2} cells/px) floods organic channels into a 4.0+ cap-locked nutrient bath; set --conserve 2 --excrete 0.10..0.25 or --conserve 0", self.conserve, self.decay_min, dens));
+            }
+        }
+        if self.push_absorb != 0.0 && self.div_min >= 1.5 && self.upkeep <= 0.008 {
+            w.push(format!("glacial generation timescale (--div-min {:.2} with --upkeep {:.4} yields ~800-1500t/gen); use --div-min 0.4..0.8 for rapid evolution", self.div_min, self.upkeep));
+        }
+        if self.mut_drake > 0.0 && self.mut_drake < 500.0 && self.brain_layers >= 2 && self.brain_width >= 32 {
+            w.push(format!("--mut-drake {:.0} throttles multi-layer brain mutation ~30x slower than OFF_CHEM chemistry, freezing absorb gates at initial bias; use --mut-drake 0", self.mut_drake));
+        }
+        if self.push_soft != 0.0 {
+            w.push("--push-soft is deprecated and a no-op (Weber-Fechner PUSH_ABSORB is already smooth)".into());
+        }
         if self.diff_multi != 0.0 && self.field_substeps >= 2 && self.diff_max >= 0.14 && self.field_force > 0.0 {
             w.push(format!("multi-substep diffusion (--diff-multi 1 --field-substeps {} --diff-max {:.2}) with --field-force {:.1} dilutes local morphogen peaks ~19x, turning hollow foam into speckle; prefer --diff-multi 0 --field-substeps 1 --diff-max 0.04..0.10", self.field_substeps, self.diff_max, self.field_force));
         }
@@ -1336,11 +1351,19 @@ impl Cfg {
         if self.ladder != 1.0 && self.wrap != 0.0 {
             w.push(format!("--ladder {:.1} with --wrap 1 lets Strip-1 cells spill directly into the hardest strip across the wrap seam; use --wrap 0", self.ladder));
         }
-        if self.n_src > 0 && self.sun_radius < 0.35 {
-            w.push(format!("small localized Gaussian spotlights (--sun-radius {:.2} < 0.35) dictate 1x geometry and herd cells into circular spotlight clouds; use --sun-radius >= 0.35", self.sun_radius));
+        if self.n_src > 0 && self.sun_radius < 0.16 {
+            w.push(format!("tiny Gaussian spotlights (--sun-radius {:.2} < 0.16) dictate 1x geometry and herd cells into circular spotlight clouds; use --sun-radius 0.18..0.30", self.sun_radius));
         }
-        if self.n_src > 0 && self.sun_speed * (self.res as f32) > 0.45 {
-            w.push(format!("racing suns (--sun-speed {:.5} * --res {} = {:.2} px/tick > 0.45) move faster than cells and smear colonies into trailing wakes; keep sun_speed * res <= 0.45", self.sun_speed, self.res, self.sun_speed * (self.res as f32)));
+        if self.n_src > 0 {
+            let one_sun = (std::f32::consts::PI * (1.517 * self.sun_radius).powi(2) / 4.0).min(0.99);
+            let sun_cov = 1.0 - (1.0 - one_sun).powi(self.n_src as i32);
+            if sun_cov > 0.85 {
+                w.push(format!("wall-to-wall sunlight (--n-src {} x --sun-radius {:.2} covers ~{:.0}% of the map, on-sun ~99%) erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src for ~40-75% patchy coverage", self.n_src, self.sun_radius, sun_cov * 100.0));
+            }
+        }
+        let sun_px_per_tick = 0.2 * self.sun_speed * (self.res as f32);
+        if self.n_src > 0 && sun_px_per_tick > 0.45 {
+            w.push(format!("racing suns (mean 0.2 * --sun-speed {:.5} * --res {} = {:.2} px/tick > 0.45) move faster than cells and smear colonies into trailing wakes; keep 0.2 * sun_speed * res <= 0.45", self.sun_speed, self.res, sun_px_per_tick));
         }
         if self.decay_min > 0.005 {
             w.push(format!("short-range-only field decay (--decay-min {:.4} > 0.005) caps diffusion length L <= ~7 px, making Fraser-scale R=25-40 px halos mathematically impossible; keep --decay-min <= 0.005", self.decay_min));
@@ -1358,8 +1381,8 @@ impl Cfg {
         if self.osc_probe > 0 && self.osc_probe < 256 {
             w.push(format!("--osc-probe {} is too short and produces spurious negative autocorrelation dips from mean subtraction; use >= 256", self.osc_probe));
         }
-        if self.age_rate > 0.0 && self.brain_layers > 1 && self.fade_once == 0.0 {
-            w.push(format!("--age-rate {:.4} with --brain-layers {} and --fade-once 0 compounds ageing across layers (g^{}), silencing deep hidden layers into static biases; set --fade-once 1", self.age_rate, self.brain_layers, self.brain_layers));
+        if self.age_rate > 0.0 && self.brain_layers > 1 && self.fade_once == 0.0 && (self.age_rate >= 0.004 || self.age_death == 0.0) {
+            w.push(format!("--age-rate {:.4} with --brain-layers {} and --fade-once 0 compounds ageing across layers (g^{}), silencing deep hidden layers into static biases; set --fade-once 1 or lower --age-rate <= 0.002 with --age-death > 0", self.age_rate, self.brain_layers, self.brain_layers));
         }
         if self.brain_cost >= 1e-4 || (self.brain_cost >= 5e-5 && (self.brain_layers > 1 || self.brain_width > 32 || self.plast > 0.0)) {
             w.push(format!("--brain-cost {:.1e} aggressively prunes brains toward ~1-2 hidden units; use --brain-cost 0 (or <= 1e-5)", self.brain_cost));
@@ -1494,7 +1517,6 @@ impl Cfg {
         ban_f(&mut v, "push-free", self.push_free, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-basin", self.push_basin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-signed", self.push_signed, "non-Fraser signed push");
-        ban_f(&mut v, "push-soft", self.push_soft, "removes 5x weak-channel gain and crushes cell-written push");
         ban_f(&mut v, "push-grad", self.push_grad, "divides push by (val + floor), crushing weak cell-written gradients quadratically");
         ban_f(&mut v, "gate-softmax", self.gate_softmax, "non-Fraser 1-hot gate softmax (blinds 31/32 channels)");
         ban_f(&mut v, "gate-cost", self.gate_cost, "pays cells to close gates on cell-written channels, blinding them to morphogens");
@@ -1506,12 +1528,13 @@ impl Cfg {
         if self.rate_min >= 0.99 {
             v.push(format!("--rate-min {} (disables all 32 heritable absorption-rate genes; use < 0.99, e.g. 0.0)", self.rate_min));
         }
-        ban_f(&mut v, "write-smooth", self.write_smooth, "non-Fraser smooth write gate override (Fraser uses binary write gate)");
         ban_f(&mut v, "res-layers", self.res_layers, "non-Fraser residual layer shortcut");
         if self.conserve > 2.0 { v.push(format!("--conserve {} (valid values: 0=sink, 1=1st-law, 2=1st+2nd-law non-self exhaust)", self.conserve)); }
-        // Non-Fraser chemistry, waste & metabolism crutches (pure 1st/2nd-law --conserve 0/1/2, --gate-budget, --mut-drake allowed)
+        // Non-Fraser chemistry, waste & metabolism crutches (pure 1st/2nd-law --conserve 0/1/2 + dissipative --excrete <= 0.35 under --conserve 2, --write-smooth, --gate-budget allowed)
         ban_u(&mut v, "waste-mode", self.waste_mode, "non-Fraser waste routing");
-        ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion (use 1st-law --conserve 1)");
+        if self.excrete != 0.0 && !(self.conserve >= 1.5 && self.excrete > 0.0 && self.excrete <= 0.35) {
+            v.push(format!("--excrete {} (non-Fraser passive excretion; only allowed in (0, 0.35] as a dissipative 2nd-Law fraction under --conserve 2)", self.excrete));
+        }
         ban_f(&mut v, "corpse", self.corpse, "non-Fraser extra corpse bonus");
         ban_f(&mut v, "poop", self.poop, "non-Fraser poop gut");
         ban_f(&mut v, "balance", self.balance, "non-Fraser diet balance penalty");
@@ -1563,16 +1586,26 @@ impl Cfg {
         ban_f(&mut v, "sun-diff", self.sun_diff, "non-Fraser sun diffusion override");
         ban_f(&mut v, "sun-decay", self.sun_decay, "non-Fraser sun decay override");
         if (self.sun_elong - 1.0).abs() > 1e-4 { v.push(format!("--sun-elong {} (non-Fraser elongated suns)", self.sun_elong)); }
-        if self.n_src > 0 && self.sun_radius < 0.35 {
+        if self.n_src > 0 && self.sun_radius < 0.16 {
             v.push(format!(
-                "--sun-radius {} (small localized Gaussian spotlights < 0.35 dictate 1x geometry and herd cells into circular spotlight clouds; require --sun-radius >= 0.35)",
+                "--sun-radius {} (tiny Gaussian spotlights < 0.16 dictate 1x geometry and herd cells into circular spotlight clouds; require --sun-radius >= 0.16)",
                 self.sun_radius
             ));
         }
-        let sun_px_per_tick = self.sun_speed * (self.res as f32);
+        if self.n_src > 0 {
+            let one_sun = (std::f32::consts::PI * (1.517 * self.sun_radius).powi(2) / 4.0).min(0.99);
+            let sun_cov = 1.0 - (1.0 - one_sun).powi(self.n_src as i32);
+            if sun_cov > 0.92 {
+                v.push(format!(
+                    "--n-src {} with --sun-radius {} covers ~{:.0}% of the map (> 92%: wall-to-wall uniform light erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src for ~40-75% patchy coverage)",
+                    self.n_src, self.sun_radius, sun_cov * 100.0
+                ));
+            }
+        }
+        let sun_px_per_tick = 0.2 * self.sun_speed * (self.res as f32);
         if self.n_src > 0 && sun_px_per_tick > 0.45 {
             v.push(format!(
-                "--sun-speed {} at --res {} ({:.3} px/tick > 0.45: suns move faster than cells and smear colonies into trailing wakes; require sun_speed * res <= 0.45)",
+                "--sun-speed {} at --res {} (mean {:.3} px/tick > 0.45: suns move faster than cells and smear colonies into trailing wakes; require 0.2 * sun_speed * res <= 0.45)",
                 self.sun_speed, self.res, sun_px_per_tick
             ));
         }
@@ -2194,7 +2227,6 @@ impl Engine {
             ("SENSE_INV", cfg.sense_inv as f64),
             ("INPUT_NOISE", cfg.input_noise as f64),
             ("SENSE_SELF", cfg.sense_self as f64),
-            ("PUSH_SOFT", if cfg.push_soft != 0.0 { 1.0 } else { 0.0 }),
             ("MUT_DRAKE", cfg.mut_drake as f64),
             ("GATE_COST", cfg.gate_cost as f64),
             ("STERIC", cfg.steric as f64),
@@ -3531,6 +3563,15 @@ impl Engine {
                 continue;
             }
             let mut sig: Vec<usize> = (0..nt).filter(|&t| share[t] * 4 >= k).collect();
+            if sig.is_empty() {
+                // Multi-type carpet where no single chemistry reaches 25%: report the top 2 types
+                // instead of collapsing diverse mixed bodies into empty `{}`.
+                let mut by_cnt: Vec<(usize, usize)> = (0..nt).filter(|&t| share[t] > 0).map(|t| (share[t], t)).collect();
+                by_cnt.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+                for &(_, t) in by_cnt.iter().take(2) {
+                    sig.push(t);
+                }
+            }
             sig.sort();
             if k >= 20 {
                 let ps: Vec<[f32; 2]> = (j - k..j).map(|i| parts[slots[i]].pos).collect();
@@ -5226,12 +5267,16 @@ mod shader_variants {
             (&["--predation", "0.5", "--pain", "1", "--nn-motor-body", "0"], "nn-motor-body"),
             (&["--xavier-init", "1", "--absorb-ctl", "1", "--gate-softmax", "1.0"], "starvation"),
             (&["--absorb-max", "0.4"], "silently clipped to 0.25"),
-            (&["--n-src", "8", "--sun-radius", "0.15"], "circular spotlight clouds"),
-            (&["--n-src", "8", "--sun-speed", "0.0025", "--res", "576"], "trailing wakes"),
+            (&["--n-src", "8", "--sun-radius", "0.12"], "circular spotlight clouds"),
+            (&["--n-src", "12", "--sun-radius", "0.45"], "wall-to-wall sunlight"),
+            (&["--n-src", "8", "--sun-speed", "0.005", "--res", "576"], "trailing wakes"),
             (&["--decay-min", "0.012"], "R=25-40 px halos"),
             (&["--diff-multi", "1", "--field-substeps", "0", "--diff-max", "0.8"], "clamps all diffusion to 0.15"),
             (&["--conserve", "2", "--waste-mode", "1"], "silently overridden by --waste-mode"),
             (&["--conserve", "2", "--ev-norm", "0"], "all-positive evc"),
+            (&["--fraser", "1", "--conserve", "2", "--decay-min", "0.001"], "nutrient bath"),
+            (&["--fraser", "1", "--div-min", "2.0", "--upkeep", "0.006"], "glacial generation"),
+            (&["--fraser", "1", "--mut-drake", "120"], "throttles multi-layer brain"),
             (&["--fraser", "1", "--res", "1024", "--particles", "400000"], "sparse Fraser density"),
             (&["--fraser", "1", "--gate-budget", "6.0", "--upkeep", "0.006"], "scales 32 initial random gates"),
         ];
@@ -5256,18 +5301,21 @@ mod shader_variants {
         assert!(bare.fraser_violations().is_empty(), "unexpected violations on bare --fraser 1: {:?}", bare.fraser_violations());
         assert!(!bare.known_traps().iter().any(|m| m.contains("checkerboard")), "bare --fraser 1 triggered checkerboard trap: {:?}", bare.known_traps());
 
-        // Full clean Fraser config (including 2nd-Law --conserve 2, --ev-norm 3, and smooth multi-substep diffusion)
+        // Full clean Fraser config (dissipative 2nd-Law --conserve 2 --excrete 0.15, --ev-norm 3,
+        // patchy shifting suns, Wave 22-23 brain settings, and smooth multi-substep diffusion)
         // must have zero violations AND zero known_traps warnings.
         let ok = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
-            "--diff-multi", "1", "--field-substeps", "6", "--diff-log", "0", "--diff-max", "0.80",
-            "--decay-min", "0.001", "--decay-max", "0.015", "--write-bilinear", "1",
-            "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
-            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "6",
-            "--sun-radius", "0.55", "--sun-speed", "0.0004",
-            "--sense-mut", "0.7", "--aim-gain", "6.0", "--ev-norm", "3",
-            "--conserve", "2", "--push-scale", "10.0", "--floor", "0.005",
-            "--input-noise", "0.1", "--mut-drake", "120.0",
+            "--diff-multi", "1", "--field-substeps", "3", "--diff-log", "1", "--diff-max", "0.45",
+            "--decay-min", "0.003", "--decay-max", "0.03", "--write-bilinear", "1", "--write-smooth", "1",
+            "--fade-once", "0", "--age-rate", "0.0015", "--age-death", "0.12",
+            "--init-w", "1.5", "--abs-bias-zero", "1", "--div-free", "1",
+            "--div-min", "0.5", "--div-cost", "0.08", "--upkeep", "0.010",
+            "--mut-rate", "0.015", "--mut-scale", "0.25", "--mut-drake", "0",
+            "--sun-channels", "8", "--n-src", "8", "--sun-radius", "0.24", "--sun-speed", "0.002",
+            "--sense-mut", "0.7", "--aim-gain", "8.0", "--ev-norm", "3",
+            "--conserve", "2", "--excrete", "0.15", "--push-scale", "10.0", "--floor", "0.002",
+            "--input-noise", "0.05",
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
@@ -5282,21 +5330,22 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"], "--sun-base"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--nn-motor", "1.0"], "--nn-motor"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--goldilocks", "0.5"], "--goldilocks"),
-            // Spotlight herding, racing suns, sun-dominated spectrum, and short-range decay traps
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-radius", "0.15"], "--sun-radius"),
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-speed", "0.0025", "--res", "576"], "--sun-speed"),
+            // Spotlight herding, wall-to-wall light, racing suns, sun-dominated spectrum, and short-range decay traps
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-radius", "0.12"], "--sun-radius"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--n-src", "12", "--sun-radius", "0.45"], "wall-to-wall"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-speed", "0.005", "--res", "576"], "--sun-speed"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-channels", "20"], "--sun-channels"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--decay-min", "0.012"], "--decay-min"),
-            // Non-Fraser sensory, chemistry, push, write, and layer overrides
+            // Non-Fraser sensory, chemistry, push, and layer overrides
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sense-self", "1"], "--sense-self"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sense-inv", "3"], "--sense-inv"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--rate-min", "1"], "--rate-min"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-cost", "0.0004"], "--gate-cost"),
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-soft", "1"], "--push-soft"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-grad", "4"], "--push-grad"),
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"], "--write-smooth"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "3"], "--conserve"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--excrete", "0.2"], "--excrete"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "2", "--excrete", "0.6"], "--excrete"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res", "1024", "--particles", "400000"], "cells/px"),
         ];
         for (args, needle) in banned {

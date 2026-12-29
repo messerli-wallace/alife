@@ -1541,9 +1541,6 @@ override SENSE_INV: f32 = 0.0;
 override INPUT_NOISE: f32 = 1.0;
 // --sense-self S (>0): under --sense-inv, feed own chemistry tanh(S * evc) on the magnitude slot
 override SENSE_SELF: f32 = 0.0;
-// --push-soft 1: remove the 5x tanh saturation cliff in PUSH_ABSORB and bound pv with tanh(pv)
-// so NN absorption gates keep full [0, 1] steering authority inside bright fields.
-override PUSH_SOFT: bool = false;
 // --mut-drake N (>0): Drake's Law genome-scaled mutation for brain weights:
 // scales brain-weight mrate by min(1, N / active_brain_params) to prevent Eigen error catastrophe.
 override MUT_DRAKE: f32 = 0.0;
@@ -3199,6 +3196,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       if (RECYCLE && l == 0u) { atomicAdd(&delta[RECYCLE_OFF + 4u], fx(extra)); }
     } else if (STRICT_ENERGY) { spent = max(spent + min(e, 0.0), 0.0); }
     ws = spent;
+    // Dissipative 2nd-Law exhaust (--conserve 2 with --excrete in (0, 1)):
+    // fraction p.excrete returns to non-food channels; (1 - p.excrete) dissipates as radiative heat.
+    if (CONSERVE_2ND && p.excrete > 0.0 && p.excrete < 1.0) {
+      ws *= p.excrete;
+    }
     // --recycle-waste W: a share W of what a cell spends goes to the pool (back as sunlight at the suns), not to its square
     if (RECYCLE && RECYCLE_WASTE > 0.0) {
       ws *= 1.0 - RECYCLE_WASTE;
@@ -3245,7 +3247,8 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // (--conserve with --corpse: the corpse already holds what was left, so no spill as well)
     var left = max(e, 0.0);
     if (CONSERVE && !NO_ECAP) { left = min(left, p.div_min * 8.0); }   // the clipped rest already went out as waste
-    let spill = select(wdir * left * weff, 0.0, CONSERVE && CORPSE > 0.0);
+    let sfrac = select(1.0, p.excrete, CONSERVE_2ND && p.excrete > 0.0 && p.excrete < 1.0);
+    let spill = select(wdir * left * weff * sfrac, 0.0, CONSERVE && CORPSE > 0.0);
     if (spill > 1e-6) { dacc += fx(spill); }
     if (POOP > 0.0 && pdir * gut > 1e-7) { dacc += fx(pdir * gut); }   // the gut spills where it dies
     if (CORPSE > 0.0 && c == CORPSE_CH) { dacc += fx(CORPSE + select(0.0, left, CONSERVE)); }
@@ -3474,7 +3477,8 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
       flush_delta(vgq, CORPSE_CH, fx(CORPSE + vleft));
     } else if (CONSERVE && vleft > 1e-6) {
       if (CONSERVE_2ND) {
-        flush_nonfood_energy(child, vgq, vleft);
+        let dfrac = select(1.0, p.excrete, p.excrete > 0.0 && p.excrete < 1.0);
+        if (vleft * dfrac > 1e-6) { flush_nonfood_energy(child, vgq, vleft * dfrac); }
       } else {
         let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
         let vper = fx(vleft / f32(nret));
@@ -3508,8 +3512,9 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     let gq = grid_of(pt.pos);
     if (DIFF_MULTI && CORPSE > 0.0) {
       flush_delta(gq, CORPSE_CH, fx(dcost));
-    } else if (CONSERVE_2ND && dcost > 1e-6) {
-      flush_nonfood_energy(i, gq, dcost);
+    } else if (CONSERVE_2ND) {
+      let dfrac = select(1.0, p.excrete, p.excrete > 0.0 && p.excrete < 1.0);
+      if (dcost * dfrac > 1e-6) { flush_nonfood_energy(i, gq, dcost * dfrac); }
     } else {
       let nf = F - p.signals;
       let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
