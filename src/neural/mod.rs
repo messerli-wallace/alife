@@ -1365,6 +1365,25 @@ impl Cfg {
             if sun_cov > 0.96 {
                 w.push(format!("wall-to-wall sunlight (--n-src {} x --sun-radius {:.2} covers ~{:.0}% of the map, on-sun ~99%) erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src", self.n_src, self.sun_radius, sun_cov * 100.0));
             }
+            if self.sun_base == 0.0 && self.sun_channels > 0 {
+                let per_ch = (self.n_src as f32 / self.sun_channels as f32).max(1.0);
+                let ch_cov = 1.0 - (1.0 - one_sun).powf(per_ch);
+                if ch_cov < 0.65 {
+                    w.push(format!("per-channel circular Gaussian spotlight cages (--n-src {} across --sun-channels {} = {:.1} lamps/ch, ~{:.0}% per-channel coverage with --sun-base 0) draw fake drifting circular bubbles and drown cell-to-cell fields; use --n-src 0 --sun-base 0.010..0.025 (or add --sun-base > 0)", self.n_src, self.sun_channels, per_ch, ch_cov * 100.0));
+                }
+            }
+        }
+        if self.crowd_share == 2 && self.upkeep >= 0.006 {
+            let est_supply = if self.n_src == 0 {
+                self.sun_base * (self.sun_channels as f32)
+            } else {
+                let area_frac = (std::f32::consts::PI * self.sun_radius * self.sun_radius / 4.0).min(1.0);
+                self.sun_base * (self.sun_channels as f32) + 0.6 * self.sun_amp * (self.n_src as f32) * area_frac
+            };
+            let max_pack = est_supply / self.upkeep;
+            if est_supply > 0.0 && max_pack < 10.0 {
+                w.push(format!("super-packing starvation ceiling (est sun supply {:.4}/px/t / --upkeep {:.4} = {:.1} cells/px < 10) mathematically blocks Fraser's 50-200 cell condensed cores and R=30-60 px clearing domes under --crowd-share 2; lower --upkeep to 0.0008..0.002", est_supply, self.upkeep, max_pack));
+            }
         }
         let sun_px_per_tick = 0.2 * self.sun_speed * (self.res as f32);
         if self.n_src > 0 && sun_px_per_tick > 0.45 {
@@ -5298,6 +5317,8 @@ mod shader_variants {
             (&["--fraser", "1", "--mut-drake", "120"], "throttles multi-layer brain"),
             (&["--fraser", "1", "--res", "1024", "--particles", "400000"], "sparse Fraser density"),
             (&["--fraser", "1", "--gate-budget", "6.0", "--upkeep", "0.006"], "scales 32 initial random gates"),
+            (&["--fraser", "1", "--sun-channels", "4", "--n-src", "16", "--sun-radius", "0.26", "--sun-base", "0"], "circular Gaussian spotlight cages"),
+            (&["--fraser", "1", "--n-src", "0", "--sun-base", "0.012", "--sun-channels", "4", "--upkeep", "0.008"], "super-packing starvation ceiling"),
         ];
         for (args, needle) in cases {
             let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
@@ -5320,8 +5341,9 @@ mod shader_variants {
         assert!(bare.fraser_violations().is_empty(), "unexpected violations on bare --fraser 1: {:?}", bare.fraser_violations());
         assert!(!bare.known_traps().iter().any(|m| m.contains("checkerboard")), "bare --fraser 1 triggered checkerboard trap: {:?}", bare.known_traps());
 
-        // Full clean Fraser config (dissipative 2nd-Law --conserve 2 --excrete 0.15, --ev-norm 3,
-        // patchy shifting suns, Wave 22-23 brain settings, and smooth multi-substep diffusion)
+        // Full clean Fraser config (zero circular spotlight cages via --n-src 0 --sun-base 0.015,
+        // super-packing-safe --upkeep 0.001, dissipative 2nd-Law --conserve 2 --excrete 0.15,
+        // --ev-norm 3, Wave 22-23 brain settings, and smooth multi-substep diffusion)
         // must have zero violations AND zero known_traps warnings.
         let ok = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
@@ -5329,11 +5351,11 @@ mod shader_variants {
             "--decay-min", "0.003", "--decay-max", "0.03", "--write-bilinear", "1", "--write-smooth", "1",
             "--fade-once", "0", "--age-rate", "0.0015", "--age-death", "0.12",
             "--init-w", "1.5", "--abs-bias-zero", "1", "--div-free", "1",
-            "--div-min", "0.5", "--div-cost", "0.08", "--upkeep", "0.010",
+            "--div-min", "0.35", "--div-cost", "0.04", "--upkeep", "0.001",
             "--mut-rate", "0.015", "--mut-scale", "0.25", "--mut-drake", "0",
-            "--sun-channels", "8", "--n-src", "8", "--sun-radius", "0.24", "--sun-speed", "0.002",
+            "--sun-channels", "4", "--n-src", "0", "--sun-base", "0.015",
             "--sense-mut", "0.7", "--aim-gain", "8.0", "--ev-norm", "3",
-            "--conserve", "2", "--excrete", "0.15", "--corpse", "0.25", "--corpse-ch", "-2",
+            "--conserve", "2", "--excrete", "0.15", "--corpse", "0.15", "--corpse-ch", "-2",
             "--wrap", "1", "--push-scale", "20.0", "--floor", "0.002",
             "--input-noise", "0.05",
         ].into_iter().map(String::from)).unwrap();
