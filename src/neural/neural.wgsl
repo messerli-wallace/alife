@@ -227,6 +227,7 @@ override FID_RATE: f32 = 0.0;
 // --conserve: energy is conserved everywhere except the sun (source) and field decay (sink): absorption
 // losses, upkeep, moving, dividing all go back into the field; spawned cells take their energy from it.
 override CONSERVE: bool = false;
+override CONSERVE_2ND: bool = false;
 override STORE_LEAK: f32 = 0.0;
 // --strict-energy 1 (with --conserve): a dying cell's waste is cut by the energy it was in debt. Without it, poison
 // losses past zero went back to the field in full, so rich poisoned squares made energy from nothing. 0 = old runs.
@@ -691,7 +692,7 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
       lap = (4.0 * (field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c])
            + (field[d0 + c] + field[d1 + c] + field[d2 + c] + field[d3 + c])
            - 20.0 * v) * 0.2;
-      df = min(df, 0.06);
+      df = clamp(df / f32(DIFF_SUBS + 1u), 0.0, 0.15);
     } else {
       lap = field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c] - 4.0 * v;
     }
@@ -820,11 +821,13 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
     }
     var dsub = diff_of(c);
     if (DIFF_MULTI) {
-      dsub = clamp((dsub - 0.06) / f32(DIFF_SUBS), 0.0, 0.12);
-      if (dsub <= 0.0) {
-        field_next[base + c] = v;
-        continue;
-      }
+      dsub = clamp(dsub / f32(DIFF_SUBS + 1u), 0.0, 0.15);
+    } else {
+      dsub = clamp(dsub, 0.0, 0.15);
+    }
+    if (dsub <= 0.0) {
+      field_next[base + c] = v;
+      continue;
     }
     let lap9 = (4.0 * (field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c])
               + (field[d0 + c] + field[d1 + c] + field[d2 + c] + field[d3 + c])
@@ -1471,9 +1474,9 @@ override LOCAL_OFF: u32 = 0u;
 // Decouples physical propulsion from brain sense span rr and preserves gradient magnitude |grad| so cells
 // smoothly settle into 1-cell spines/rings/basins instead of bang-bang overshooting.
 override PUSH_BASIN: f32 = 0.0;
-// --diff-multi 1: per-channel multi-scale isotropic lap9 diffusion (slow channels stay 1-cell sharp, fast channels
-// split D_eff across DIFF_SUBS with d_sub <= 0.12; substeps run before fresh delta so 1-tick deposits aren't pre-blurred)
-// and routes conserved division energy away from morphogen channels (CORPSE_CH or SUN_CH only).
+// --diff-multi 1: per-channel multi-scale isotropic lap9 diffusion split evenly across DIFF_SUBS + 1 passes
+// (1 pass in field_cell after fresh delta + DIFF_SUBS post-delta field_diffuse substeps, each clamped to dsub <= 0.15
+// for strict positivity and zero checkerboard overshoot).
 override DIFF_MULTI: bool = false;
 override DIFF_SUBS: u32 = 1u;
 // --grad-gain G: multiplier on RNN field-gradient inputs (default 0.25; >0.25 also feeds speed in s_x[97]).
@@ -1837,6 +1840,26 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     evc = centered / max(s_red[0].x, 1e-6);
     workgroupBarrier();
+  } else if (p.ev_norm == 3u) {
+    // Balanced-sign + L2 specialist budget: excludes signal channels, requires nsum >= max(psum, 4.0)
+    // for full food efficiency (blocking 30-channel 0.0-padding and +1/-0.03 immunity exploits),
+    // enforces 1/sqrt(psum2) generalist trade-off, and NEVER shrinks negative poison channels (evc <= 1.0).
+    let food_ch = c < F - p.signals;
+    let p_raw = select(0.0, max(evc, 0.0), food_ch);
+    let n_raw = select(0.0, max(-evc, 0.0), food_ch);
+    s_red[l] = vec4f(p_raw, p_raw * p_raw, n_raw, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    let psum = s_red[0].x;
+    let psum2 = s_red[0].y;
+    let nsum = s_red[0].z;
+    if (food_ch && evc > 0.0) {
+      evc *= min(1.0, nsum / max(psum, 4.0)) / max(1.0, sqrt(psum2));
+    }
+    workgroupBarrier();
   }
   if (DIET_K > 0u) {
     let food_c = c < F - p.signals;
@@ -2019,20 +2042,32 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
     push = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
   } else if (PUSH_ABSORB) {
-    // Chemistry push from absorption: the more of channel c a cell takes in, the harder it is
-    // pushed (pv > 0) up that channel's gradient or pulled (pv < 0) down it.
-    // Signal channels (sig) aren't consumed (take=0) so they couple through their absorb gate ag,
-    // receptor rate, and local |val| (giving finite-radius clearing halos & zero far-field chatter).
-    let gl = length(vec2f(gx, gy));
-    var dir = vec2f(0.0);
-    if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
-    let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
-    let pvc = select(select(pv.x, pv.y, odd), tanh(select(pv.x, pv.y, odd)), PUSH_SOFT);
-    let p_gain = select(5.0, 1.0, PUSH_SOFT);
-    push = pvc * dir * tanh(eff_take * p.push_scale * p_gain);
-    // --push-grad S: the push also scales with how steep the gradient is (relative to |val| + floor), so a
-    // near-flat field (noise, a cell's own deposits) no longer gives a full-strength push in a random direction.
-    if (PUSH_GRAD > 0.0) { push *= tanh(gl / (2.0 * rr) / (abs(val) + p.floor) * PUSH_GRAD); }
+    // Smooth absorption-driven Weber-Fechner phoresis along the true continuous local gradient ∇F(g):
+    //   f0    = max(p.floor, 1e-3),  g_rel = ∇F_c / (|F_c| + 2*f0),  pres = tanh(min(|F_c| / (4*f0), 16))
+    //   fvec  = ag * rate * pres * g_rel * push_scale
+    //   push  = tanh(pv_c) * fvec * tanh(min(|fvec|, 16)) / |fvec|
+    // - Smoothly vanishes as |∇F| -> 0 or |F| -> 0 (calm carpets, crisp 1-cell rims, zero trace-waste boiling).
+    // - Scale-invariant out to R = 25-50 px clearing halos (|∇K_0/K_0| = 1/L stays constant).
+    // - Strictly gated by NN absorb gate (ag) and heritable uptake rate (rate), decoupled from 1/N
+    //   crowd-sharing paralysis; min(..., 16.0) guarantees NaN-free tanh even with --bounded-tanh 0.
+    let lg = 0.5 * vec2f(
+      sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
+      sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
+    );
+    let av = abs(val);
+    let f0 = max(p.floor, 1e-3);
+    let g_rel = lg / (av + 2.0 * f0);
+    let pres = tanh(min(av / (4.0 * f0), 16.0));
+    let pvc = tanh(clamp(select(pv.x, pv.y, odd), -16.0, 16.0));
+    let fvec = ag * rate * pres * g_rel * p.push_scale;
+    let fl = length(fvec);
+    if (fl > 1e-9) {
+      push = pvc * fvec * (tanh(min(fl, 16.0)) / fl);
+    } else {
+      push = vec2f(0.0);
+    }
+    // Legacy optional relative-gradient damping (banned under --strict-fraser 1).
+    if (PUSH_GRAD > 0.0) { push *= tanh(min(length(lg) / (av + f0) * PUSH_GRAD, 16.0)); }
   }
   if (PUSH_PROP > 0.0) {
     let raw_g = vec2f(gx, gy) / (2.0 * rr);
@@ -2168,14 +2203,20 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
       pf = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
     } else if (PUSH_ABSORB) {
-      let gl = length(vec2f(gx, gy));
-      var dir = vec2f(0.0);
-      if (gl > 1e-12) { dir = vec2f(gx, gy) / gl; }
-      let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
-      let pvc = select(select(pv.x, pv.y, odd), tanh(select(pv.x, pv.y, odd)), PUSH_SOFT);
-      let p_gain = select(5.0, 1.0, PUSH_SOFT);
-      pf = pvc * dir * tanh(eff_take * p.push_scale * p_gain);
-      if (PUSH_GRAD > 0.0) { pf *= tanh(gl / (2.0 * rr) / (abs(val) + p.floor) * PUSH_GRAD); }
+      let lg = 0.5 * vec2f(
+        sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
+        sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
+      );
+      let av = abs(val);
+      let f0 = max(p.floor, 1e-3);
+      let fvec = rate * tanh(min(av / (4.0 * f0), 16.0)) * (lg / (av + 2.0 * f0)) * p.push_scale;
+      let fl = length(fvec);
+      if (fl > 1e-9) {
+        pf = tanh(clamp(select(pv.x, pv.y, odd), -16.0, 16.0)) * fvec * (tanh(min(fl, 16.0)) / fl);
+      } else {
+        pf = vec2f(0.0);
+      }
+      if (PUSH_GRAD > 0.0) { pf *= tanh(min(length(lg) / (av + f0) * PUSH_GRAD, 16.0)); }
     }
     let ang = rnd(i * 7717u + p.tick * 31u + p.seed * 13u) * 6.2831853;
     let u = vec2f(cos(ang), sin(ang));
@@ -3089,6 +3130,31 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // are worst for it (softmax of -energy value), so only other chemistries can eat it.
   var wdir = aim;
   if (sig) { wdir = 0.0; }   // waste and spills are energy: food channels only
+  if (CONSERVE_2ND && waste_mode == 0u) {
+    // 2nd-Law Thermodynamics (--conserve 2): metabolic exhaust cannot be recycled straight back
+    // into the cell's own positive-evc food channels. Mask NN aim to eligible non-food channels
+    // with unbypassable fallbacks (masked aim -> uniform non-food -> lowest-evc softmax) so
+    // sum(wdir) == 1.0 ALWAYS (1st Law exact) and underflow cannot bypass evc <= 0.
+    let elig = !sig && !(MINERAL && c == MIN_CH);
+    let neg_ok = select(0.0, 1.0, elig && evc <= 0.0);
+    let w_raw = select(0.0, max(wdir, 0.0), elig && evc <= 0.0);
+    let low_w = select(0.0, exp(-clamp(evc, -1.0, 1.0) * 4.0), elig);
+    workgroupBarrier();
+    s_red[l] = vec4f(w_raw, neg_ok, low_w, 0.0);
+    workgroupBarrier();
+    for (var s = 16u; s > 0u; s = s >> 1u) {
+      if (l < s) { s_red[l] += s_red[l + s]; }
+      workgroupBarrier();
+    }
+    if (s_red[0].x > 1e-9) {
+      wdir = w_raw / s_red[0].x;
+    } else if (s_red[0].y > 0.5) {
+      wdir = neg_ok / s_red[0].y;
+    } else {
+      wdir = low_w / max(s_red[0].z, 1e-9);
+    }
+    workgroupBarrier();
+  }
   if (waste_mode == 1u || waste_mode == 2u) {
     workgroupBarrier();
     let wx = select(exp(-p.aim_gain * evc), 0.0, sig);
@@ -3101,15 +3167,20 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     wdir = wx / s_red[0].x;
   }
   if (MINERAL) {
-    if (c == MIN_CH) { wdir = 0.0; }
+    let m_elig = !sig && c != MIN_CH;
+    if (!m_elig) { wdir = 0.0; }
     workgroupBarrier();
-    s_red[l] = vec4f(wdir, 0.0, 0.0, 0.0);
+    s_red[l] = vec4f(wdir, select(0.0, 1.0, m_elig), 0.0, 0.0);
     workgroupBarrier();
     for (var s = 16u; s > 0u; s = s >> 1u) {
       if (l < s) { s_red[l] += s_red[l + s]; }
       workgroupBarrier();
     }
-    if (s_red[0].x > 1e-9) { wdir /= s_red[0].x; }
+    if (s_red[0].x > 1e-9) {
+      wdir /= s_red[0].x;
+    } else if (s_red[0].y > 0.5) {
+      wdir = select(0.0, 1.0 / s_red[0].y, m_elig);
+    }
     workgroupBarrier();
   }
   // ws: this tick's waste amount (the same in every lane); each lane releases wdir * ws on its channel.
@@ -3244,6 +3315,45 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
 }
 
 // --- divide ---------------------------------------------------------------------
+fn flush_nonfood_energy(slot: u32, gq: vec2f, total: f32) {
+  let nf = F - p.signals;
+  var raw_ev: array<f32, 32>;
+  var mean_ev = 0.0;
+  for (var w = 0u; w < 16u; w++) {
+    let pair = unpack2x16float(gw(slot, OFF_CHEM + w));
+    let e0 = clamp(pair.x, -1.0, 1.0);
+    let e1 = clamp(pair.y, -1.0, 1.0);
+    raw_ev[w * 2u] = e0;
+    raw_ev[w * 2u + 1u] = e1;
+    mean_ev += e0 + e1;
+  }
+  mean_ev /= f32(F);
+  let thresh = select(0.0, mean_ev, p.ev_norm == 1u || p.ev_norm == 2u);
+  var ws = 0.0;
+  var ns = 0.0;
+  var ls = 0.0;
+  for (var cc = 0u; cc < nf; cc++) {
+    if (MINERAL && cc == MIN_CH) { continue; }
+    if (raw_ev[cc] <= thresh) {
+      ws += max(act[slot * ACT + 4u + cc], 0.0);
+      ns += 1.0;
+    }
+    ls += exp(-clamp(raw_ev[cc] - thresh, -1.0, 1.0) * 4.0);
+  }
+  for (var cc = 0u; cc < nf; cc++) {
+    if (MINERAL && cc == MIN_CH) { continue; }
+    var w = 0.0;
+    if (ws > 1e-9) {
+      if (raw_ev[cc] <= thresh) { w = max(act[slot * ACT + 4u + cc], 0.0) / ws; }
+    } else if (ns > 0.5) {
+      if (raw_ev[cc] <= thresh) { w = 1.0 / ns; }
+    } else {
+      w = exp(-clamp(raw_ev[cc] - thresh, -1.0, 1.0) * 4.0) / max(ls, 1e-9);
+    }
+    if (w > 0.0) { flush_delta(gq, cc, fx(total * w)); }
+  }
+}
+
 fn mutate_r(v: f32, key: u32, rate: f32, sigma: f32) -> f32 {
   if (rnd(key) >= rate) { return v; }
   let m = rnd(pcg(key)) + rnd(pcg(key ^ 0x1234567u)) - 1.0;
@@ -3363,9 +3473,13 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     if (CORPSE > 0.0) {
       flush_delta(vgq, CORPSE_CH, fx(CORPSE + vleft));
     } else if (CONSERVE && vleft > 1e-6) {
-      let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
-      let vper = fx(vleft / f32(nret));
-      for (var cc = 0u; cc < nret; cc++) { flush_delta(vgq, cc, vper); }
+      if (CONSERVE_2ND) {
+        flush_nonfood_energy(child, vgq, vleft);
+      } else {
+        let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
+        let vper = fx(vleft / f32(nret));
+        for (var cc = 0u; cc < nret; cc++) { flush_delta(vgq, cc, vper); }
+      }
     }
     if (POOP > 0.0) {
       let vgut = act[GUT_OFF + child];
@@ -3394,6 +3508,8 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
     let gq = grid_of(pt.pos);
     if (DIFF_MULTI && CORPSE > 0.0) {
       flush_delta(gq, CORPSE_CH, fx(dcost));
+    } else if (CONSERVE_2ND && dcost > 1e-6) {
+      flush_nonfood_energy(i, gq, dcost);
     } else {
       let nf = F - p.signals;
       let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);

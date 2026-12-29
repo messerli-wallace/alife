@@ -859,7 +859,7 @@ impl Cfg {
             "write_frac", "write_max", "write_eff", "write_smooth",
             "push_absorb", "e_cap", "excrete",
             "think_every", "noise", "lifespan", "age_rate",
-            "mut_rate", "mut_scale", "diff_min", "decay_min",
+            "mut_rate", "mut_scale", "diff_min", "diff_max", "decay_min",
             "sun_radius", "sun_speed", "sun_channels", "rate_min",
             "brain_cost",
         ];
@@ -984,6 +984,7 @@ impl Cfg {
                     (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.003);
                     (self.mut_rate, self.mut_scale, self.diff_min, self.decay_min) = (0.2, 0.3, 0.001, 0.001);
                     (self.sun_radius, self.sun_speed, self.sun_channels, self.rate_min) = (0.55, 0.0004, 8, 0.0);
+                    if self.diff_multi == 0.0 && self.diff_max > 0.125 { self.diff_max = 0.12; }
                     // Audit 2026-12-12: heritable physics ("randomly evolved per particle"),
                     // brains that can grow layers, and no brain cost (it prunes brains). Only
                     // where earlier flags left the defaults, so explicit values win.
@@ -1075,7 +1076,7 @@ impl Cfg {
             "ladder" => self.ladder = f()?.max(0.0),
             "strips" => self.strips = u()?.max(1),
             "ladder_geo" => self.ladder_geo = u()?,
-            "conserve" => self.conserve = f()?,
+            "conserve" => self.conserve = f()?.max(0.0),
             "store_leak" => self.store_leak = f()?,
             "push_grad" => self.push_grad = f()?,
             "absorb_r" => self.absorb_r = f()? as u32,
@@ -1278,17 +1279,26 @@ impl Cfg {
         if self.diff_multi == 0.0 && eff_diff > 0.125 {
             w.push(format!("explicit 5-point diffusion reaches {:.3} > 0.125 (checkerboard overshoot/instability); set --diff-cap 0.125, --diff-max <= 0.125, or --diff-multi 1", eff_diff));
         }
-        if self.diff_multi != 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
-            w.push(format!("over-diffused field (--diff-max {:.2} x --field-substeps {}) smears cell basins flat into boiling static; prefer --diff-max 0.04..0.12 --field-substeps 1", self.diff_max, self.field_substeps));
+        if self.diff_multi != 0.0 && self.field_substeps == 0 && self.diff_max > 0.15 {
+            w.push(format!("--diff-multi 1 with --field-substeps 0 clamps all diffusion to 0.15 (ignoring --diff-max {:.2}); set --field-substeps >= 1", self.diff_max));
+        }
+        if self.diff_multi != 0.0 && self.diff_log == 0.0 && self.diff_max >= 1.0 && self.field_substeps >= 4 {
+            w.push(format!("over-diffused field (--diff-max {:.2} across {} substeps with --diff-log 0) smears cell basins flat into boiling static; prefer --diff-log 1 or --diff-max <= 0.80", self.diff_max, self.field_substeps));
+        }
+        if self.conserve >= 1.5 && self.waste_mode > 0 {
+            w.push(format!("--conserve {:.1} (2nd-Law non-self exhaust) is silently overridden by --waste-mode {}; set --waste-mode 0", self.conserve, self.waste_mode));
+        }
+        if self.conserve >= 1.5 && self.ev_norm == 0 {
+            w.push("--conserve 2 with --ev-norm 0 lets genomes evolve all-positive evc (leaving no evc <= 0 exhaust channels); set --ev-norm 1, 2, or 3".into());
         }
         if self.diff_multi != 0.0 && self.field_substeps >= 2 && self.diff_max >= 0.14 && self.field_force > 0.0 {
             w.push(format!("multi-substep diffusion (--diff-multi 1 --field-substeps {} --diff-max {:.2}) with --field-force {:.1} dilutes local morphogen peaks ~19x, turning hollow foam into speckle; prefer --diff-multi 0 --field-substeps 1 --diff-max 0.04..0.10", self.field_substeps, self.diff_max, self.field_force));
         }
         if self.push_absorb != 0.0 && self.gate_softmax > 0.0 && self.field_force == 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
-            w.push(format!("--push-absorb 1 with --gate-softmax {:.2} and --field-force 0 makes cells force-blind to all non-eaten cell-emitted channels (take=0 except toxic poison-leak, driving self-pull < 0); use --push-absorb 0 --field-force 1.5..3.0 --field-force-val 1", self.gate_softmax));
+            w.push(format!("--push-absorb 1 with --gate-softmax {:.2} and --field-force 0 makes cells force-blind to all non-eaten cell-emitted channels (ag=0 except toxic poison-leak, driving self-pull < 0); use --push-absorb 0 --field-force 1.5..3.0 --field-force-val 1", self.gate_softmax));
         }
         if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share == 2 && self.ev_norm != 0 && self.steric == 0.0 && self.cohere == 0.0 {
-            w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels under --crowd-share 2 --ev-norm 1 lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0 or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels));
+            w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels under --crowd-share 2 --ev-norm {} lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0 or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels, self.ev_norm));
         }
         if self.n_src == 0 && self.sun_channels >= 16 && self.res > 0 && (self.n_max as f32) / ((self.res * self.res) as f32) >= 0.85 {
             w.push(format!("high slot density ({:.2} cells/px = {}/{}^2) under broad-spectrum radiation shielding (--sun-channels {}) jams hollow cellular foam wall-to-wall into speckle; keep 0.45..0.68 cells/px", (self.n_max as f32) / ((self.res * self.res) as f32), self.n_max, self.res, self.sun_channels));
@@ -1486,7 +1496,8 @@ impl Cfg {
         }
         ban_f(&mut v, "write-smooth", self.write_smooth, "non-Fraser smooth write gate override (Fraser uses binary write gate)");
         ban_f(&mut v, "res-layers", self.res_layers, "non-Fraser residual layer shortcut");
-        // Non-Fraser chemistry, waste & metabolism crutches (pure 1st-law --conserve, --gate-budget, --mut-drake allowed)
+        if self.conserve > 2.0 { v.push(format!("--conserve {} (valid values: 0=sink, 1=1st-law, 2=1st+2nd-law non-self exhaust)", self.conserve)); }
+        // Non-Fraser chemistry, waste & metabolism crutches (pure 1st/2nd-law --conserve 0/1/2, --gate-budget, --mut-drake allowed)
         ban_u(&mut v, "waste-mode", self.waste_mode, "non-Fraser waste routing");
         ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion (use 1st-law --conserve 1)");
         ban_f(&mut v, "corpse", self.corpse, "non-Fraser extra corpse bonus");
@@ -2109,6 +2120,7 @@ impl Engine {
             ("STRIPS", cfg.strips as f64),
             ("LADDER_GEO", if cfg.ladder_geo != 0 { 1.0 } else { 0.0 }),
             ("CONSERVE", if cfg.conserve != 0.0 { 1.0 } else { 0.0 }),
+            ("CONSERVE_2ND", if cfg.conserve >= 1.5 { 1.0 } else { 0.0 }),
             ("STORE_LEAK", cfg.store_leak as f64),
             ("PUSH_GRAD", cfg.push_grad as f64),
             ("ABSORB_R", cfg.absorb_r as f64),
@@ -2130,7 +2142,7 @@ impl Engine {
             ("LOCAL_OFF", local_off as f64),
             ("PUSH_BASIN", cfg.push_basin.max(0.0) as f64),
             ("DIFF_MULTI", if cfg.diff_multi != 0.0 { 1.0 } else { 0.0 }),
-            ("DIFF_SUBS", cfg.field_substeps.max(1) as f64),
+            ("DIFF_SUBS", cfg.field_substeps as f64),
             ("GRAD_GAIN", cfg.grad_gain as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
@@ -2650,18 +2662,6 @@ impl Engine {
             enc.clear_buffer(&self.jobs, (4 + 65536 * 4 + 16384 * 3) * 4, Some(n * 4));
         }
         let cleared = self.p_channels.as_ref().filter(|_| self.tick != 0).map_or(0, |(_, bytes)| *bytes);
-        if self.cfg.diff_multi != 0.0 {
-            // Run multi-scale diffusion substeps BEFORE p_field adds fresh delta, so agents see 1-tick deposits unblurred!
-            for _ in 0..self.cfg.field_substeps {
-                {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
-                    pass.set_bind_group(0, &self.bind, &[]);
-                    pass.set_pipeline(&self.p_diffuse);
-                    pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
-                }
-                self.advance_field(enc);
-            }
-        }
         {
             let p_f = self.p_channels.as_ref().filter(|_| self.tick != 0).map_or(&self.p_field, |(pipeline, _)| pipeline);
             let mut pass = enc.begin_compute_pass(&desc(0));
@@ -2674,16 +2674,16 @@ impl Engine {
             }
         }
         self.advance_field(enc);
-        if self.cfg.diff_multi == 0.0 {
-            for _ in 0..self.cfg.field_substeps {
-                {
-                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
-                    pass.set_bind_group(0, &self.bind, &[]);
-                    pass.set_pipeline(&self.p_diffuse);
-                    pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
-                }
-                self.advance_field(enc);
+        // Always run extra diffusion substeps AFTER p_field adds fresh delta (for both diff_multi=0 and 1)
+        // so fresh writes/absorptions smooth out before particles sample local gradients (no 1-pixel self-spikes).
+        for _ in 0..self.cfg.field_substeps {
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse"), timestamp_writes: None });
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_diffuse);
+                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             }
+            self.advance_field(enc);
         }
         if cleared < self.delta.size() {
             enc.clear_buffer(&self.delta, cleared, None);
@@ -3419,6 +3419,15 @@ impl Engine {
                 let mean = ev.iter().sum::<f32>() / F as f32;
                 let mx = ev.iter().map(|x| (*x - mean).abs()).fold(1e-6f32, f32::max);
                 ev.iter_mut().for_each(|x| *x = (*x - mean) / mx);
+            } else if evn == 3 {
+                let s_lim = F - self.cfg.signals as usize;
+                let psum: f32 = ev[..s_lim].iter().map(|x| x.max(0.0)).sum();
+                let psum2: f32 = ev[..s_lim].iter().map(|x| x.max(0.0).powi(2)).sum();
+                let nsum: f32 = ev[..s_lim].iter().map(|x| (-x).max(0.0)).sum();
+                let psc = (nsum / psum.max(4.0)).min(1.0) / psum2.sqrt().max(1.0);
+                for x in ev[..s_lim].iter_mut() {
+                    if *x > 0.0 { *x *= psc; }
+                }
             }
             let mut f = [0f32; D];
             for c in 0..F {
@@ -3635,6 +3644,15 @@ impl Engine {
                     for x in e.iter_mut() {
                         x.0 = (x.0 - mean) / mx;
                     }
+                } else if evn == 3 {
+                    let s_lim = F - self.cfg.signals as usize;
+                    let psum: f32 = e[..s_lim].iter().map(|x| x.0.max(0.0)).sum();
+                    let psum2: f32 = e[..s_lim].iter().map(|x| x.0.max(0.0).powi(2)).sum();
+                    let nsum: f32 = e[..s_lim].iter().map(|x| (-x.0).max(0.0)).sum();
+                    let psc = (nsum / psum.max(4.0)).min(1.0) / psum2.sqrt().max(1.0);
+                    for x in e[..s_lim].iter_mut() {
+                        if x.0 > 0.0 { x.0 *= psc; }
+                    }
                 }
                 for x in e.iter_mut() {
                     if x.0 < 0.0 {
@@ -3645,6 +3663,53 @@ impl Engine {
             })
             .collect();
         let sunc = self.cfg.sun_channels as usize;
+        let wm = self.cfg.waste_mode == 1 || self.cfg.waste_mode == 2;
+        let c2 = self.cfg.conserve >= 1.5 && !wm;
+        let s_lim = F - self.cfg.signals as usize;
+        let min_c = if self.cfg.mineral_frac > 0.0 { Some(self.cfg.min_ch() as usize) } else { None };
+        let ag = self.cfg.aim_gain;
+        // What particle o puts into the field: its aim, waste_mode exhaust, or --conserve 2 non-self exhaust.
+        let out_dir = |o: usize| -> [f32; F] {
+            let mut d = [0f32; F];
+            if wm {
+                let mut z = 0f32;
+                for c in 0..s_lim {
+                    d[c] = (-ag * chem[o][c].0).exp();
+                    z += d[c];
+                }
+                if z > 1e-9 { d.iter_mut().for_each(|x| *x /= z); }
+            } else if c2 {
+                let a = &act[o * ACT + 4..o * ACT + 4 + F];
+                let (mut ws, mut ns, mut ls) = (0f32, 0f32, 0f32);
+                for c in 0..s_lim {
+                    if min_c == Some(c) { continue; }
+                    let ev = chem[o][c].0;
+                    if ev <= 0.0 {
+                        let av = a[c].max(0.0);
+                        d[c] = av;
+                        ws += av;
+                        ns += 1.0;
+                    }
+                    ls += (-ev.clamp(-1.0, 1.0) * 4.0).exp();
+                }
+                if ws > 1e-9 {
+                    for x in d[..s_lim].iter_mut() { *x /= ws; }
+                } else if ns > 0.5 {
+                    for c in 0..s_lim {
+                        if min_c == Some(c) { continue; }
+                        d[c] = if chem[o][c].0 <= 0.0 { 1.0 / ns } else { 0.0 };
+                    }
+                } else {
+                    for c in 0..s_lim {
+                        if min_c == Some(c) { continue; }
+                        d[c] = (-chem[o][c].0.clamp(-1.0, 1.0) * 4.0).exp() / ls.max(1e-9);
+                    }
+                }
+            } else {
+                d.copy_from_slice(&act[o * ACT + 4..o * ACT + 4 + F]);
+            }
+            d
+        };
         let (mut n, mut selfp, mut sunp, mut eatw, mut writers, mut sun_e, mut selff, mut peak) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
         for s in 0..k {
             if parts[s].alive == 0 || parts[s].age < 2 {
@@ -3652,6 +3717,7 @@ impl Engine {
             }
             n += 1.0;
             let a = &act[s * ACT..(s + 1) * ACT];
+            let od = out_dir(s);
             let is_writer = if self.cfg.write_smooth != 0.0 {
                 a[2] * a[2] * a[3] > 0.01
             } else {
@@ -3660,12 +3726,12 @@ impl Engine {
             if is_writer {
                 writers += 1.0;
             }
-            peak += a[4..4 + F].iter().cloned().fold(0f32, f32::max);
+            peak += od.iter().cloned().fold(0f32, f32::max);
             for c in 0..F {
                 let (ev, rate) = chem[s][c];
-                let pv = half(s, off + 32 + c);
-                selfp += a[4 + c] * pv * rate;
-                selff += a[4 + c] * ev * rate;
+                let pv = half(s, off + 32 + c).tanh();
+                selfp += od[c] * pv * rate;
+                selff += od[c] * ev * rate;
                 if c < sunc {
                     sunp += pv * rate;
                     sun_e += ev * rate;
@@ -3690,29 +3756,12 @@ impl Engine {
                 bucket.entry(cell(&parts[s])).or_default().push(s);
             }
         }
-        let wm = self.cfg.waste_mode == 1 || self.cfg.waste_mode == 2;
-        let ag = self.cfg.aim_gain;
-        // What particle o puts into the field: its aim, or in waste_mode its waste.
-        let out_dir = |o: usize| -> [f32; F] {
-            let mut d = [0f32; F];
-            if wm {
-                let mut z = 0f32;
-                for c in 0..F {
-                    d[c] = (-ag * chem[o][c].0).exp();
-                    z += d[c];
-                }
-                d.iter_mut().for_each(|x| *x /= z);
-            } else {
-                d.copy_from_slice(&act[o * ACT + 4..o * ACT + 4 + F]);
-            }
-            d
-        };
         let react = |s: usize, o: usize| -> (f32, f32) {
             let a = out_dir(o);
             let (mut pull, mut food) = (0f32, 0f32);
             for c in 0..F {
                 let (ev, rate) = chem[s][c];
-                pull += a[c] * half(s, off + 32 + c) * rate;
+                pull += a[c] * half(s, off + 32 + c).tanh() * rate;
                 food += a[c] * ev * rate;
             }
             (pull, food)
@@ -5159,6 +5208,9 @@ mod shader_variants {
             (&["--n-src", "8", "--sun-radius", "0.15"], "circular spotlight clouds"),
             (&["--n-src", "8", "--sun-speed", "0.0025", "--res", "576"], "trailing wakes"),
             (&["--decay-min", "0.012"], "R=25-40 px halos"),
+            (&["--diff-multi", "1", "--field-substeps", "0", "--diff-max", "0.8"], "clamps all diffusion to 0.15"),
+            (&["--conserve", "2", "--waste-mode", "1"], "silently overridden by --waste-mode"),
+            (&["--conserve", "2", "--ev-norm", "0"], "all-positive evc"),
         ];
         for (args, needle) in cases {
             let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
@@ -5173,19 +5225,26 @@ mod shader_variants {
 
     #[test]
     fn strict_fraser_enforces_minimal_core() {
-        // Bare --fraser 1 --strict-energy 1 --strict-fraser 1 with no extra flags must pass cleanly.
+        // Bare --fraser 1 --strict-energy 1 --strict-fraser 1 with no extra flags must pass cleanly
+        // and must not self-trigger the explicit checkerboard diffusion warning.
         let bare = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
         ].into_iter().map(String::from)).unwrap();
         assert!(bare.fraser_violations().is_empty(), "unexpected violations on bare --fraser 1: {:?}", bare.fraser_violations());
+        assert!(!bare.known_traps().iter().any(|m| m.contains("checkerboard")), "bare --fraser 1 triggered checkerboard trap: {:?}", bare.known_traps());
 
-        // Full clean Fraser config must have zero violations AND zero known_traps warnings.
+        // Full clean Fraser config (including 2nd-Law --conserve 2, --ev-norm 3, and smooth multi-substep diffusion)
+        // must have zero violations AND zero known_traps warnings.
         let ok = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
-            "--diff-max", "0.08", "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
-            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "24",
-            "--sense-mut", "0.7", "--aim-gain", "6.0",
-            "--conserve", "1", "--input-noise", "0.1", "--mut-drake", "120.0",
+            "--diff-multi", "1", "--field-substeps", "6", "--diff-log", "0", "--diff-max", "0.80",
+            "--decay-min", "0.001", "--decay-max", "0.015", "--write-bilinear", "1",
+            "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
+            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "6",
+            "--sun-radius", "0.55", "--sun-speed", "0.0004",
+            "--sense-mut", "0.7", "--aim-gain", "6.0", "--ev-norm", "3",
+            "--conserve", "2", "--push-scale", "10.0", "--floor", "0.005",
+            "--input-noise", "0.1", "--mut-drake", "120.0",
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
@@ -5214,6 +5273,7 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-grad", "4"], "--push-grad"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"], "--write-smooth"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "3"], "--conserve"),
         ];
         for (args, needle) in banned {
             let err = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap_err();
