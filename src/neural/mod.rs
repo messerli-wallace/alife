@@ -856,10 +856,12 @@ impl Cfg {
     pub fn parse(args: impl Iterator<Item = String>) -> Result<Self> {
         const FRASER_CLOBBERS: &[&str] = &[
             "absorb_ctl", "crowd_share", "sense_ch",
-            "write_frac", "write_max", "write_eff",
+            "write_frac", "write_max", "write_eff", "write_smooth",
             "push_absorb", "e_cap", "excrete",
             "think_every", "noise", "lifespan", "age_rate",
-            "mut_rate", "mut_scale", "diff_min", "brain_cost",
+            "mut_rate", "mut_scale", "diff_min", "decay_min",
+            "sun_radius", "sun_speed", "sun_channels", "rate_min",
+            "brain_cost",
         ];
         let mut c = Self::default();
         let v: Vec<String> = args.collect();
@@ -977,10 +979,11 @@ impl Cfg {
             "fraser" => {
                 if f()? != 0.0 {
                     (self.absorb_ctl, self.crowd_share, self.sense_ch) = (1.0, 2, 1.0);
-                    (self.write_frac, self.write_max, self.write_eff) = (1.0, 0.2, 1.0);
+                    (self.write_frac, self.write_max, self.write_eff, self.write_smooth) = (1.0, 0.2, 1.0, 0.0);
                     (self.push_absorb, self.e_cap, self.excrete) = (1.0, 0.0, 0.0);
                     (self.think_every, self.noise, self.lifespan, self.age_rate) = (1, 0.0, 0, 0.003);
-                    (self.mut_rate, self.mut_scale, self.diff_min) = (0.2, 0.3, 0.001);
+                    (self.mut_rate, self.mut_scale, self.diff_min, self.decay_min) = (0.2, 0.3, 0.001, 0.001);
+                    (self.sun_radius, self.sun_speed, self.sun_channels, self.rate_min) = (0.55, 0.0004, 8, 0.0);
                     // Audit 2026-12-12: heritable physics ("randomly evolved per particle"),
                     // brains that can grow layers, and no brain cost (it prunes brains). Only
                     // where earlier flags left the defaults, so explicit values win.
@@ -1311,6 +1314,15 @@ impl Cfg {
         if self.ladder != 1.0 && self.wrap != 0.0 {
             w.push(format!("--ladder {:.1} with --wrap 1 lets Strip-1 cells spill directly into the hardest strip across the wrap seam; use --wrap 0", self.ladder));
         }
+        if self.n_src > 0 && self.sun_radius < 0.35 {
+            w.push(format!("small localized Gaussian spotlights (--sun-radius {:.2} < 0.35) dictate 1x geometry and herd cells into circular spotlight clouds; use --sun-radius >= 0.35", self.sun_radius));
+        }
+        if self.n_src > 0 && self.sun_speed * (self.res as f32) > 0.45 {
+            w.push(format!("racing suns (--sun-speed {:.5} * --res {} = {:.2} px/tick > 0.45) move faster than cells and smear colonies into trailing wakes; keep sun_speed * res <= 0.45", self.sun_speed, self.res, self.sun_speed * (self.res as f32)));
+        }
+        if self.decay_min > 0.005 {
+            w.push(format!("short-range-only field decay (--decay-min {:.4} > 0.005) caps diffusion length L <= ~7 px, making Fraser-scale R=25-40 px halos mathematically impossible; keep --decay-min <= 0.005", self.decay_min));
+        }
         if self.n_src > 0 && self.sun_elong >= 2.0 && self.sun_speed <= 0.0005 && self.sun_jump == 0 {
             w.push(format!("slow elongated suns (--sun-elong {:.2}, --sun-speed {:.5}, --sun-jump 0) impersonate oval membrane-rimmed cells; check on-sun% or use round/moving/jumping suns", self.sun_elong, self.sun_speed));
         }
@@ -1460,11 +1472,21 @@ impl Cfg {
         ban_f(&mut v, "push-free", self.push_free, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-basin", self.push_basin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-signed", self.push_signed, "non-Fraser signed push");
+        ban_f(&mut v, "push-soft", self.push_soft, "removes 5x weak-channel gain and crushes cell-written push");
+        ban_f(&mut v, "push-grad", self.push_grad, "divides push by (val + floor), crushing weak cell-written gradients quadratically");
         ban_f(&mut v, "gate-softmax", self.gate_softmax, "non-Fraser 1-hot gate softmax (blinds 31/32 channels)");
+        ban_f(&mut v, "gate-cost", self.gate_cost, "pays cells to close gates on cell-written channels, blinding them to morphogens");
         ban_f(&mut v, "gate-after", self.gate_after, "non-Fraser gate-after");
         ban_f(&mut v, "gate-static", self.gate_static, "non-Fraser static gate ablation");
         ban_u(&mut v, "absorb-r", self.absorb_r, "non-Fraser multi-cell absorption radius");
-        // Non-Fraser chemistry, waste & metabolism crutches (1st-law --conserve, --gate-budget/--gate-cost, --write-smooth, --res-layers allowed)
+        ban_f(&mut v, "sense-self", self.sense_self, "overwrites 32/64 gradient inputs with hardcoded static evc cheat-sheet");
+        ban_f(&mut v, "sense-inv", self.sense_inv, "collapses 2D (gx, gy) into 1D dot(grad, v_hat), blinding stationary cells");
+        if self.rate_min >= 0.99 {
+            v.push(format!("--rate-min {} (disables all 32 heritable absorption-rate genes; use < 0.99, e.g. 0.0)", self.rate_min));
+        }
+        ban_f(&mut v, "write-smooth", self.write_smooth, "non-Fraser smooth write gate override (Fraser uses binary write gate)");
+        ban_f(&mut v, "res-layers", self.res_layers, "non-Fraser residual layer shortcut");
+        // Non-Fraser chemistry, waste & metabolism crutches (pure 1st-law --conserve, --gate-budget, --mut-drake allowed)
         ban_u(&mut v, "waste-mode", self.waste_mode, "non-Fraser waste routing");
         ban_f(&mut v, "excrete", self.excrete, "non-Fraser passive excretion (use 1st-law --conserve 1)");
         ban_f(&mut v, "corpse", self.corpse, "non-Fraser extra corpse bonus");
@@ -1518,6 +1540,31 @@ impl Cfg {
         ban_f(&mut v, "sun-diff", self.sun_diff, "non-Fraser sun diffusion override");
         ban_f(&mut v, "sun-decay", self.sun_decay, "non-Fraser sun decay override");
         if (self.sun_elong - 1.0).abs() > 1e-4 { v.push(format!("--sun-elong {} (non-Fraser elongated suns)", self.sun_elong)); }
+        if self.n_src > 0 && self.sun_radius < 0.35 {
+            v.push(format!(
+                "--sun-radius {} (small localized Gaussian spotlights < 0.35 dictate 1x geometry and herd cells into circular spotlight clouds; require --sun-radius >= 0.35)",
+                self.sun_radius
+            ));
+        }
+        let sun_px_per_tick = self.sun_speed * (self.res as f32);
+        if self.n_src > 0 && sun_px_per_tick > 0.45 {
+            v.push(format!(
+                "--sun-speed {} at --res {} ({:.3} px/tick > 0.45: suns move faster than cells and smear colonies into trailing wakes; require sun_speed * res <= 0.45)",
+                self.sun_speed, self.res, sun_px_per_tick
+            ));
+        }
+        if self.sun_channels > 12 {
+            v.push(format!(
+                "--sun-channels {} (> 12 sun channels crowds out the 32-channel cell-morphogen substrate; require --sun-channels <= 12)",
+                self.sun_channels
+            ));
+        }
+        if self.decay_min > 0.005 {
+            v.push(format!(
+                "--decay-min {} (> 0.005 caps diffusion length L <= ~7 px, making Fraser-scale R=25-40 px halos mathematically impossible; require --decay-min <= 0.005)",
+                self.decay_min
+            ));
+        }
         ban_f(&mut v, "cull", self.cull, "non-Fraser random extrinsic cull");
         v
     }
@@ -5109,6 +5156,9 @@ mod shader_variants {
             (&["--predation", "0.5", "--pain", "1", "--nn-motor-body", "0"], "nn-motor-body"),
             (&["--xavier-init", "1", "--absorb-ctl", "1", "--gate-softmax", "1.0"], "starvation"),
             (&["--absorb-max", "0.4"], "silently clipped to 0.25"),
+            (&["--n-src", "8", "--sun-radius", "0.15"], "circular spotlight clouds"),
+            (&["--n-src", "8", "--sun-speed", "0.0025", "--res", "576"], "trailing wakes"),
+            (&["--decay-min", "0.012"], "R=25-40 px halos"),
         ];
         for (args, needle) in cases {
             let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
@@ -5123,35 +5173,55 @@ mod shader_variants {
 
     #[test]
     fn strict_fraser_enforces_minimal_core() {
+        // Bare --fraser 1 --strict-energy 1 --strict-fraser 1 with no extra flags must pass cleanly.
+        let bare = Cfg::parse([
+            "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
+        ].into_iter().map(String::from)).unwrap();
+        assert!(bare.fraser_violations().is_empty(), "unexpected violations on bare --fraser 1: {:?}", bare.fraser_violations());
+
+        // Full clean Fraser config must have zero violations AND zero known_traps warnings.
         let ok = Cfg::parse([
             "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
             "--diff-max", "0.08", "--fade-once", "1", "--age-rate", "0.004", "--age-death", "0.05",
-            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "16", "--n-src", "24",
+            "--mut-rate", "0.04", "--mut-scale", "0.18", "--sun-channels", "8", "--n-src", "24",
             "--sense-mut", "0.7", "--aim-gain", "6.0",
-            "--conserve", "1", "--res-layers", "1", "--gate-cost", "0.0004",
-            "--sense-inv", "12.0", "--input-noise", "0.1", "--push-soft", "1", "--mut-drake", "120.0",
-            "--write-smooth", "1",
+            "--conserve", "1", "--input-noise", "0.1", "--mut-drake", "120.0",
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
 
-        let banned: &[&[&str]] = &[
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-softmax", "1.5"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--poison-leak", "0.14"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--steric", "0.1"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--nn-motor", "1.0"],
-            &["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--goldilocks", "0.5"],
+        let banned: &[(&[&str], &str)] = &[
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"], "--push-lin"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-softmax", "1.5"], "--gate-softmax"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"], "--corpse"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--poison-leak", "0.14"], "--poison-leak"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--steric", "0.1"], "--steric"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"], "--sun-base"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--nn-motor", "1.0"], "--nn-motor"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--goldilocks", "0.5"], "--goldilocks"),
+            // Spotlight herding, racing suns, sun-dominated spectrum, and short-range decay traps
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-radius", "0.15"], "--sun-radius"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-speed", "0.0025", "--res", "576"], "--sun-speed"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-channels", "20"], "--sun-channels"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--decay-min", "0.012"], "--decay-min"),
+            // Non-Fraser sensory, chemistry, push, write, and layer overrides
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sense-self", "1"], "--sense-self"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sense-inv", "3"], "--sense-inv"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--rate-min", "1"], "--rate-min"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-cost", "0.0004"], "--gate-cost"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-soft", "1"], "--push-soft"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-grad", "4"], "--push-grad"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"], "--write-smooth"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
         ];
-        for args in banned {
+        for (args, needle) in banned {
             let err = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap_err();
+            let msg = err.to_string();
             assert!(
-                err.to_string().contains("--strict-fraser 1 rejected"),
-                "expected strict-fraser error for {:?}, got: {}",
-                args, err
+                msg.contains("--strict-fraser 1 rejected") && msg.contains(needle),
+                "expected strict-fraser error containing {:?} for {:?}, got: {}",
+                needle, args, msg
             );
         }
     }
