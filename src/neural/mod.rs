@@ -985,6 +985,9 @@ impl Cfg {
                     (self.mut_rate, self.mut_scale, self.diff_min, self.decay_min) = (0.2, 0.3, 0.001, 0.001);
                     (self.sun_radius, self.sun_speed, self.sun_channels, self.rate_min) = (0.55, 0.0004, 8, 0.0);
                     if self.diff_multi == 0.0 && self.diff_max > 0.125 { self.diff_max = 0.12; }
+                    // Match Fraser's ~3.0 cells/px density by default (576^2 x 1M = 3.01 cells/px)
+                    // when the user left the global 1024^2 x 1M defaults untouched.
+                    if self.res == 1024 && self.n_max == 1_000_000 { self.res = 576; }
                     // Audit 2026-12-12: heritable physics ("randomly evolved per particle"),
                     // brains that can grow layers, and no brain cost (it prunes brains). Only
                     // where earlier flags left the defaults, so explicit values win.
@@ -1226,6 +1229,9 @@ impl Cfg {
         if self.xavier_init != 0.0 && self.gate_softmax > 0.0 && self.gate_softmax <= 4.0 {
             w.push(format!("--xavier-init 1 with --gate-softmax {:.2} flattens initial gates to ~{:.3}/ch (likely tick-0 starvation); use --xavier-init 0 for sharp 1-hot softmax or --gate-softmax >= 6", self.gate_softmax, self.gate_softmax / F as f32));
         }
+        if self.absorb_ctl != 0.0 && self.gate_budget > 0.0 && self.gate_budget <= 8.0 && self.upkeep >= 0.004 {
+            w.push(format!("--gate-budget {:.1} with --upkeep {:.4} scales 32 initial random gates down to ~{:.2}/ch (likely tick-0 starvation); use --gate-budget >= 12..14 or lower --upkeep <= 0.0035", self.gate_budget, self.upkeep, self.gate_budget / F as f32));
+        }
         if self.n_src == 0 && self.sun_base == 0.0 {
             w.push("--n-src 0 with --sun-base 0 injects zero sunlight energy (guaranteed heat death); set --n-src > 0 or --sun-base > 0".into());
         }
@@ -1302,6 +1308,12 @@ impl Cfg {
         }
         if self.n_src == 0 && self.sun_channels >= 16 && self.res > 0 && (self.n_max as f32) / ((self.res * self.res) as f32) >= 0.85 {
             w.push(format!("high slot density ({:.2} cells/px = {}/{}^2) under broad-spectrum radiation shielding (--sun-channels {}) jams hollow cellular foam wall-to-wall into speckle; keep 0.45..0.68 cells/px", (self.n_max as f32) / ((self.res * self.res) as f32), self.n_max, self.res, self.sun_channels));
+        }
+        if self.push_absorb != 0.0 && self.field_force == 0.0 && self.n_src > 0 && self.res > 0 {
+            let dens = (self.n_max as f32) / ((self.res * self.res) as f32);
+            if dens < 1.8 {
+                w.push(format!("sparse Fraser density ({:.2} cells/px = {}/{}^2 < 1.8); Fraser worlds need ~2.5-3.0 cells/px (e.g. 576^2 x 1M, 384^2 x 440k, or 320^2 x 300k) so crowding and clearing halos work", dens, self.n_max, self.res));
+            }
         }
         if self.e_cap != 0.0 && (self.move_gain >= 0.30 || self.max_speed >= 2.5) && self.write_max > 0.0 {
             w.push(format!("fast kinematics (--move-gain {:.2} --max-speed {:.2}) with --e-cap 1 makes cells outrun their own morphogen basins and drives writers to ~0%; use --e-cap 0 and calmer --move-gain 0.12..0.22 --max-speed 0.5..1.0", self.move_gain, self.max_speed));
@@ -1575,6 +1587,15 @@ impl Cfg {
                 "--decay-min {} (> 0.005 caps diffusion length L <= ~7 px, making Fraser-scale R=25-40 px halos mathematically impossible; require --decay-min <= 0.005)",
                 self.decay_min
             ));
+        }
+        if self.res > 0 {
+            let dens = (self.n_max as f32) / ((self.res * self.res) as f32);
+            if dens < 1.5 {
+                v.push(format!(
+                    "--particles {} at --res {} ({:.2} cells/px < 1.5: too sparse for Fraser cellular density; match ~2.5-3.0 cells/px, e.g. 576^2 x 1M, 384^2 x 440k, or 320^2 x 300k)",
+                    self.n_max, self.res, dens
+                ));
+            }
         }
         ban_f(&mut v, "cull", self.cull, "non-Fraser random extrinsic cull");
         v
@@ -5211,6 +5232,8 @@ mod shader_variants {
             (&["--diff-multi", "1", "--field-substeps", "0", "--diff-max", "0.8"], "clamps all diffusion to 0.15"),
             (&["--conserve", "2", "--waste-mode", "1"], "silently overridden by --waste-mode"),
             (&["--conserve", "2", "--ev-norm", "0"], "all-positive evc"),
+            (&["--fraser", "1", "--res", "1024", "--particles", "400000"], "sparse Fraser density"),
+            (&["--fraser", "1", "--gate-budget", "6.0", "--upkeep", "0.006"], "scales 32 initial random gates"),
         ];
         for (args, needle) in cases {
             let cfg = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap();
@@ -5274,6 +5297,7 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--write-smooth", "1"], "--write-smooth"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "3"], "--conserve"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res", "1024", "--particles", "400000"], "cells/px"),
         ];
         for (args, needle) in banned {
             let err = Cfg::parse(args.iter().map(|s| s.to_string())).unwrap_err();
