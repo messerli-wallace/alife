@@ -278,6 +278,10 @@ override FREEZE_ALL: bool = false;
 override FREEZE_HALF: bool = false;
 override ASSAY_BASE: u32 = 0u;
 override ASSAY_ROTATION: u32 = 0u;
+// --assay-arms 1 (decisions output-freeze dissection): arms 3-6 hold one output group at its
+// age-3 value while the rest of the net keeps running (3 split/share, 4 write gate/amount,
+// 5 aim, 6 absorb gates); arm 7 stays the intact control. 0 keeps arms 3-7 as controls.
+override ASSAY_ARMS: u32 = 0u;
 override TEST_DECISIONS: bool = false;
 override TEST_FEEDBACK: bool = false;
 var<workgroup> assay_arm: u32;
@@ -1532,6 +1536,8 @@ override ABS_BIAS_ZERO: bool = false;
 override SENSE_INV: f32 = 0.0;
 // --input-noise N (default 1.0): scale of s_x[97] white noise (0.0 feeds own speed cleanly).
 override INPUT_NOISE: f32 = 1.0;
+// --sense-self S (>0): under --sense-inv, feed own chemistry tanh(S * evc) on the magnitude slot
+override SENSE_SELF: f32 = 0.0;
 // --push-soft 1: remove the 5x tanh saturation cliff in PUSH_ABSORB and bound pv with tanh(pv)
 // so NN absorption gates keep full [0, 1] steering authority inside bright fields.
 override PUSH_SOFT: bool = false;
@@ -2202,12 +2208,14 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // Strong cooperative Goldilocks digestion bonus: solitary non-writers digest poorly (0.25x),
     // concrete Goldilocks bodies & membranes digest up to 2.5x -> evolution strongly selects for active morphogen writing!
     if (gain > 0.0) { gain *= 0.25 + 2.25 * g_match; }
-    // --conserve: digestion can't beat what was taken; whatever isn't digested goes back to the field as waste.
-    if (CONSERVE && gain > 0.0) {
-      gain = min(gain, take_sum);
-      cons_loss = max(take_sum - gain, 0.0);
-    }
     workgroupBarrier();
+  }
+  // --conserve: digestion can't beat what was taken; whatever isn't digested goes back to the field as waste.
+  // This applies without --goldilocks too: under --ev-norm 1 a cell's per-channel evc can exceed 1, so
+  // tot.z can exceed take_sum and would otherwise create energy from nothing.
+  if (CONSERVE && gain > 0.0) {
+    gain = min(gain, take_sum);
+    cons_loss = max(take_sum - gain, 0.0);
   }
   var bal_lost = 0.0;
   if (BALANCE > 0.0) {
@@ -2317,6 +2325,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     hp = vec2f(-hd.y, hd.x);
   }
   if (think) {
+    let hold_split = TEST_DECISIONS && ASSAY_ARMS == 1u && arm == 3u && pt.age >= 4u;
+    let hold_write = TEST_DECISIONS && ASSAY_ARMS == 1u && arm == 4u && pt.age >= 4u;
+    let hold_aim = TEST_DECISIONS && ASSAY_ARMS == 1u && arm == 5u && pt.age >= 4u;
+    let hold_gates = TEST_DECISIONS && ASSAY_ARMS == 1u && arm == 6u && pt.age >= 4u;
     if ((SIGNED_SIG || SIG_WAVE > 0.0) && sig) {
       s_x[c] = tanh(sign(val) * log(1.0 + abs(val) / p.floor) * p.field_scale * 0.125);
     } else {
@@ -2328,7 +2340,13 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     } else if (SENSE_INV > 0.0) {
       let vl = length(pt.vel);
       let vh = select(vec2f(0.0), pt.vel / vl, vl > 1e-4);
-      s_x[32u + 2u * c] = tanh(length(rgd) * p.field_scale * SENSE_INV);
+      if (SENSE_SELF > 0.0) {
+        // Keep the gradient-magnitude slot's positive baseline (operating point) while modulating it
+        // by the cell's own chemistry: low on channels that poison it, high on channels that feed it.
+        s_x[32u + 2u * c] = 0.35 + 0.65 * (0.5 + 0.5 * tanh(evc * SENSE_SELF));
+      } else {
+        s_x[32u + 2u * c] = tanh(length(rgd) * p.field_scale * SENSE_INV);
+      }
       s_x[33u + 2u * c] = tanh(dot(rgd, vh) * p.field_scale * SENSE_INV);
     } else {
       s_x[32u + 2u * c] = tanh(rgd.x * p.field_scale * GRAD_GAIN);
@@ -2557,7 +2575,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     wgate = sigm(s_o[2]);
     wamt = sigm(s_o[3]);
-    act[i * ACT + 4u + c] = aim;
+    if (hold_aim) { aim = act[i * ACT + 4u + c]; } else { act[i * ACT + 4u + c] = aim; }
     // --plast: this think's reward = energy change since the cell's last think, against its own running average
     var rn = 0.0;
     var et = 0.0;
@@ -2595,10 +2613,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         for (var k = 0u; k < F; k++) { ms = max(ms, s_red[k].x); }
         var zs = exp(-ms);
         for (var k = 0u; k < F; k++) { zs += exp(s_red[k].x - ms); }
-        act[i * ACT + 36u + c] = min(1.0, GATE_SOFTMAX * exp(gq - ms) / zs);
+        if (!hold_gates) { act[i * ACT + 36u + c] = min(1.0, GATE_SOFTMAX * exp(gq - ms) / zs); }
         workgroupBarrier();
       } else {
-        act[i * ACT + 36u + c] = sigm(gq);
+        if (!hold_gates) { act[i * ACT + 36u + c] = sigm(gq); }
       }
     }
     // Colour mode 4: colour = behaviour (Fraser: "colour = behaviour"), from what the net does
@@ -2696,8 +2714,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     if (l == 0u) {
       var z_split = s_o[0];
       if (PLAST > 0.0 && !COOP) { z_split = plastic(i, 35u, z_split, rn, et); }
-      act[i * ACT + 0u] = sigm(z_split);            // split gate
-      act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
+      if (!hold_split) {
+        act[i * ACT + 0u] = sigm(z_split);            // split gate
+        act[i * ACT + 1u] = 0.1 + 0.8 * sigm(s_o[1]); // child's energy share
+      }
       if (PREDATION) {
         var zb = out_row(i, OFF_BITE, 1u, 0u);
         if (PLAST > 0.0 && !COOP) { zb = plastic(i, 34u, zb, rn, et); }
@@ -2711,8 +2731,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
         act[ms]      = select(tanh(zx), mot_x, COOP);
         act[ms + 1u] = select(tanh(zy), mot_y, COOP);
       }
-      act[i * ACT + 2u] = wgate;
-      act[i * ACT + 3u] = wamt;
+      if (!hold_write) {
+        act[i * ACT + 2u] = wgate;
+        act[i * ACT + 3u] = wamt;
+      }
       if (PLAST > 0.0) {
         let pb0 = pl(i, 108u);
         let rs = act[pb0 + 2u];
@@ -2784,6 +2806,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       } else {
         pt.colour = pack(mix(lc, wc, 0.35 + 0.5 * wgate) * bright);
       }
+    }
+    if (hold_write) {
+      // The act write above is lane 0 only; restore the held write gate/amount on every lane,
+      // since the write and waste blocks below read their per-lane wgate/wamt locals.
+      wgate = act[i * ACT + 2u];
+      wamt = act[i * ACT + 3u];
     }
   }
 

@@ -463,6 +463,9 @@ pub struct Cfg {
     pub decay_max: f32,
     pub assay: Assay,
     pub assay_rotation: u32,
+    /// 0: documented arms 0-2 + controls 3-7; 1: decisions output-freeze dissection
+    /// (3 split/share, 4 write gate/amount, 5 aim, 6 absorb gates, 7 control)
+    pub assay_arms: u32,
     pub assay_output: Option<String>,
     pub load: Option<String>,
     pub save: Option<String>,
@@ -563,6 +566,9 @@ pub struct Cfg {
     pub sense_inv: f32,
     /// --input-noise N (default 1.0): scale of s_x[97] white noise (0.0 feeds own speed cleanly)
     pub input_noise: f32,
+    /// --sense-self S (>0): under --sense-inv, feed own normalized chemistry evc * S (tanh) on the
+    /// gradient-magnitude input slot instead of the near-constant |rgd| magnitude
+    pub sense_self: f32,
     /// --push-soft 1: remove 5x saturation cliff in PUSH_ABSORB and bound pv with tanh(pv)
     pub push_soft: f32,
     /// --mut-drake N (>0): Drake's Law genome-size scaling for brain weights (mrate * min(1, N / active_params))
@@ -725,6 +731,7 @@ impl Default for Cfg {
             decay_max: 0.02,
             assay: Assay::Off,
             assay_rotation: 0,
+            assay_arms: 0,
             assay_output: None,
             load: None,
             save: None,
@@ -821,6 +828,7 @@ impl Default for Cfg {
             strict_fraser: false,
             sense_inv: 0.0,
             input_noise: 1.0,
+            sense_self: 0.0,
             push_soft: 0.0,
             mut_drake: 0.0,
             gate_cost: 0.0,
@@ -991,6 +999,7 @@ impl Cfg {
             "strict_fraser" => self.strict_fraser = u()? != 0,
             "sense_inv" => self.sense_inv = f()?.max(0.0),
             "input_noise" => self.input_noise = f()?.max(0.0),
+            "sense_self" => self.sense_self = f()?.max(0.0),
             "push_soft" => self.push_soft = f()?,
             "mut_drake" => self.mut_drake = f()?.max(0.0),
             "gate_cost" => self.gate_cost = f()?.max(0.0),
@@ -1138,6 +1147,7 @@ impl Cfg {
                 _ => bail!("expected --assay capture, decisions, feedback or sham"),
             },
             "assay_rotation" => self.assay_rotation = v.parse()?,
+            "assay_arms" => self.assay_arms = u()?,
             "assay_output" => self.assay_output = Some(v.to_owned()),
             "load" => self.load = Some(v.to_string()),
             "save" => self.save = Some(v.to_string()),
@@ -2077,6 +2087,7 @@ impl Engine {
             ("GRAD_GAIN", cfg.grad_gain as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
+            ("ASSAY_ARMS", cfg.assay_arms as f64),
             ("TEST_DECISIONS", (cfg.assay == Assay::Decisions) as u8 as f64),
             ("TEST_FEEDBACK", (cfg.assay == Assay::Feedback) as u8 as f64),
             ("FREE_OFF", free_off as f64),
@@ -2102,6 +2113,7 @@ impl Engine {
             ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
             ("SENSE_INV", cfg.sense_inv as f64),
             ("INPUT_NOISE", cfg.input_noise as f64),
+            ("SENSE_SELF", cfg.sense_self as f64),
             ("PUSH_SOFT", if cfg.push_soft != 0.0 { 1.0 } else { 0.0 }),
             ("MUT_DRAKE", cfg.mut_drake as f64),
             ("GATE_COST", cfg.gate_cost as f64),
@@ -3708,20 +3720,30 @@ impl Engine {
             let (mut gm, mut gsd, mut gf, mut nf, mut gp, mut np, mut gn) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
             for &s in &alive {
                 let a = &act[s * ACT + 36..s * ACT + 36 + F];
+                let raw_sum: f32 = a.iter().sum();
+                // Report the effective gate the shader actually uses: --gate-budget scales all gates
+                // down by min(1, budget / sum(raw gates)), then --passive-abs blends in its floor.
+                let scale = if self.cfg.gate_budget > 0.0 {
+                    (self.cfg.gate_budget / raw_sum.max(1e-6)).min(1.0)
+                } else {
+                    1.0
+                };
+                let eff = |v: f32| self.cfg.passive_abs + (1.0 - self.cfg.passive_abs) * v * scale;
                 let (mut m, mut m2, mut c) = (0f32, 0f32, 0f32);
                 for ch in 0..F {
                     let (ev, rate) = chem[s][ch];
                     if rate < 0.3 {
                         continue;
                     }
-                    m += a[ch];
-                    m2 += a[ch] * a[ch];
+                    let g = eff(a[ch]);
+                    m += g;
+                    m2 += g * g;
                     c += 1.0;
                     if ev > 0.0 {
-                        gf += a[ch];
+                        gf += g;
                         nf += 1.0;
                     } else {
-                        gp += a[ch];
+                        gp += g;
                         np += 1.0;
                     }
                 }

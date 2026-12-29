@@ -24,12 +24,21 @@ impl Assay {
                 "assay output and rotation require a trial"
             );
             ensure!(
+                cfg.assay_arms == 0,
+                "--assay-arms requires --assay decisions"
+            );
+            ensure!(
                 self != Self::Capture || cfg.save.is_some(),
                 "--assay capture requires --save"
             );
             return Ok(());
         }
         ensure!(cfg.assay_rotation < 8, "--assay-rotation must be 0..7");
+        ensure!(cfg.assay_arms <= 1, "--assay-arms must be 0 or 1");
+        ensure!(
+            cfg.assay_arms == 0 || self == Self::Decisions,
+            "--assay-arms requires --assay decisions"
+        );
         ensure!(
             cfg.load.is_some() && cfg.assay_output.is_some(),
             "trials require --load and --assay-output"
@@ -65,15 +74,26 @@ fn cohort(p: &Particle, slot: u32, rotation: u32) -> usize {
 
 const GROUPS: usize = 256 * 8;
 
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct Row {
+    living: u32,
+    originals: u32,
+    represented: u32,
+    /// Sum of living members' energy in millunits (fixed point; energy can be negative).
+    energy_milli: i64,
+    /// Sum of living members' ages in ticks.
+    age_sum: u64,
+}
+
 fn count(
     founders: &[Particle],
     labels: &[u32],
     particles: &[Particle],
     elapsed: u32,
     rotation: u32,
-) -> Result<Vec<[u32; 3]>> {
+) -> Result<Vec<Row>> {
     let mut seen = vec![false; founders.len()];
-    let mut counts = vec![[0; 3]; GROUPS];
+    let mut counts = vec![Row::default(); GROUPS];
     for (i, p) in particles.iter().enumerate().filter(|(_, p)| p.alive != 0) {
         let j = labels[i] as usize;
         ensure!(
@@ -87,9 +107,11 @@ fn count(
             "nonfinite particle at slot {i}"
         );
         let row = &mut counts[cohort(&founders[j], j as u32, rotation)];
-        row[0] += 1;
-        row[1] += u32::from(i == j && founders[j].age.checked_add(elapsed) == Some(p.age));
-        row[2] += u32::from(!seen[j]);
+        row.living += 1;
+        row.originals += u32::from(i == j && founders[j].age.checked_add(elapsed) == Some(p.age));
+        row.represented += u32::from(!seen[j]);
+        row.energy_milli += (f64::from(p.energy) * 1000.0).round() as i64;
+        row.age_sum += u64::from(p.age);
         seen[j] = true;
     }
     Ok(counts)
@@ -111,7 +133,10 @@ impl Trial {
             start: engine.tick,
             file: BufWriter::new(std::fs::File::create_new(path)?),
         };
-        writeln!(trial.file, "elapsed,tile,arm,living,originals,represented")?;
+        writeln!(
+            trial.file,
+            "elapsed,tile,arm,living,originals,represented,mean_energy,mean_age"
+        )?;
         trial.sample(engine)?;
         Ok(Some(trial))
     }
@@ -130,13 +155,24 @@ impl Trial {
             elapsed,
             engine.cfg.assay_rotation,
         )?;
-        for (i, [live, original, lines]) in counts.into_iter().enumerate() {
-            if live > 0 || i == 0 {
+        for (i, row) in counts.into_iter().enumerate() {
+            if row.living > 0 || i == 0 {
+                let live = row.living;
+                let (mean_energy, mean_age) = if live > 0 {
+                    (
+                        row.energy_milli as f64 / (1000.0 * f64::from(live)),
+                        row.age_sum as f64 / f64::from(live),
+                    )
+                } else {
+                    (0.0, 0.0)
+                };
                 writeln!(
                     self.file,
-                    "{elapsed},{},{},{live},{original},{lines}",
+                    "{elapsed},{},{},{live},{},{},{mean_energy:.4},{mean_age:.1}",
                     i / 8,
-                    i % 8
+                    i % 8,
+                    row.originals,
+                    row.represented
                 )?;
             }
         }
@@ -169,6 +205,16 @@ mod tests {
         cfg.assay = Assay::Decisions;
         cfg.spawn_n = 1;
         assert!(cfg.assay.validate(&cfg).is_err());
+        cfg.spawn_n = 0;
+        cfg.assay_arms = 1;
+        assert!(cfg.assay.validate(&cfg).is_ok());
+        cfg.assay_arms = 2;
+        assert!(cfg.assay.validate(&cfg).is_err());
+        cfg.assay_arms = 1;
+        cfg.assay = Assay::Off;
+        cfg.assay_output = None;
+        assert!(cfg.assay.validate(&cfg).is_err());
+        cfg.assay_arms = 0;
     }
 
     #[test]
@@ -185,22 +231,25 @@ mod tests {
         let p = Particle {
             alive: 1,
             age: 4,
+            energy: 1.5,
             pos: [-1., -1.],
             ..Default::default()
         };
         let child = Particle {
             age: 1,
+            energy: 0.5,
             pos: [1., 1.],
             ..p
         };
         let founders = [p, Particle::default()];
         let k = arm(0, 0);
         let rows = count(&founders, &[0, 0], &[Particle { age: 6, ..p }, child], 2, 0).unwrap();
-        assert_eq!(rows[k], [2, 1, 1]);
-        assert_eq!(
-            count(&founders, &[0, 0], &[child, child], 2, 0).unwrap()[k],
-            [2, 0, 1]
-        );
+        let row = rows[k];
+        assert_eq!((row.living, row.originals, row.represented), (2, 1, 1));
+        assert_eq!((row.energy_milli, row.age_sum), (2000, 7));
+        let twice = count(&founders, &[0, 0], &[child, child], 2, 0).unwrap()[k];
+        assert_eq!((twice.living, twice.originals, twice.represented), (2, 0, 1));
+        assert_eq!((twice.energy_milli, twice.age_sum), (1000, 2));
         assert!(count(&founders, &[0, 1], &[p, child], 2, 0).is_err());
     }
 }

@@ -24,11 +24,26 @@ Use `--mode decisions`, `--mode feedback` or `--mode sham` before the separator 
 | 2 | Stop thinking and retain cached actions | Disable reward updates and exploration |
 | 3–7 | Normal | Normal |
 
+### Output-freeze dissection (`--assay-arms 1`)
+
+For decisions only, `--assay-arms 1` repurposes arms 3–6 to hold one group of net outputs at its age-3 value while the rest of the net keeps running; arm 7 stays the intact control. Pass it to both the capture and the decision runs (same build/configuration).
+
+| Arm | Decisions with `--assay-arms 1` |
+|---|---|
+| 0–2 | As above |
+| 3 | Hold split gate and child energy share |
+| 4 | Hold write gate and write amount |
+| 5 | Hold the 32 aim logits |
+| 6 | Hold the 32 absorb gates |
+| 7 | Normal (control) |
+
+If an arm recovers the survival of arm 2, that output group is where the net's cost comes from. Cells born during the trial hold the outputs computed at their last think before age four; founders already at age four or older at capture hold their values from the capture tick. Arm 5 also holds the aim used to route metabolic waste and death spills (the same vector drives writes and waste in this engine), not only voluntary writes.
+
 Interventions start at age four. Existing learned biases remain subject to decay. Internal inputs stay live in the fixed-input group. When a child takes a slot, its first eligible reading replaces the previous occupant's. Trials turn off immigration and require merge, horizontal transfer and static gates to be disabled. Each rotation XORs a three-bit rotation number into the hashed founder slot. Every founder visits every arm exactly once.
 
 ## Read the results
 
-CSV rows give elapsed ticks, founder tile (16 × 16 grid in row-major order), arm, living family members including founders, surviving originals and represented founder lines. Missing groups at a recorded time have zero members. The first group is always recorded, even at extinction. An extinct population stays empty because trials have no arrivals.
+CSV rows give elapsed ticks, founder tile (16 × 16 grid in row-major order), arm, living family members including founders, surviving originals, represented founder lines, and the living members' mean energy and mean age. Missing groups at a recorded time have zero members. The first group is always recorded, even at extinction. An extinct population stays empty because trials have no arrivals.
 
 The runner pools endpoint counts over rotations and divides each arm by its pooled starting count. It reports percentage change against the mean of arms 3–7, or null if no controls remain. Check the absolute counts and control spread. A tiny surviving population can yield extreme relative changes. The eight assignments share a starting state and competing families interact. Repeat on independent worlds before generalizing.
 
