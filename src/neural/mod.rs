@@ -1319,8 +1319,8 @@ impl Cfg {
         if self.push_absorb != 0.0 && self.gate_softmax > 0.0 && self.field_force == 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
             w.push(format!("--push-absorb 1 with --gate-softmax {:.2} and --field-force 0 makes cells force-blind to all non-eaten cell-emitted channels (ag=0 except toxic poison-leak, driving self-pull < 0); use --push-absorb 0 --field-force 1.5..3.0 --field-force-val 1", self.gate_softmax));
         }
-        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share == 2 && self.ev_norm != 0 && self.steric == 0.0 && self.cohere == 0.0 {
-            w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels under --crowd-share 2 --ev-norm {} lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0 or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels, self.ev_norm));
+        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share == 2 && self.ev_norm != 0 && self.conserve == 0.0 && self.corpse == 0.0 && self.steric == 0.0 && self.cohere == 0.0 {
+            w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels and empty organic channels under --crowd-share 2 --ev-norm {} lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0, populated organic channels (--conserve 2/--corpse), or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels, self.ev_norm));
         }
         if self.n_src == 0 && self.sun_channels >= 16 && self.res > 0 && (self.n_max as f32) / ((self.res * self.res) as f32) >= 0.85 {
             w.push(format!("high slot density ({:.2} cells/px = {}/{}^2) under broad-spectrum radiation shielding (--sun-channels {}) jams hollow cellular foam wall-to-wall into speckle; keep 0.45..0.68 cells/px", (self.n_max as f32) / ((self.res * self.res) as f32), self.n_max, self.res, self.sun_channels));
@@ -1585,7 +1585,9 @@ impl Cfg {
         ban_f(&mut v, "flow-x", self.flow_x, "non-Fraser advection current");
         ban_f(&mut v, "flow-y", self.flow_y, "non-Fraser advection current");
         ban_f(&mut v, "drift", self.drift, "non-Fraser current drift");
-        ban_f(&mut v, "sun-base", self.sun_base, "non-Fraser uniform ambient drizzle (Fraser uses Gaussian sources)");
+        if self.sun_base > 0.05 || self.sun_base < 0.0 {
+            v.push(format!("--sun-base {} (outside [0, 0.05] gentle edge-to-edge ambient background range)", self.sun_base));
+        }
         ban_f(&mut v, "sun-diff", self.sun_diff, "non-Fraser sun diffusion override");
         ban_f(&mut v, "sun-decay", self.sun_decay, "non-Fraser sun decay override");
         if (self.sun_elong - 1.0).abs() > 1e-4 { v.push(format!("--sun-elong {} (non-Fraser elongated suns)", self.sun_elong)); }
@@ -5340,7 +5342,7 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"], "--corpse"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--poison-leak", "0.14"], "--poison-leak"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--steric", "0.1"], "--steric"),
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.018"], "--sun-base"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--sun-base", "0.08"], "--sun-base"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--nn-motor", "1.0"], "--nn-motor"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--goldilocks", "0.5"], "--goldilocks"),
             // Spotlight herding, wall-to-wall light, racing suns, sun-dominated spectrum, and short-range decay traps
