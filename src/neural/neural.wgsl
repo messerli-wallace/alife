@@ -235,6 +235,9 @@ override STORE_LEAK: f32 = 0.0;
 override STRICT_ENERGY: bool = false;
 override PUSH_GRAD: f32 = 0.0;
 override ABSORB_R: i32 = 0;
+// --absorb-smooth 1: strictly conservative 3x3 isotropic binomial (1/4, 1/8, 1/16) field-only demand + absorb
+// (zero head counts, exact mirror of smooth bilinear writes; eliminates the 1-pixel 1/N super-packing cliff).
+override ABSORB_SMOOTH: bool = false;
 override AIM_HARD: bool = false;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
@@ -1374,10 +1377,24 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     take *= ag_d;
   }
   if (FIELD_COMPETE && take > 1e-6) {
-    take = min(take, field[ci * F + c] * 0.25);
-    // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
-    // the share-out check passed, and every cell took a quarter of the square: energy from nothing). Identical when have <= 1.
-    atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take / max(field[ci * F + c], 1.0)));
+    if (ABSORB_SMOOTH) {
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          let wk = select(select(0.0625, 0.125, dx == 0 || dy == 0), 0.25, dx == 0 && dy == 0);
+          let q = cidx(gi.x + dx, gi.y + dy);
+          let hq = max(field[q * F + c], 0.0);
+          if (hq > 1e-9) {
+            let tk = min(take * wk, hq * 0.25);
+            atomicAdd(&delta[p.res * p.res * (F + 1u) + q * F + c], fx(tk / max(hq, 1.0)));
+          }
+        }
+      }
+    } else {
+      take = min(take, field[ci * F + c] * 0.25);
+      // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
+      // the share-out check passed, and every cell took a quarter of the square: energy from nothing). Identical when have <= 1.
+      atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take / max(field[ci * F + c], 1.0)));
+    }
   }
   // Merging: would-be receivers bid for their square too (after the donor keys).
   // The bid chance is heritable: MERGE_P * sigm(4 w - 2), w = genome half OFF_TRAIT+3 .y (0 at
@@ -1979,15 +1996,40 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // gated request was capped anyway, so the gate changed nothing and could not be selected).
     if (GATE_AFTER) { take = min(take0 / max(val, 1e-9) * kmean, ksum * 0.25 / max(hsum, 1.0)) * ag; }
   }
+  var smooth_done = false;
   if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
-    let have = field[ci * F + c];
-    take = min(take, have * 0.25);
-    let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX * max(have, 1.0);
-    take *= min(1.0, have * 0.5 / max(dem, 1e-9));
+    if (ABSORB_SMOOTH) {
+      var total_act = 0.0;
+      for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+          let wk = select(select(0.0625, 0.125, dx == 0 || dy == 0), 0.25, dx == 0 && dy == 0);
+          let q = cidx(gi.x + dx, gi.y + dy);
+          let hq = max(field[q * F + c], 0.0);
+          if (hq > 1e-9) {
+            let tk = min(take * wk, hq * 0.25);
+            let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + q * F + c])) * INV_FIX * max(hq, 1.0);
+            let act_k = tk * min(1.0, hq * 0.5 / max(dem, 1e-9));
+            if (act_k > 1e-7) {
+              safe_delta_add(q * F + c, fx(-act_k));
+              total_act += act_k;
+            }
+          }
+        }
+      }
+      take = total_act;
+      smooth_done = true;
+    } else {
+      let have = field[ci * F + c];
+      take = min(take, have * 0.25);
+      let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX * max(have, 1.0);
+      take *= min(1.0, have * 0.5 / max(dem, 1e-9));
+    }
   }
   var de = 0.0;
   if (take > 1e-6) {
-    if (ABSORB_R > 0 && ksum > 1e-9) {
+    if (smooth_done) {
+      // Strictly conserved across the 3x3 neighborhood above (<= 0.5 * field[q] per pixel).
+    } else if (ABSORB_R > 0 && ksum > 1e-9) {
       for (var dy = -ABSORB_R; dy <= ABSORB_R; dy++) {
         for (var dx = -ABSORB_R; dx <= ABSORB_R; dx++) {
           if (dx * dx + dy * dy > ABSORB_R * ABSORB_R + ABSORB_R) { continue; }
@@ -2078,7 +2120,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
   }
   if (PUSH_PROP > 0.0) {
-    let raw_g = vec2f(gx, gy) / (2.0 * rr);
+    // 8-point isotropic octagon gradient at evolvable sense range rr (eliminates 0/90-deg cross-stencil bias).
+    let r7 = rr * 0.70710678;
+    let d_pp = sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c);
+    let d_pm = sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c);
+    let raw_g = vec2f(gx + 0.70710678 * (d_pp + d_pm), gy + 0.70710678 * (d_pp - d_pm)) / (4.0 * rr);
     let gmag = length(raw_g);
     if (gmag > 1e-12) {
       var pfac = select(ag, 2.0 * ag_push - 1.0, PUSH_SIGNED);
