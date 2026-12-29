@@ -1264,14 +1264,15 @@ impl Cfg {
             w.push(format!("--aim-hard 1 with --signals {} and --write-all 0 zeroes aim on all signal channels (writes cost energy but deposit nothing, breaking catalysis/recoil)", self.signals));
         }
         let nfood = (F as u32).saturating_sub(self.signals.min(F as u32 - 2)) as i32;
+        let corpse_aim = self.corpse_ch == -2;
         let eff_corpse_ch = if self.corpse_ch >= 0 { self.corpse_ch } else { nfood - 1 };
-        if self.corpse > 0.0 && eff_corpse_ch >= nfood {
+        if self.corpse > 0.0 && !corpse_aim && eff_corpse_ch >= nfood {
             w.push(format!("--corpse-ch {} lands in a signal channel (>= {}), which can never be eaten or recycled (energy sink)", eff_corpse_ch, nfood));
         }
         if self.poop > 0.0 && self.dung_ch() >= nfood {
             w.push(format!("--poop-ch {} lands in a signal channel (>= {}), which can never be eaten or recycled (energy sink)", self.dung_ch(), nfood));
         }
-        if self.mineral_frac > 0.0 && self.corpse > 0.0 && eff_corpse_ch == self.min_ch() as i32 {
+        if self.mineral_frac > 0.0 && self.corpse > 0.0 && !corpse_aim && eff_corpse_ch == self.min_ch() as i32 {
             w.push(format!("--corpse-ch {} collides with the non-food mineral channel {} (set an explicit --corpse-ch < {})", eff_corpse_ch, self.min_ch(), self.min_ch()));
         }
         if self.mineral_frac > 0.0 && self.sun_channels > self.min_ch() {
@@ -1310,7 +1311,7 @@ impl Cfg {
             w.push(format!("--mut-drake {:.0} throttles multi-layer brain mutation ~30x slower than OFF_CHEM chemistry, freezing absorb gates at initial bias; use --mut-drake 0", self.mut_drake));
         }
         if self.push_soft != 0.0 {
-            w.push("--push-soft is deprecated and a no-op (Weber-Fechner PUSH_ABSORB is already smooth)".into());
+            w.push("--push-soft is deprecated and a no-op (amplitude-proportional PUSH_ABSORB is already smooth)".into());
         }
         if self.diff_multi != 0.0 && self.field_substeps >= 2 && self.diff_max >= 0.14 && self.field_force > 0.0 {
             w.push(format!("multi-substep diffusion (--diff-multi 1 --field-substeps {} --diff-max {:.2}) with --field-force {:.1} dilutes local morphogen peaks ~19x, turning hollow foam into speckle; prefer --diff-multi 0 --field-substeps 1 --diff-max 0.04..0.10", self.field_substeps, self.diff_max, self.field_force));
@@ -1357,8 +1358,8 @@ impl Cfg {
         if self.n_src > 0 {
             let one_sun = (std::f32::consts::PI * (1.517 * self.sun_radius).powi(2) / 4.0).min(0.99);
             let sun_cov = 1.0 - (1.0 - one_sun).powi(self.n_src as i32);
-            if sun_cov > 0.85 {
-                w.push(format!("wall-to-wall sunlight (--n-src {} x --sun-radius {:.2} covers ~{:.0}% of the map, on-sun ~99%) erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src for ~40-75% patchy coverage", self.n_src, self.sun_radius, sun_cov * 100.0));
+            if sun_cov > 0.96 {
+                w.push(format!("wall-to-wall sunlight (--n-src {} x --sun-radius {:.2} covers ~{:.0}% of the map, on-sun ~99%) erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src", self.n_src, self.sun_radius, sun_cov * 100.0));
             }
         }
         let sun_px_per_tick = 0.2 * self.sun_speed * (self.res as f32);
@@ -1535,7 +1536,9 @@ impl Cfg {
         if self.excrete != 0.0 && !(self.conserve >= 1.5 && self.excrete > 0.0 && self.excrete <= 0.35) {
             v.push(format!("--excrete {} (non-Fraser passive excretion; only allowed in (0, 0.35] as a dissipative 2nd-Law fraction under --conserve 2)", self.excrete));
         }
-        ban_f(&mut v, "corpse", self.corpse, "non-Fraser extra corpse bonus");
+        if self.corpse != 0.0 && !(self.corpse > 0.0 && self.corpse <= 1.0 && self.corpse_ch == -2) {
+            v.push(format!("--corpse {} --corpse-ch {} (hardcoded single-channel corpse; under --strict-fraser 1 only species-specific 1st-Law biomass --corpse (0..1] --corpse-ch -2 is allowed)", self.corpse, self.corpse_ch));
+        }
         ban_f(&mut v, "poop", self.poop, "non-Fraser poop gut");
         ban_f(&mut v, "balance", self.balance, "non-Fraser diet balance penalty");
         ban_f(&mut v, "recycle", self.recycle, "non-Fraser global pool recycling");
@@ -1595,9 +1598,9 @@ impl Cfg {
         if self.n_src > 0 {
             let one_sun = (std::f32::consts::PI * (1.517 * self.sun_radius).powi(2) / 4.0).min(0.99);
             let sun_cov = 1.0 - (1.0 - one_sun).powi(self.n_src as i32);
-            if sun_cov > 0.92 {
+            if sun_cov > 0.99 {
                 v.push(format!(
-                    "--n-src {} with --sun-radius {} covers ~{:.0}% of the map (> 92%: wall-to-wall uniform light erases dark space and flattens RNN gradients; reduce --sun-radius or --n-src for ~40-75% patchy coverage)",
+                    "--n-src {} with --sun-radius {} covers ~{:.1}% of the map (> 99%: wall-to-wall uniform light erases all gradients; reduce --sun-radius or --n-src)",
                     self.n_src, self.sun_radius, sun_cov * 100.0
                 ));
             }
@@ -2139,6 +2142,7 @@ impl Engine {
             ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
             ("CORPSE", cfg.corpse as f64),
             ("CORPSE_CH", (if cfg.corpse_ch >= 0 { cfg.corpse_ch as usize } else { F - (cfg.signals as usize).min(F - 2) - 1 }) as f64),
+            ("CORPSE_AIM", if cfg.corpse_ch == -2 { 1.0 } else { 0.0 }),
             ("BITE_TAX", cfg.bite_tax as f64),
             ("FOCUS", cfg.focus as f64),
             ("FOCUS_REF", cfg.focus_ref as f64),
@@ -3474,6 +3478,10 @@ impl Engine {
                 ev.iter_mut().for_each(|x| *x = (*x - mean) / mx);
             } else if evn == 3 {
                 let s_lim = F - self.cfg.signals as usize;
+                let dz = 0.20f32;
+                for x in ev[..s_lim].iter_mut() {
+                    if x.abs() <= dz { *x = 0.0; } else { *x = x.signum() * (x.abs() - dz) / (1.0 - dz); }
+                }
                 let psum: f32 = ev[..s_lim].iter().map(|x| x.max(0.0)).sum();
                 let psum2: f32 = ev[..s_lim].iter().map(|x| x.max(0.0).powi(2)).sum();
                 let nsum: f32 = ev[..s_lim].iter().map(|x| (-x).max(0.0)).sum();
@@ -3708,6 +3716,10 @@ impl Engine {
                     }
                 } else if evn == 3 {
                     let s_lim = F - self.cfg.signals as usize;
+                    let dz = 0.20f32;
+                    for x in e[..s_lim].iter_mut() {
+                        if x.0.abs() <= dz { x.0 = 0.0; } else { x.0 = x.0.signum() * (x.0.abs() - dz) / (1.0 - dz); }
+                    }
                     let psum: f32 = e[..s_lim].iter().map(|x| x.0.max(0.0)).sum();
                     let psum2: f32 = e[..s_lim].iter().map(|x| x.0.max(0.0).powi(2)).sum();
                     let nsum: f32 = e[..s_lim].iter().map(|x| (-x.0).max(0.0)).sum();
@@ -5314,7 +5326,8 @@ mod shader_variants {
             "--mut-rate", "0.015", "--mut-scale", "0.25", "--mut-drake", "0",
             "--sun-channels", "8", "--n-src", "8", "--sun-radius", "0.24", "--sun-speed", "0.002",
             "--sense-mut", "0.7", "--aim-gain", "8.0", "--ev-norm", "3",
-            "--conserve", "2", "--excrete", "0.15", "--push-scale", "10.0", "--floor", "0.002",
+            "--conserve", "2", "--excrete", "0.15", "--corpse", "0.25", "--corpse-ch", "-2",
+            "--wrap", "1", "--push-scale", "20.0", "--floor", "0.002",
             "--input-noise", "0.05",
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
