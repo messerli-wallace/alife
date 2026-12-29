@@ -359,8 +359,8 @@ pub struct Cfg {
     pub push_grad: f32,
     /// absorb from a disc of this radius (grid squares) instead of the own square; 0 = off
     pub absorb_r: u32,
-    /// 1 = strictly conservative 3x3 isotropic binomial field-only demand + absorb (zero head counts)
-    pub absorb_smooth: f32,
+    /// 1 = 3x3, 2 = 5x5 strictly conservative isotropic binomial field-only demand + absorb (zero head counts)
+    pub absorb_smooth: u32,
     /// emit/write into one channel only (argmax of the aim logits)
     pub aim_hard: f32,
     /// ageing fade on outputs only, not compounded through hidden layers
@@ -668,7 +668,7 @@ impl Default for Cfg {
             store_leak: 0.0,
             push_grad: 0.0,
             absorb_r: 0,
-            absorb_smooth: 0.0,
+            absorb_smooth: 0,
             aim_hard: 0.0,
             fade_once: 0.0,
             gate_budget: 0.0,
@@ -1086,7 +1086,7 @@ impl Cfg {
             "store_leak" => self.store_leak = f()?,
             "push_grad" => self.push_grad = f()?,
             "absorb_r" => self.absorb_r = f()? as u32,
-            "absorb_smooth" => self.absorb_smooth = f()?,
+            "absorb_smooth" => self.absorb_smooth = (f()? as u32).min(2),
             "aim_hard" => self.aim_hard = f()?,
             "fade_once" => self.fade_once = f()?,
             "gate_budget" => self.gate_budget = f()?,
@@ -1438,8 +1438,8 @@ impl Cfg {
         if self.push_signed != 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
             w.push("--push-signed 1 only affects --push-free/--push-prop/--push-lin and is ignored in default push mode".into());
         }
-        if self.push_r > 1.0 && self.push_free == 0.0 {
-            w.push(format!("--push-r {:.1} only affects --push-free > 0 and is silently ignored otherwise", self.push_r));
+        if self.push_r > 1.0 && self.push_free == 0.0 && self.push_prop == 0.0 {
+            w.push(format!("--push-r {:.1} only affects --push-free > 0 or --push-prop > 0 and is silently ignored otherwise", self.push_r));
         }
         if self.predation == 0.0 && (self.kin_bite > 0.0 || self.bite_ahead > 0.0 || self.bite_tax > 0.0 || self.pain != 0.0) {
             w.push("--kin-bite/--bite-ahead/--bite-tax/--pain have no effect when --predation 0".into());
@@ -2188,7 +2188,7 @@ impl Engine {
             ("STORE_LEAK", cfg.store_leak as f64),
             ("PUSH_GRAD", cfg.push_grad as f64),
             ("ABSORB_R", cfg.absorb_r as f64),
-            ("ABSORB_SMOOTH", if cfg.absorb_smooth != 0.0 { 1.0 } else { 0.0 }),
+            ("ABSORB_SMOOTH", cfg.absorb_smooth as f64),
             ("AIM_HARD", if cfg.aim_hard != 0.0 { 1.0 } else { 0.0 }),
             ("FADE_ONCE", if cfg.fade_once != 0.0 { 1.0 } else { 0.0 }),
             ("GATE_BUDGET", cfg.gate_budget as f64),

@@ -235,9 +235,9 @@ override STORE_LEAK: f32 = 0.0;
 override STRICT_ENERGY: bool = false;
 override PUSH_GRAD: f32 = 0.0;
 override ABSORB_R: i32 = 0;
-// --absorb-smooth 1: strictly conservative 3x3 isotropic binomial (1/4, 1/8, 1/16) field-only demand + absorb
+// --absorb-smooth 1|2: strictly conservative 3x3 (1) or 5x5 (2) isotropic binomial field-only demand + absorb
 // (zero head counts, exact mirror of smooth bilinear writes; eliminates the 1-pixel 1/N super-packing cliff).
-override ABSORB_SMOOTH: bool = false;
+override ABSORB_SMOOTH: u32 = 0u;
 override AIM_HARD: bool = false;
 override STERIC: f32 = 0.0;
 override STERIC_R: i32 = 1;
@@ -1377,10 +1377,24 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     take *= ag_d;
   }
   if (FIELD_COMPETE && take > 1e-6) {
-    if (ABSORB_SMOOTH) {
+    if (ABSORB_SMOOTH == 1u) {
       for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
           let wk = select(select(0.0625, 0.125, dx == 0 || dy == 0), 0.25, dx == 0 && dy == 0);
+          let q = cidx(gi.x + dx, gi.y + dy);
+          let hq = max(field[q * F + c], 0.0);
+          if (hq > 1e-9) {
+            let tk = min(take * wk, hq * 0.25);
+            atomicAdd(&delta[p.res * p.res * (F + 1u) + q * F + c], fx(tk / max(hq, 1.0)));
+          }
+        }
+      }
+    } else if (ABSORB_SMOOTH >= 2u) {
+      for (var dy = -2; dy <= 2; dy++) {
+        let wy = select(select(0.0625, 0.25, abs(dy) == 1), 0.375, dy == 0);
+        for (var dx = -2; dx <= 2; dx++) {
+          let wx = select(select(0.0625, 0.25, abs(dx) == 1), 0.375, dx == 0);
+          let wk = wx * wy;
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
@@ -1998,11 +2012,33 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   }
   var smooth_done = false;
   if (FIELD_COMPETE && take > 1e-6 && ABSORB_R == 0) {
-    if (ABSORB_SMOOTH) {
+    if (ABSORB_SMOOTH == 1u) {
       var total_act = 0.0;
       for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
           let wk = select(select(0.0625, 0.125, dx == 0 || dy == 0), 0.25, dx == 0 && dy == 0);
+          let q = cidx(gi.x + dx, gi.y + dy);
+          let hq = max(field[q * F + c], 0.0);
+          if (hq > 1e-9) {
+            let tk = min(take * wk, hq * 0.25);
+            let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + q * F + c])) * INV_FIX * max(hq, 1.0);
+            let act_k = tk * min(1.0, hq * 0.5 / max(dem, 1e-9));
+            if (act_k > 1e-7) {
+              safe_delta_add(q * F + c, fx(-act_k));
+              total_act += act_k;
+            }
+          }
+        }
+      }
+      take = total_act;
+      smooth_done = true;
+    } else if (ABSORB_SMOOTH >= 2u) {
+      var total_act = 0.0;
+      for (var dy = -2; dy <= 2; dy++) {
+        let wy = select(select(0.0625, 0.25, abs(dy) == 1), 0.375, dy == 0);
+        for (var dx = -2; dx <= 2; dx++) {
+          let wx = select(select(0.0625, 0.25, abs(dx) == 1), 0.375, dx == 0);
+          let wk = wx * wy;
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
@@ -2120,11 +2156,25 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
   }
   if (PUSH_PROP > 0.0) {
-    // 8-point isotropic octagon gradient at evolvable sense range rr (eliminates 0/90-deg cross-stencil bias).
-    let r7 = rr * 0.70710678;
-    let d_pp = sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c);
-    let d_pm = sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c);
-    let raw_g = vec2f(gx + 0.70710678 * (d_pp + d_pm), gy + 0.70710678 * (d_pp - d_pm)) / (4.0 * rr);
+    // 8-point isotropic octagon gradient (eliminates 0/90-deg cross-stencil bias).
+    // When PUSH_R > 0 (default 1.0): true physical local body gradient ∇F(g) at radius PUSH_R so
+    // dense cores can focus down to <1.5 px knots instead of being blurred by wide sense range rr;
+    // when PUSH_R <= 0: samples at the cell's evolvable sense range rr.
+    var raw_g: vec2f;
+    if (PUSH_R > 0.0) {
+      let r = PUSH_R;
+      let r7 = r * 0.70710678;
+      let d_x = sample(g + vec2f(r, 0.0), c) - sample(g - vec2f(r, 0.0), c);
+      let d_y = sample(g + vec2f(0.0, r), c) - sample(g - vec2f(0.0, r), c);
+      let d_pp = sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c);
+      let d_pm = sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c);
+      raw_g = vec2f(d_x + 0.70710678 * (d_pp + d_pm), d_y + 0.70710678 * (d_pp - d_pm)) / (4.0 * r);
+    } else {
+      let r7 = rr * 0.70710678;
+      let d_pp = sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c);
+      let d_pm = sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c);
+      raw_g = vec2f(gx + 0.70710678 * (d_pp + d_pm), gy + 0.70710678 * (d_pp - d_pm)) / (4.0 * rr);
+    }
     let gmag = length(raw_g);
     if (gmag > 1e-12) {
       var pfac = select(ag, 2.0 * ag_push - 1.0, PUSH_SIGNED);
