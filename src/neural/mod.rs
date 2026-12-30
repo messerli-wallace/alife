@@ -842,7 +842,7 @@ impl Default for Cfg {
 impl Cfg {
     fn fraser_modes(&self) -> bool {
         self.colour_mode == 0 && self.brain_layers == 3 && self.push_mode == 0
-            && self.crowd_share == 2 && self.waste_mode == 0 && self.think_every == 1
+            && (self.crowd_share == 2 || self.crowd_share == 3) && self.waste_mode == 0 && self.think_every == 1
     }
 
     fn fraser_defaults(&self) -> bool {
@@ -1225,9 +1225,9 @@ impl Cfg {
         let mut w = Vec::new();
         // Conservation / energy-accounting exploits
         if self.crowd_share == 0 {
-            w.push("--crowd-share 0 lets overlapping cells each take 25% of the same grid square (free-energy exploit); use --crowd-share 2".into());
-        } else if (self.conserve != 0.0 || self.recycle > 0.0) && (self.crowd_share != 2 || self.strict_energy == 0) {
-            w.push("energy conservation (--conserve/--recycle) without --crowd-share 2 --strict-energy 1 leaks free energy via overdraw and poison debt".into());
+            w.push("--crowd-share 0 lets overlapping cells each take 25% of the same grid square (free-energy exploit); use --crowd-share 2 (half-field quota) or 3 (mass-action full-field quota)".into());
+        } else if (self.conserve != 0.0 || self.recycle > 0.0) && (self.crowd_share < 2 || self.strict_energy == 0) {
+            w.push("energy conservation (--conserve/--recycle) without --crowd-share 2/3 --strict-energy 1 leaks free energy via overdraw and poison debt".into());
         }
         // Ignition / starvation / impossible division traps
         if self.xavier_init != 0.0 && self.gate_softmax > 0.0 && self.gate_softmax <= 4.0 {
@@ -1323,7 +1323,7 @@ impl Cfg {
         if self.push_absorb != 0.0 && self.gate_softmax > 0.0 && self.field_force == 0.0 && self.push_free == 0.0 && self.push_prop == 0.0 && self.push_lin == 0.0 {
             w.push(format!("--push-absorb 1 with --gate-softmax {:.2} and --field-force 0 makes cells force-blind to all non-eaten cell-emitted channels (ag=0 except toxic poison-leak, driving self-pull < 0); use --push-absorb 0 --field-force 1.5..3.0 --field-force-val 1", self.gate_softmax));
         }
-        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share == 2 && self.ev_norm != 0 && self.conserve == 0.0 && self.corpse == 0.0 && self.steric == 0.0 && self.cohere == 0.0 {
+        if self.n_src == 0 && self.sun_base > 0.0 && self.sun_channels <= 8 && self.crowd_share >= 2 && self.ev_norm != 0 && self.conserve == 0.0 && self.corpse == 0.0 && self.steric == 0.0 && self.cohere == 0.0 {
             w.push(format!("uniform ambient light (--n-src 0) with only {} sun channels and empty organic channels under --crowd-share 2 --ev-norm {} lets solitary cells hide all negative evc in dark channels, making dispersal an unbeatable attractor (confetti); use --n-src > 0, populated organic channels (--conserve 2/--corpse), or broad-spectrum radiation shielding (--sun-channels 20..24 --poison-leak 0.10..0.14)", self.sun_channels, self.ev_norm));
         }
         if self.n_src == 0 && self.sun_channels >= 16 && self.res > 0 && (self.n_max as f32) / ((self.res * self.res) as f32) >= 0.85 {
@@ -1373,7 +1373,7 @@ impl Cfg {
                 }
             }
         }
-        if self.crowd_share == 2 && self.upkeep >= 0.006 {
+        if self.crowd_share >= 2 && self.upkeep >= 0.006 {
             let est_supply = if self.n_src == 0 {
                 self.sun_base * (self.sun_channels as f32)
             } else {
@@ -1513,7 +1513,7 @@ impl Cfg {
         }
         // Required Fraser core invariants
         if self.absorb_ctl != 1.0 { v.push(format!("--absorb-ctl {} (Fraser requires NN-gated absorption = 1)", self.absorb_ctl)); }
-        if self.crowd_share != 2 { v.push(format!("--crowd-share {} (requires strict field-only sharing = 2)", self.crowd_share)); }
+        if self.crowd_share != 2 && self.crowd_share != 3 { v.push(format!("--crowd-share {} (requires strict field-only sharing = 2 or mass-action full-field = 3)", self.crowd_share)); }
         if self.strict_energy != 1 { v.push("--strict-energy 0 (requires strict energy accounting = 1)".into()); }
         if self.sense_ch == 0.0 { v.push("--sense-ch 0 (Fraser requires per-channel evolved sense ranges = 1)".into()); }
         if self.push_absorb == 0.0 { v.push("--push-absorb 0 (Fraser drives motion from absorption = 1)".into()); }
@@ -2016,7 +2016,7 @@ impl Engine {
             genomes.push(storage_init(device, queue, &format!("genomes{b}"), &[], slots * gwl as u64 * 4));
         }
         // F channels + head count per cell; crowd_share 2 adds last tick's demand per channel
-        let extra = if cfg.crowd_share == 2 { F as u64 } else { 0 };
+        let extra = if cfg.crowd_share >= 2 { F as u64 } else { 0 };
         let channel_clear_bytes = cells * (F as u64 + 1 + extra) * 4;
         // predation: per square, the energy held there and the bite demand
         let extra = extra + if cfg.predation > 0.0 { 2 } else { 0 };
@@ -2171,7 +2171,7 @@ impl Engine {
             ("PREDATION", if cfg.predation > 0.0 { 1.0 } else { 0.0 }),
             ("BITE_MAX", cfg.predation as f64),
             ("BITE_EFF", cfg.bite_eff as f64),
-            ("PRED_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 })) as f64),
+            ("PRED_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share >= 2 { F as u64 } else { 0 })) as f64),
             ("HGT", if cfg.hgt > 0.0 { 1.0 } else { 0.0 }),
             ("HGT_P", cfg.hgt as f64),
             ("HGT_LEN", cfg.hgt_len.clamp(1, gwl as u32) as f64),
@@ -2325,7 +2325,7 @@ impl Engine {
             ("SHARE_EVO", if cfg.share_evo != 0 { 1.0 } else { 0.0 }),
             ("SHARE_BINS", cfg.share_bins as f64),
             ("SHARE_PIPE", if cfg.share_evo == 2 { 1.0 } else { 0.0 }),
-            ("SHARE_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share == 2 { F as u64 } else { 0 } + if cfg.predation > 0.0 { 2 } else { 0 } + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 })) as f64),
+            ("SHARE_OFF", (cfg.res as u64 * cfg.res as u64 * (F as u64 + 1 + if cfg.crowd_share >= 2 { F as u64 } else { 0 } + if cfg.predation > 0.0 { 2 } else { 0 } + if cfg.predation > 0.0 && cfg.kin_bite > 0.0 { 4 } else { 0 })) as f64),
             ("N_FOOD", (F as u32 - cfg.signals.min(F as u32 - 2)) as f64),
             ("MERGE_P", cfg.merge as f64),
             ("MRG_JOBS", mrg_jobs as f64),
@@ -2339,7 +2339,7 @@ impl Engine {
             ("UNITS_HI", cfg.units_hi as f64),
             ("DIV_REG", cfg.div_reg as f64),
             ("DIV_REG_W", cfg.div_reg_w as f64),
-            ("FIELD_COMPETE", if cfg.crowd_share == 2 { 1.0 } else { 0.0 }),
+            ("FIELD_COMPETE", if cfg.crowd_share >= 2 { 1.0 } else { 0.0 }),
         ];
         let mk = |entry: &str| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -2817,7 +2817,7 @@ impl Engine {
             order.encode(enc, &self.bind, &self.jobs, self.cfg.n_max);
         }
         {
-            if self.cfg.crowd_share == 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 || self.cfg.kin_share > 0.0 {
+            if self.cfg.crowd_share >= 2 || self.cfg.predation > 0.0 || self.cfg.hgt > 0.0 || self.cfg.merge > 0.0 || self.cfg.kin_share > 0.0 {
                 // field-only competition / predation: register this tick's demand before anyone absorbs
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("demand"), timestamp_writes: None });
                 self.dispatch_agents(&mut pass, &self.p_demand);
@@ -5411,6 +5411,16 @@ mod shader_variants {
         ].into_iter().map(String::from)).unwrap();
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
+
+        // Mass-action absorption (--crowd-share 3: full-field uptake quota, per-cell cap = field value)
+        // is admitted to strict-fraser alongside demand-proportional sharing 2 (admitted 2026-12-30).
+        let mut ma = ok.clone();
+        ma.crowd_share = 3;
+        assert!(ma.fraser_violations().is_empty(), "crowd-share 3 must be strict-legal: {:?}", ma.fraser_violations());
+        assert!(ma.known_traps().is_empty(), "crowd-share 3 must not warn: {:?}", ma.known_traps());
+        let mut bad_cs = ok.clone();
+        bad_cs.crowd_share = 4;
+        assert!(!bad_cs.fraser_violations().is_empty(), "crowd-share 4 must be rejected");
 
         // Fick membrane-permeability floor (--passive-abs) is admitted in [0, 0.20]: 0.05..0.10
         // must pass strict-fraser cleanly with no trap warnings (admitted 2026-12-30).

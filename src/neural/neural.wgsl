@@ -1374,7 +1374,11 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   }
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * 0.25);
+  // --crowd-share 3 (mass-action): each cell's uptake is limited by the local field's own value,
+  // not an arbitrary 25% per-cell cap or 50% shared quota; ration proportionally only if the
+  // square's whole field value is oversubscribed in one tick.
+  let qcap = select(0.25, 1.0, p.crowd_share == 3u);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) {
     var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
@@ -1409,7 +1413,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
-            let tk = min(take * wk, hq * 0.25);
+            let tk = min(take * wk, hq * qcap);
             atomicAdd(&delta[p.res * p.res * (F + 1u) + q * F + c], fx(tk / max(hq, 1.0)));
           }
         }
@@ -1423,13 +1427,13 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
-            let tk = min(take * wk, hq * 0.25);
+            let tk = min(take * wk, hq * qcap);
             atomicAdd(&delta[p.res * p.res * (F + 1u) + q * F + c], fx(tk / max(hq, 1.0)));
           }
         }
       }
     } else {
-      take = min(take, field[ci * F + c] * 0.25);
+      take = min(take, field[ci * F + c] * qcap);
       // Summed in units of max(have, 1) so a rich square can't overflow the i32 fixed-point sum (it wrapped negative,
       // the share-out check passed, and every cell took a quarter of the square: energy from nothing). Identical when have <= 1.
       atomicAdd(&delta[p.res * p.res * (F + 1u) + ci * F + c], fx(take / max(field[ci * F + c], 1.0)));
@@ -1778,7 +1782,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   let colour_mode = select(p.colour_mode, 0u, FRASER_MODES);
   let max_layers = select(p.max_layers, 3u, FRASER_MODES);
   let push_mode = select(p.push_mode, 0u, FRASER_MODES);
-  let crowd_share = select(p.crowd_share, 2u, FRASER_MODES);
+  let crowd_share = select(p.crowd_share, select(2u, 3u, p.crowd_share == 3u), FRASER_MODES);
+  // --crowd-share 3: mass-action uptake (per-cell cap = full local field, per-pixel quota = full field).
+  let qcap = select(0.25, 1.0, crowd_share == 3u);
+  let qfrac = select(0.5, 1.0, crowd_share == 3u);
   let waste_mode = select(p.waste_mode, 0u, FRASER_MODES);
   let item = live_slot(wid.y * nw.x + wid.x, l);
   if (item == 0u) { return; }
@@ -1987,7 +1994,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     workgroupBarrier();
   }
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * 0.25 / crowd);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
@@ -2045,9 +2052,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
-            let tk = min(take * wk, hq * 0.25);
+            let tk = min(take * wk, hq * qcap);
             let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + q * F + c])) * INV_FIX * max(hq, 1.0);
-            let act_k = tk * min(1.0, hq * 0.5 / max(dem, 1e-9));
+            let act_k = tk * min(1.0, hq * qfrac / max(dem, 1e-9));
             if (act_k > 1e-7) {
               safe_delta_add(q * F + c, fx(-act_k));
               total_act += act_k;
@@ -2067,9 +2074,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
           let q = cidx(gi.x + dx, gi.y + dy);
           let hq = max(field[q * F + c], 0.0);
           if (hq > 1e-9) {
-            let tk = min(take * wk, hq * 0.25);
+            let tk = min(take * wk, hq * qcap);
             let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + q * F + c])) * INV_FIX * max(hq, 1.0);
-            let act_k = tk * min(1.0, hq * 0.5 / max(dem, 1e-9));
+            let act_k = tk * min(1.0, hq * qfrac / max(dem, 1e-9));
             if (act_k > 1e-7) {
               safe_delta_add(q * F + c, fx(-act_k));
               total_act += act_k;
@@ -2081,9 +2088,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       smooth_done = true;
     } else {
       let have = field[ci * F + c];
-      take = min(take, have * 0.25);
+      take = min(take, have * qcap);
       let dem = f32(atomicLoad(&delta[p.res * p.res * (F + 1u) + ci * F + c])) * INV_FIX * max(have, 1.0);
-      take *= min(1.0, have * 0.5 / max(dem, 1e-9));
+      take *= min(1.0, have * qfrac / max(dem, 1e-9));
     }
   }
   var de = 0.0;
