@@ -125,6 +125,12 @@ override CAT_HALF: f32 = 0.05;
 // --catalyst-pool 1: pooled extracellular enzyme activity (sum of all enzyme channels at the cell's
 // location boosts every food channel, not only channels c % S == j).
 override CATALYST_POOL: bool = false;
+// --convert-rate R / --convert-src SRC / --convert-dst DST: enzyme-catalysed route SRC -> DST in the
+// field: q = min(R * E/(E + CAT_HALF) * SRC, SRC), SRC -= q, DST += q (exact transfer, energy conserved).
+// E is the sum of the S enzyme channels at that pixel. 0 = off.
+override CONVERT_RATE: f32 = 0.0;
+override CONVERT_SRC: u32 = 0u;
+override CONVERT_DST: u32 = 0u;
 // --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
 override SUN_ELONG: f32 = 1.0;
 override INHERIT: bool = false;
@@ -772,6 +778,17 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
     } else {
       if (RECYCLE && c < nfood) { rec.x -= max(-field_next[base + c], 0.0); }
       field_next[base + c] = max(field_next[base + c], 0.0);
+    }
+  }
+  // --convert: enzyme-catalysed SRC -> DST reaction at this pixel (single-thread per pixel path).
+  if (CONVERT_RATE > 0.0 && stride == 1u) {
+    var e = 0.0;
+    for (var k = F - p.signals; k < F; k++) { e += max(field_next[base + k], 0.0); }
+    let sv = max(field_next[base + CONVERT_SRC], 0.0);
+    let q = min(CONVERT_RATE * (e / (e + CAT_HALF)) * sv, sv);
+    if (q > 0.0) {
+      field_next[base + CONVERT_SRC] = sv - q;
+      field_next[base + CONVERT_DST] = field_next[base + CONVERT_DST] + q;
     }
   }
   if (lane != 0u) { return rec; }

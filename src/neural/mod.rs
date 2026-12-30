@@ -295,6 +295,12 @@ pub struct Cfg {
     /// location boosts every food channel (instead of enzyme j only boosting channels c % S == j). Writer's own
     /// plume therefore pays back across its whole diet, favouring local clusters of secretors.
     pub catalyst_pool: f32,
+    /// --convert-rate R (>0): enzyme-catalysed substrate->product conversion in the field. At each pixel
+    /// the S enzyme channels catalyse SRC -> DST at q = min(R * E/(E+CAT_HALF) * SRC, SRC), conserving
+    /// energy exactly (SRC -= q, DST += q). SRC/DST must be non-sun food channels (< 32 - signals).
+    pub convert_rate: f32,
+    pub convert_src: u32,
+    pub convert_dst: u32,
     /// --sun-elong L: each sun is L times longer along the way it moves than across (1 = round); its amplitude is
     /// divided by L so the total food stays the same.
     pub sun_elong: f32,
@@ -632,6 +638,9 @@ impl Default for Cfg {
             catalyst: 0.0,
             catalyst_half: 0.05,
             catalyst_pool: 0.0,
+            convert_rate: 0.0,
+            convert_src: 0,
+            convert_dst: 0,
             sun_elong: 1.0,
             inherit: 0,
             corpse: 0.0,
@@ -1051,6 +1060,9 @@ impl Cfg {
             "catalyst" => self.catalyst = f()?,
             "catalyst_half" => self.catalyst_half = f()?,
             "catalyst_pool" => self.catalyst_pool = f()?,
+            "convert_rate" => self.convert_rate = f()?,
+            "convert_src" => self.convert_src = f()? as u32,
+            "convert_dst" => self.convert_dst = f()? as u32,
             "sun_elong" => self.sun_elong = f()?.max(1.0),
             "inherit" => self.inherit = u()?,
             "corpse" => self.corpse = f()?,
@@ -1609,6 +1621,21 @@ impl Cfg {
         }
         if self.catalyst_pool != 0.0 && (self.signals == 0 || self.catalyst <= 0.0) {
             v.push(format!("--catalyst-pool 1 requires --signals 1..8 and --catalyst > 0 (signals {} catalyst {})", self.signals, self.catalyst));
+        }
+        if self.convert_rate < 0.0 || self.convert_rate > 1.0 {
+            v.push(format!("--convert-rate {} must be in [0, 1] (0 = off)", self.convert_rate));
+        }
+        if self.convert_rate > 0.0 {
+            let nfood = (F as u32).saturating_sub(self.signals);
+            if self.signals == 0 || self.catalyst <= 0.0 {
+                v.push(format!("--convert-rate > 0 requires --signals 1..8 and --catalyst > 0 (signals {} catalyst {})", self.signals, self.catalyst));
+            }
+            if self.convert_src < self.sun_channels || self.convert_dst < self.sun_channels {
+                v.push(format!("--convert-src {} --convert-dst {} must be non-sun food channels (>= sun_channels {})", self.convert_src, self.convert_dst, self.sun_channels));
+            }
+            if self.convert_src >= nfood || self.convert_dst >= nfood || self.convert_src == self.convert_dst {
+                v.push(format!("--convert-src {} --convert-dst {} must be distinct food channels in [sun_channels, {})", self.convert_src, self.convert_dst, nfood));
+            }
         }
         if self.signal_decay < 0.0 || self.signal_decay > 0.05 {
             v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
@@ -2211,6 +2238,9 @@ impl Engine {
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
             ("CATALYST_POOL", if cfg.catalyst_pool != 0.0 { 1.0 } else { 0.0 }),
+            ("CONVERT_RATE", cfg.convert_rate as f64),
+            ("CONVERT_SRC", cfg.convert_src as f64),
+            ("CONVERT_DST", cfg.convert_dst as f64),
             ("SUN_ELONG", cfg.sun_elong as f64),
             ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
             ("CORPSE", cfg.corpse as f64),
@@ -5481,6 +5511,15 @@ mod shader_variants {
         let mut enzbad = enz.clone();
         enzbad.catalyst_pool = 2.0;
         assert!(!enzbad.fraser_violations().is_empty(), "catalyst-pool 2 must be rejected");
+        let mut conv = enz.clone();
+        conv.convert_rate = 0.1;
+        conv.convert_src = 5;
+        conv.convert_dst = 4;
+        assert!(conv.fraser_violations().is_empty(), "conversion must be strict-legal: {:?}", conv.fraser_violations());
+        assert!(conv.known_traps().is_empty(), "conversion must not warn: {:?}", conv.known_traps());
+        let mut convbad = conv.clone();
+        convbad.convert_src = 4;
+        assert!(!convbad.fraser_violations().is_empty(), "conversion src==dst must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
