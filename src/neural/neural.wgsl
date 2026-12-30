@@ -21,11 +21,11 @@ const NOUT: u32 = 36u;       // split, share, write gate, write amount, 32 aim l
 const L2W: u32 = H / 2u + 1u; // words per W2 row: H weights + bias + pad (17)
 const OFF_W2: u32 = H * L1W; // 2112
 const OFF_CHEM: u32 = OFF_W2 + NOUT * L2W; // 2724
-const OFF_TRAIT: u32 = OFF_CHEM + 48u;     // 2772
+const OFF_TRAIT: u32 = OFF_CHEM + 48u;     // 2772 (+4: heritable field-coupling gains abs/push, +5: write)
 // Deeper layers (brain v2): each row = 32 weights from the layer below, 32 recurrent
 // weights, bias -> 33 words. All-zero = absent, so v1 genomes behave exactly as before.
 const L2RW: u32 = H + 1u;    // H/2 words from below, H/2 recurrent, bias (33)
-const OFF_L2: u32 = OFF_TRAIT + 4u;       // layer 2: H rows (2776)
+const OFF_L2: u32 = OFF_TRAIT + 6u;       // layer 2: H rows (2778)
 const OFF_L3: u32 = OFF_L2 + H * L2RW;    // layer 3: H rows (3832)
 const OFF_T2: u32 = OFF_L3 + H * L2RW;   // x: layer-2 units, y: layer-1 recurrence gate
                              // +1 x: layer-3 units, y: layer-2 recurrence gate
@@ -975,6 +975,14 @@ fn random_word(slot: u32, key: u32, w: u32) {
       // evolved physics: damping and movement gain, as log2 multipliers (x phys)
     } else if (w == OFF_TRAIT + 3u) {
       b = 0.0;                           // x: cohesion (pull up the head-count gradient)
+    } else if (w == OFF_TRAIT + 4u) {
+      // evolved field-coupling physics: log2 gains on absorb (.x) and push (.y), uniform in [-2,2]
+      a = rnd(k) * 4.0 - 2.0;
+      b = rnd(k ^ 0x9E3779B9u) * 4.0 - 2.0;
+    } else if (w == OFF_TRAIT + 5u) {
+      // evolved field-coupling physics: log2 gain on write (.x), uniform in [-2,2]
+      a = rnd(k) * 4.0 - 2.0;
+      b = 0.0;
     } else if (w >= OFF_L2 && w < OFF_T2) {
       let rscale = select(1.0, 0.1, RES_LAYERS);
       if (XAVIER_INIT) {
@@ -1202,6 +1210,23 @@ fn cat_mult(g: vec2f, c: u32) -> f32 {
   return 1.0 + CATALYST * e / (e + CAT_HALF);
 }
 
+// Heritable per-particle field-coupling physics (Fraser: "physics is randomly evolved per
+// particle within broad param ranges"): log2 gains on absorb, push and write, scaled by --phys.
+// Genes live in OFF_TRAIT+4 (.x absorb, .y push) and OFF_TRAIT+5 (.x write); clamped to [-3,3]
+// so each gain stays in [2^(-3*phys), 2^(3*phys)] (x0.35..2.83 at --phys 0.5). These only scale
+// how strongly a lineage couples to the field: uptake is still capped by the field's own value
+// and conservation, push is still proportional to absorbed field, writes are still paid from
+// the cell's energy per unit deposited.
+fn cpl_abs(i: u32) -> f32 {
+  return exp2(clamp(unpack2x16float(gw(i, OFF_TRAIT + 4u)).x, -3.0, 3.0) * p.phys);
+}
+fn cpl_push(i: u32) -> f32 {
+  return exp2(clamp(unpack2x16float(gw(i, OFF_TRAIT + 4u)).y, -3.0, 3.0) * p.phys);
+}
+fn cpl_write(i: u32) -> f32 {
+  return exp2(clamp(unpack2x16float(gw(i, OFF_TRAIT + 5u)).x, -3.0, 3.0) * p.phys);
+}
+
 // --- demand (--crowd-share 2 only): what every cell wants from each channel where it is ---
 // Runs before `agents` each tick, with the same position, rates and gates, so the absorbing
 // cells all see this tick's full demand (a one-tick lag let a crowd moving into fresh field
@@ -1349,7 +1374,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   }
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * 0.25);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) {
     var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
@@ -1962,7 +1987,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     workgroupBarrier();
   }
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cm * sun_tax(i, c), val * 0.25 / crowd);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * 0.25 / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
@@ -2113,7 +2138,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // rich field moves a cell hard and an empty one barely at all.
   var pg = rgd;
   if (push_mode != 0u) { pg = vec2f(gx, gy) / (2.0 * rr) / p.floor + nzs * p.sense_noise * 2.45; }
-  var push = ag * select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
+  var push = ag * select(pv.x, pv.y, odd) * rate * cpl_push(i) * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
   if (PUSH_BASIN > 0.0) {
     // Pure Fraser absorption-driven proportional local-gradient (d=1) basin force with per-channel
     // smooth tanh saturation: smooth linear spring near ridges/basins (|grad| -> 0, zero chatter),
@@ -2127,8 +2152,8 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     let gl = length(g_rel);
     let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
     let pvc = tanh(select(pv.x, pv.y, odd));
-    let eff_take = select(take, ag * rate * p.absorb_max * abs(val), sig);
-    push = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
+    let eff_take = select(take, ag * rate * p.absorb_max * abs(val) * cpl_abs(i), sig);
+    push = pvc * tanh(eff_take * p.push_scale * 2.0 * cpl_push(i)) * g_sat;
   } else if (PUSH_ABSORB) {
     // Amplitude-proportional absorption-gated field phoresis along the continuous local gradient ∇F(g):
     //   fvec = ag * rate * ∇F_c * push_scale
@@ -2142,7 +2167,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
     );
     let pvc = tanh(clamp(select(pv.x, pv.y, odd), -16.0, 16.0));
-    let fvec = ag * rate * lg * p.push_scale;
+    let fvec = ag * rate * lg * p.push_scale * cpl_push(i);
     let fl = length(fvec);
     if (fl > 1e-9) {
       push = pvc * fvec * (tanh(min(fl, 16.0)) / fl);
@@ -2988,7 +3013,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // Write: spend energy, deposit it into the field along the aim.
   var wdep = 0.0;   // what lane c wrote this tick (for --recoil)
   let weff = select(p.write_eff, 1.0, CONSERVE);
-  let wscale = select(wamt, wgate * wgate * wamt, WRITE_SMOOTH);
+  let wscale = select(wamt, wgate * wgate * wamt, WRITE_SMOOTH) * cpl_write(i);
   let do_write = WRITE_SMOOTH || wgate > 0.5 || WRITE_FORCE;
   if ((WRITE_SMOOTH || wgate > 0.5) && p.signed_writes != 0.0 && p.signals == 0u) {
     let amt = min(wscale * p.write_max, max(e, 0.0));
@@ -4146,6 +4171,10 @@ fn copy_word(i: u32, child: u32, r0: u32, sigma: f32, mrate: f32, brain_scale: f
       // Fidelity mutates at the base rate and scale (else high fidelity would freeze itself).
       a = clamp(mutate(v.x, kw ^ 0x1B873593u, p.mut_scale), 0.0, 8.0);
       b = fract(v.y + (rnd(kw) - 0.5) * 0.02);  // lineage hue drifts slowly
+    }
+    if (w == OFF_TRAIT + 4u || w == OFF_TRAIT + 5u) {
+      a = clamp(a, -3.0, 3.0);
+      b = clamp(b, -3.0, 3.0);
     }
     gw_set(child, w, pack2x16float(vec2f(a, b)));
   }

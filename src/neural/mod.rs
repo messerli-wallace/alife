@@ -41,7 +41,7 @@ impl Lay {
         let l2rw = h + 1;
         let off_chem = h * l1w + nout * l2w;
         let off_trait = off_chem + 48;
-        let off_t2 = off_trait + 4 + 2 * h * l2rw;
+        let off_t2 = off_trait + 6 + 2 * h * l2rw;
         let off_abs = off_t2 + 3;
         let off_sense = off_abs + F * l2w;
         // + bite row + 2 motor rows + 50 sense genes (one f16 per net input, --sense-mut)
@@ -3922,28 +3922,43 @@ impl Engine {
             }
         }
         let m1 = m.max(1.0);
-        // Evolved physics: log2 multipliers of damping and movement gain (x phys).
+        // Evolved physics: log2 multipliers of damping and movement gain + field coupling
+        // (absorb/push/write), all times --phys.
         let (mut dsum, mut dsq, mut gsum, mut gsq, mut pn) = (0f32, 0f32, 0f32, 0f32, 0f32);
+        let (mut casum, mut casq, mut cpsum, mut cpsq, mut cwsum, mut cwsq) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
         let mut csum = 0f32;
         for &s in &alive {
             csum += self.cfg.cohere_bias + half(s, (self.lay.off_trait + 3) * 2).clamp(-2.0, 2.0);
             let d = half(s, (self.lay.off_trait + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
             let g = half(s, (self.lay.off_trait + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
+            let ca = half(s, (self.lay.off_trait + 4) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
+            let cp = half(s, (self.lay.off_trait + 4) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
+            let cw = half(s, (self.lay.off_trait + 5) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
             dsum += d;
             dsq += d * d;
             gsum += g;
             gsq += g * g;
+            casum += ca; casq += ca * ca;
+            cpsum += cp; cpsq += cp * cp;
+            cwsum += cw; cwsq += cw * cw;
             pn += 1.0;
         }
         let pn = pn.max(1.0);
         let (dm, gm) = (dsum / pn, gsum / pn);
+        let (cam, cpm, cwm) = (casum / pn, cpsum / pn, cwsum / pn);
         let mut phys = format!(
-            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}",
+            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}  coupling abs x{:.2} (sd {:.2}) push x{:.2} (sd {:.2}) write x{:.2} (sd {:.2})",
             dm.exp2(),
             (dsq / pn - dm * dm).max(0.0).sqrt(),
             gm.exp2(),
             (gsq / pn - gm * gm).max(0.0).sqrt(),
-            csum / pn
+            csum / pn,
+            cam.exp2(),
+            (casq / pn - cam * cam).max(0.0).sqrt(),
+            cpm.exp2(),
+            (cpsq / pn - cpm * cpm).max(0.0).sqrt(),
+            cwm.exp2(),
+            (cwsq / pn - cwm * cwm).max(0.0).sqrt()
         );
         if self.cfg.absorb_ctl != 0.0 {
             // Absorb gates over the channels a cell actually tastes (rate > 0.3): mean, spread
