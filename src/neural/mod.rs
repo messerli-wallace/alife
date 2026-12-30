@@ -1573,10 +1573,37 @@ impl Cfg {
         ban_f(&mut v, "sky-sink", self.sky_sink, "non-Fraser sky sink");
         ban_f(&mut v, "store-leak", self.store_leak, "non-Fraser storage leak");
         ban_f(&mut v, "goldilocks", self.goldilocks, "non-Fraser Goldilocks potential");
-        ban_f(&mut v, "catalyst", self.catalyst, "non-Fraser enzyme catalysis");
+        // Extracellular enzyme lability (admitted 2026-12-30): the last S of the 32 channels are
+        // non-energy enzyme fields that cells secrete at a private energy cost (--signal-cost);
+        // uptake of food channel c is multiplied by 1 + K * e/(e + H), where e is the local enzyme
+        // field (F - S + c % S). Universal catalysis law (extracellular digestion), morphology-
+        // agnostic, field-mediated, conservation-safe (enzyme channels are never absorbed and
+        // secreting them burns energy). Bounded: S in 1..=8, K in [0, 4], H in [0.005, 1],
+        // signal-cost in [0.01, 1], signal-decay in [0, 0.05]; write-all must stay 0.
+        if self.signals > 8 {
+            v.push(format!("--signals {} (enzyme-lability mode allows 1..=8 non-energy enzyme channels under --strict-fraser 1; {} food channels remain)", self.signals, 32u32.saturating_sub(self.signals)));
+        }
+        if self.catalyst < 0.0 || self.catalyst > 4.0 {
+            v.push(format!("--catalyst {} (enzyme uptake multiplier K allowed in [0, 4] under --strict-fraser 1; max boost 1+K, recommended 0.5..2.0)", self.catalyst));
+        }
+        if self.catalyst > 0.0 && self.signals == 0 {
+            v.push(format!("--catalyst {} requires --signals 1..8 (enzyme channels) under --strict-fraser 1", self.catalyst));
+        }
+        if self.signals > 0 && self.write_all != 0 {
+            v.push(format!("--write-all {} with --signals {} (enzyme secretion uses the write gate into enzyme channels; keep --write-all 0)", self.write_all, self.signals));
+        }
+        if self.signals > 0 && (self.signal_cost < 0.01 || self.signal_cost > 1.0) {
+            v.push(format!("--signal-cost {} (enzyme secretion must cost energy under --strict-fraser 1: keep in [0.01, 1.0])", self.signal_cost));
+        }
+        if self.catalyst > 0.0 && (self.catalyst_half < 0.005 || self.catalyst_half > 1.0) {
+            v.push(format!("--catalyst-half {} (keep enzyme half-saturation in [0.005, 1.0])", self.catalyst_half));
+        }
+        if self.signal_decay < 0.0 || self.signal_decay > 0.05 {
+            v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
+        }
         ban_f(&mut v, "coop-abs", self.coop_abs, "non-Fraser cooperative absorption");
         ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser cooperative absorption");
-        ban_u(&mut v, "signals", self.signals, "non-Fraser non-energy signal channels");
+        // (--signals / --catalyst are admitted above as bounded extracellular enzyme lability)
         ban_f(&mut v, "sig-wave", self.sig_wave, "non-Fraser wave channels");
         ban_f(&mut v, "signed-sig", self.signed_sig, "non-Fraser signed signals");
         ban_f(&mut v, "signed-writes", self.signed_writes, "non-Fraser digging writes");
@@ -5390,6 +5417,26 @@ mod shader_variants {
         assert!(pa.fraser_violations().is_empty(), "passive-abs 0.10 must be strict-legal: {:?}", pa.fraser_violations());
         assert!(pa.known_traps().is_empty(), "passive-abs 0.10 must not warn: {:?}", pa.known_traps());
 
+        // Extracellular enzyme lability (--signals 1..8 + --catalyst K, bounded) is strict-legal.
+        let mut enz_args: Vec<String> = vec![
+            "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
+            "--diff-multi", "1", "--field-substeps", "3", "--diff-log", "1", "--diff-max", "0.45",
+            "--decay-min", "0.003", "--decay-max", "0.03", "--write-bilinear", "1", "--write-smooth", "1",
+            "--fade-once", "0", "--age-rate", "0.0015", "--age-death", "0.12",
+            "--init-w", "1.5", "--abs-bias-zero", "1", "--div-free", "1",
+            "--div-min", "0.35", "--div-cost", "0.04", "--upkeep", "0.001",
+            "--mut-rate", "0.015", "--mut-scale", "0.25", "--mut-drake", "0",
+            "--sun-channels", "4", "--n-src", "0", "--sun-base", "0.015",
+            "--sense-mut", "0.7", "--aim-gain", "8.0", "--ev-norm", "3",
+            "--conserve", "2", "--excrete", "0.15", "--corpse", "0.15", "--corpse-ch", "-2",
+            "--wrap", "1", "--push-scale", "20.0", "--floor", "0.002",
+            "--input-noise", "0.05", "--signals", "1", "--catalyst", "2.0",
+            "--catalyst-half", "0.05", "--signal-cost", "0.05",
+        ].into_iter().map(String::from).collect();
+        let enz = Cfg::parse(enz_args.drain(..)).unwrap();
+        assert!(enz.fraser_violations().is_empty(), "enzyme lability must be strict-legal: {:?}", enz.fraser_violations());
+        assert!(enz.known_traps().is_empty(), "enzyme lability must not warn: {:?}", enz.known_traps());
+
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"], "--push-lin"),
@@ -5414,6 +5461,9 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-grad", "4"], "--push-grad"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--passive-abs", "0.25"], "--passive-abs"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--signals", "12"], "--signals"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--signals", "1", "--catalyst", "5"], "--catalyst"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--signals", "1", "--catalyst", "1", "--signal-cost", "0"], "--signal-cost"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "3"], "--conserve"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--excrete", "0.2"], "--excrete"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "2", "--excrete", "0.6"], "--excrete"),
