@@ -122,6 +122,9 @@ override SUN_CH: u32 = 4u;
 // diffuse away, so it can pay the writer's body back more than it cost.
 override CATALYST: f32 = 0.0;
 override CAT_HALF: f32 = 0.05;
+// --catalyst-pool 1: pooled extracellular enzyme activity (sum of all enzyme channels at the cell's
+// location boosts every food channel, not only channels c % S == j).
+override CATALYST_POOL: bool = false;
 // --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
 override SUN_ELONG: f32 = 1.0;
 override INHERIT: bool = false;
@@ -1206,7 +1209,12 @@ fn pred_m(q: u32, bt: f32) -> vec2f {
 
 fn cat_mult(g: vec2f, c: u32) -> f32 {
   if (CATALYST == 0.0 || p.signals == 0u || c >= F - p.signals) { return 1.0; }
-  let e = max(sample(g, F - p.signals + c % p.signals), 0.0);
+  var e = 0.0;
+  if (CATALYST_POOL) {
+    for (var k = F - p.signals; k < F; k++) { e += max(sample(g, k), 0.0); }
+  } else {
+    e = max(sample(g, F - p.signals + c % p.signals), 0.0);
+  }
   return 1.0 + CATALYST * e / (e + CAT_HALF);
 }
 

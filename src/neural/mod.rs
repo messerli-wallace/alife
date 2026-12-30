@@ -291,6 +291,10 @@ pub struct Cfg {
     /// by up to 1 + K; --catalyst-half: the enzyme level that gives half of that.
     pub catalyst: f32,
     pub catalyst_half: f32,
+    /// --catalyst-pool 1: pooled extracellular enzyme activity. The sum of all enzyme channels at the cell's
+    /// location boosts every food channel (instead of enzyme j only boosting channels c % S == j). Writer's own
+    /// plume therefore pays back across its whole diet, favouring local clusters of secretors.
+    pub catalyst_pool: f32,
     /// --sun-elong L: each sun is L times longer along the way it moves than across (1 = round); its amplitude is
     /// divided by L so the total food stays the same.
     pub sun_elong: f32,
@@ -627,6 +631,7 @@ impl Default for Cfg {
             sources: 0,
             catalyst: 0.0,
             catalyst_half: 0.05,
+            catalyst_pool: 0.0,
             sun_elong: 1.0,
             inherit: 0,
             corpse: 0.0,
@@ -1045,6 +1050,7 @@ impl Cfg {
             "sources" => self.sources = u()?,
             "catalyst" => self.catalyst = f()?,
             "catalyst_half" => self.catalyst_half = f()?,
+            "catalyst_pool" => self.catalyst_pool = f()?,
             "sun_elong" => self.sun_elong = f()?.max(1.0),
             "inherit" => self.inherit = u()?,
             "corpse" => self.corpse = f()?,
@@ -1597,6 +1603,12 @@ impl Cfg {
         }
         if self.catalyst > 0.0 && (self.catalyst_half < 0.005 || self.catalyst_half > 1.0) {
             v.push(format!("--catalyst-half {} (keep enzyme half-saturation in [0.005, 1.0])", self.catalyst_half));
+        }
+        if self.catalyst_pool != 0.0 && self.catalyst_pool != 1.0 {
+            v.push(format!("--catalyst-pool {} (0 = per-channel enzyme pairing, 1 = pooled enzyme activity; only 0 or 1)", self.catalyst_pool));
+        }
+        if self.catalyst_pool != 0.0 && (self.signals == 0 || self.catalyst <= 0.0) {
+            v.push(format!("--catalyst-pool 1 requires --signals 1..8 and --catalyst > 0 (signals {} catalyst {})", self.signals, self.catalyst));
         }
         if self.signal_decay < 0.0 || self.signal_decay > 0.05 {
             v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
@@ -2198,6 +2210,7 @@ impl Engine {
             ("SUN_CH", cfg.sun_channels as f64),
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
+            ("CATALYST_POOL", if cfg.catalyst_pool != 0.0 { 1.0 } else { 0.0 }),
             ("SUN_ELONG", cfg.sun_elong as f64),
             ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
             ("CORPSE", cfg.corpse as f64),
@@ -5461,6 +5474,13 @@ mod shader_variants {
         let enz = Cfg::parse(enz_args.drain(..)).unwrap();
         assert!(enz.fraser_violations().is_empty(), "enzyme lability must be strict-legal: {:?}", enz.fraser_violations());
         assert!(enz.known_traps().is_empty(), "enzyme lability must not warn: {:?}", enz.known_traps());
+        let mut enzp = enz.clone();
+        enzp.catalyst_pool = 1.0;
+        assert!(enzp.fraser_violations().is_empty(), "pooled enzyme activity must be strict-legal: {:?}", enzp.fraser_violations());
+        assert!(enzp.known_traps().is_empty(), "pooled enzyme activity must not warn: {:?}", enzp.known_traps());
+        let mut enzbad = enz.clone();
+        enzbad.catalyst_pool = 2.0;
+        assert!(!enzbad.fraser_violations().is_empty(), "catalyst-pool 2 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
