@@ -1468,6 +1468,9 @@ impl Cfg {
         if self.absorb_ctl == 0.0 && (self.gate_budget > 0.0 || self.gate_softmax > 0.0 || self.passive_abs > 0.0 || self.abs_bias_zero != 0.0) {
             w.push("--gate-budget/--gate-softmax/--passive-abs/--abs-bias-zero have no effect when --absorb-ctl 0".into());
         }
+        if self.passive_abs > 0.20 {
+            w.push(format!("high --passive-abs {:.2} (> 0.20) overrides the NN absorption gates with a large constant uptake floor (food and poison taken regardless of gates); keep --passive-abs <= 0.10..0.20", self.passive_abs));
+        }
         if self.age_death > 0.0 && self.age_rate == 0.0 {
             w.push(format!("--age-death {:.3} has no effect when --age-rate 0 (weights never decay)", self.age_death));
         }
@@ -1587,7 +1590,12 @@ impl Cfg {
         ban_f(&mut v, "e-move", self.e_move, "non-Fraser e-move");
         ban_f(&mut v, "poison-leak", self.poison_leak, "non-Fraser poison leak");
         ban_f(&mut v, "heat-immune", self.heat_immune, "non-Fraser heat immunity");
-        ban_f(&mut v, "passive-abs", self.passive_abs, "non-Fraser passive absorption floor");
+        // Fick's-law membrane permeability floor: universal transport law, morphology-agnostic,
+        // field-mediated, conservation-safe (all four gatekeeping tests). Admitted 2026-12-30 as a
+        // bounded floor so the NN gate can modulate but never fully close uptake/push on any channel.
+        if self.passive_abs < 0.0 || self.passive_abs > 0.20 {
+            v.push(format!("--passive-abs {} (Fick membrane-permeability floor is allowed under --strict-fraser 1 only in [0, 0.20]; recommended 0.05..0.10)", self.passive_abs));
+        }
         ban_f(&mut v, "satiety", self.satiety, "non-Fraser satiety");
         ban_f(&mut v, "focus", self.focus, "non-Fraser generalist focus tax");
         ban_u(&mut v, "diet-k", self.diet_k, "non-Fraser diet-k clamp");
@@ -5362,6 +5370,26 @@ mod shader_variants {
         assert!(ok.fraser_violations().is_empty(), "unexpected violations: {:?}", ok.fraser_violations());
         assert!(ok.known_traps().is_empty(), "unexpected warnings: {:?}", ok.known_traps());
 
+        // Fick membrane-permeability floor (--passive-abs) is admitted in [0, 0.20]: 0.05..0.10
+        // must pass strict-fraser cleanly with no trap warnings (admitted 2026-12-30).
+        let mut pa_args: Vec<String> = vec![
+            "--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1",
+            "--diff-multi", "1", "--field-substeps", "3", "--diff-log", "1", "--diff-max", "0.45",
+            "--decay-min", "0.003", "--decay-max", "0.03", "--write-bilinear", "1", "--write-smooth", "1",
+            "--fade-once", "0", "--age-rate", "0.0015", "--age-death", "0.12",
+            "--init-w", "1.5", "--abs-bias-zero", "1", "--div-free", "1",
+            "--div-min", "0.35", "--div-cost", "0.04", "--upkeep", "0.001",
+            "--mut-rate", "0.015", "--mut-scale", "0.25", "--mut-drake", "0",
+            "--sun-channels", "4", "--n-src", "0", "--sun-base", "0.015",
+            "--sense-mut", "0.7", "--aim-gain", "8.0", "--ev-norm", "3",
+            "--conserve", "2", "--excrete", "0.15", "--corpse", "0.15", "--corpse-ch", "-2",
+            "--wrap", "1", "--push-scale", "20.0", "--floor", "0.002",
+            "--input-noise", "0.05", "--passive-abs", "0.10",
+        ].into_iter().map(String::from).collect();
+        let pa = Cfg::parse(pa_args.drain(..)).unwrap();
+        assert!(pa.fraser_violations().is_empty(), "passive-abs 0.10 must be strict-legal: {:?}", pa.fraser_violations());
+        assert!(pa.known_traps().is_empty(), "passive-abs 0.10 must not warn: {:?}", pa.known_traps());
+
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"], "--push-lin"),
@@ -5385,6 +5413,7 @@ mod shader_variants {
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-cost", "0.0004"], "--gate-cost"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-grad", "4"], "--push-grad"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--res-layers", "1"], "--res-layers"),
+            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--passive-abs", "0.25"], "--passive-abs"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "3"], "--conserve"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--excrete", "0.2"], "--excrete"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--conserve", "2", "--excrete", "0.6"], "--excrete"),
