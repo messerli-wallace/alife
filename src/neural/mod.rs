@@ -4379,6 +4379,93 @@ pub fn groups(parts: &[Particle]) -> Groups {
     out
 }
 
+/// Honest low-dimensional morphology line on the actual field lattice (res x res pixels).
+/// Replaces the old deprecated `groups ... swimmers ... comets ... tadpoles` line, which counted
+/// connected components of a fixed 512^2 sub-pixel grid (so at res=128 any soft density blob split
+/// or merged with the mesh, and a blob drifting up a sun gradient passed as a "swimmer"/"comet").
+/// What matters at Fraser scale: is the population one space-filling sheet or separate sheets,
+/// how packed are occupied pixels, and are there enclosed cell-free clearings (empty components
+/// not touching the border)?
+fn sheet_line(parts: &[Particle], res: usize) -> String {
+    let g = res.max(8);
+    let mut cnt = vec![0u32; g * g];
+    let mut alive = 0usize;
+    for p in parts.iter().filter(|p| p.alive != 0) {
+        let x = (((p.pos[0] + 1.0) * 0.5 * g as f32) as isize).clamp(0, g as isize - 1) as usize;
+        let y = (((p.pos[1] + 1.0) * 0.5 * g as f32) as isize).clamp(0, g as isize - 1) as usize;
+        cnt[y * g + x] += 1;
+        alive += 1;
+    }
+    let nb = |c: usize| -> [(usize, usize); 4] {
+        let (x, y) = ((c % g) as isize, (c / g) as isize);
+        [
+            (x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1),
+        ]
+        .map(|(a, b)| (a.clamp(0, g as isize - 1) as usize, b.clamp(0, g as isize - 1) as usize))
+    };
+    let mut seen = vec![false; g * g];
+    let mut stack = Vec::new();
+    let (mut occ_n, mut sheets, mut largest_cells) = (0usize, 0usize, 0usize);
+    for s in 0..g * g {
+        if seen[s] || cnt[s] == 0 { continue; }
+        seen[s] = true;
+        stack.push(s);
+        let (mut area, mut cells, mut edge) = (0usize, 0usize, false);
+        while let Some(c) = stack.pop() {
+            area += 1;
+            cells += cnt[c] as usize;
+            let (x, y) = (c % g, c / g);
+            if x == 0 || y == 0 || x == g - 1 || y == g - 1 { edge = true; }
+            for (nx, ny) in nb(c) {
+                let nc = ny * g + nx;
+                if !seen[nc] && cnt[nc] > 0 { seen[nc] = true; stack.push(nc); }
+            }
+        }
+        let _ = edge;
+        occ_n += area;
+        if area >= 16 { sheets += 1; }
+        largest_cells = largest_cells.max(cells);
+    }
+    let mut v: Vec<u32> = cnt.iter().filter(|&&c| c > 0).copied().collect();
+    v.sort_unstable();
+    let pct = |q: f32| -> u32 {
+        if v.is_empty() { 0 } else { v[((v.len() - 1) as f32 * q).round() as usize] }
+    };
+    // enclosed cell-free clearings: empty 4-connected components that do not touch the border
+    let mut seene = vec![false; g * g];
+    let (mut clear_n, mut clear_largest, mut clear_area) = (0usize, 0usize, 0usize);
+    for s in 0..g * g {
+        if seene[s] || cnt[s] > 0 { continue; }
+        seene[s] = true;
+        stack.push(s);
+        let (mut area, mut border) = (0usize, false);
+        while let Some(c) = stack.pop() {
+            area += 1;
+            let (x, y) = (c % g, c / g);
+            if x == 0 || y == 0 || x == g - 1 || y == g - 1 { border = true; }
+            for (nx, ny) in nb(c) {
+                let nc = ny * g + nx;
+                if !seene[nc] && cnt[nc] == 0 { seene[nc] = true; stack.push(nc); }
+            }
+        }
+        if !border && area >= 4 {
+            clear_n += 1;
+            clear_largest = clear_largest.max(area);
+            clear_area += area;
+        }
+    }
+    format!(
+        "sheet: occ {:.1}%  comps>=16px {}  largest {:.1}% pop  cells/px p50/90/max {}/{}/{}  clearings(>=4px) {} (max {}px, {:.2}% area)",
+        100.0 * occ_n as f32 / (g * g) as f32,
+        sheets,
+        100.0 * largest_cells as f32 / alive.max(1) as f32,
+        pct(0.5), pct(0.9), v.last().copied().unwrap_or(0),
+        clear_n,
+        clear_largest,
+        100.0 * clear_area as f32 / (g * g) as f32
+    )
+}
+
 // --- rendering: Voronoi tiles around particles, over the field's own colours -----
 
 #[derive(Clone, Copy)]
@@ -4735,7 +4822,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
         if eng.tick % (cfg.report_every * 5) == 0 || eng.tick >= end {
             let parts = eng.particles();
             let g = groups(&parts);
-            println!("  groups {}  mean {:.0}  largest {}  in-groups {:.0}%  pol {:.2}  swimmers {}  comets {}  tadpoles {}  tadpole-best {:.2}", g.n, g.mean, g.largest, g.in_groups * 100.0, g.pol, g.swimmers, g.comets, g.tadpoles, g.tadpole_best);
+            // `g` still feeds the camera/types-line; the old `groups/swimmers/comets/tadpoles` print was
+            // deprecated 2026-12-30: it was sub-pixel density clusters, not bodies, and misled the report.
+            println!("  {}", sheet_line(&parts, cfg.res as usize));
             println!("  on-sun {:.1}%", 100.0 * eng.on_sun(&parts));
             println!("  {}", eng.types_line(&parts, &g));
             println!("  {}", eng.chem_line(&parts, 20000));
