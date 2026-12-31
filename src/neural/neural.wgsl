@@ -456,7 +456,12 @@ fn cidx(x: i32, y: i32) -> u32 {
 fn grid_of(pos: vec2f) -> vec2f { return (pos + vec2f(1.0)) / p.cell - vec2f(0.5); }
 
 fn diff_of(c: u32) -> f32 { return p.diff[c / 4u][c % 4u]; }
-fn decay_of(c: u32) -> f32 { return p.decay[c / 4u][c % 4u]; }
+fn decay_of(c: u32) -> f32 {
+  let d = p.decay[c / 4u][c % 4u];
+  // --long-range K: first K organic channels get one slow decay rate (long-lived smooth halos).
+  if (LONG_K > 0.0 && LONG_N > 0u && c >= SUN_CH && c < SUN_CH + LONG_N) { return LONG_K; }
+  return d;
+}
 
 fn sample(g: vec2f, c: u32) -> f32 {
   let i = vec2i(floor(g));
@@ -896,6 +901,82 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
       field_next[base + c] = clamp(v + dsub * lap9, -4.0, 4.0);
     } else {
       field_next[base + c] = max(v + dsub * lap9, 0.0);
+    }
+  }
+  let cc = p.res * p.res * F + id;
+  if (STERIC_BLUR > 0.0) {
+    let hc0 = p.res * p.res * F;
+    let cv = field[cc];
+    let clap9 = (4.0 * (field[hc0 + cidx(x - 1, y)] + field[hc0 + cidx(x + 1, y)]
+                      + field[hc0 + cidx(x, y - 1)] + field[hc0 + cidx(x, y + 1)])
+               + (field[hc0 + cidx(x - 1, y - 1)] + field[hc0 + cidx(x + 1, y - 1)]
+                + field[hc0 + cidx(x - 1, y + 1)] + field[hc0 + cidx(x + 1, y + 1)])
+               - 20.0 * cv) * 0.2;
+    field_next[cc] = max(cv + STERIC_BLUR * clap9, 0.0);
+  } else {
+    field_next[cc] = field[cc];
+  }
+  if (KIN_COHERE > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 4u; k++) {
+      let ko = KIN_COHERE_OFF + k * cells;
+      let kc = ko + id;
+      if (STERIC_BLUR > 0.0) {
+        let kv = field[kc];
+        let klap9 = (4.0 * (field[ko + cidx(x - 1, y)] + field[ko + cidx(x + 1, y)]
+                          + field[ko + cidx(x, y - 1)] + field[ko + cidx(x, y + 1)])
+                   + (field[ko + cidx(x - 1, y - 1)] + field[ko + cidx(x + 1, y - 1)]
+                    + field[ko + cidx(x - 1, y + 1)] + field[ko + cidx(x + 1, y + 1)])
+                   - 20.0 * kv) * 0.2;
+        field_next[kc] = kv + STERIC_BLUR * klap9;
+      } else {
+        field_next[kc] = field[kc];
+      }
+    }
+  }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 3u; k++) {
+      let wo = WAKE_OFF + k * cells;
+      field_next[wo + id] = field[wo + id];
+    }
+  }
+  if (RECYCLE && id == 0u) {
+    for (var k = 0u; k < 4u; k++) { field_next[RECYCLE_OFF + k] = field[RECYCLE_OFF + k]; }
+    if (RECYCLE_REG > 1u) {
+      let nr2 = 2u * RECYCLE_REG * RECYCLE_REG;
+      for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
+    }
+  }
+}
+
+// --long-range K: extra diffusion substeps applied ONLY to the first K organic channels (they also get the
+// regular field_diffuse passes). Copies every other lane/plane unchanged so advance_field swaps safely.
+@compute @workgroup_size(64)
+fn field_diffuse_long(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= p.res * p.res) { return; }
+  let x = i32(id % p.res);
+  let y = i32(id / p.res);
+  let n0 = cidx(x - 1, y) * F;
+  let n1 = cidx(x + 1, y) * F;
+  let n2 = cidx(x, y - 1) * F;
+  let n3 = cidx(x, y + 1) * F;
+  let d0 = cidx(x - 1, y - 1) * F;
+  let d1 = cidx(x + 1, y - 1) * F;
+  let d2 = cidx(x - 1, y + 1) * F;
+  let d3 = cidx(x + 1, y + 1) * F;
+  let base = id * F;
+  for (var c = 0u; c < F; c++) {
+    let v = field[base + c];
+    if (LONG_N > 0u && c >= SUN_CH && c < SUN_CH + LONG_N) {
+      let dsub = clamp(LONG_D, 0.0, 0.15);
+      let lap9 = (4.0 * (field[n0 + c] + field[n1 + c] + field[n2 + c] + field[n3 + c])
+                + (field[d0 + c] + field[d1 + c] + field[d2 + c] + field[d3 + c])
+                - 20.0 * v) * 0.2;
+      field_next[base + c] = max(v + dsub * lap9, 0.0);
+    } else {
+      field_next[base + c] = v;
     }
   }
   let cc = p.res * p.res * F + id;
@@ -1611,6 +1692,12 @@ override COST_COUPLING: f32 = 0.0;
 // for strict positivity and zero checkerboard overshoot).
 override DIFF_MULTI: bool = false;
 override DIFF_SUBS: u32 = 1u;
+// --long-range K: the first K organic channels (SUN_CH..SUN_CH+K) get extra long-range diffusion passes
+// (each pass adds LONG_D of 9-point Laplacian, <= 0.15 for stability) and optional slow decay LONG_K.
+// Universal mass-conserving isotropic diffusion; morphology-agnostic; field-only.
+override LONG_N: u32 = 0u;
+override LONG_D: f32 = 0.15;
+override LONG_K: f32 = 0.0;
 // --grad-gain G: multiplier on RNN field-gradient inputs (default 0.25; >0.25 also feeds speed in s_x[97]).
 override GRAD_GAIN: f32 = 0.25;
 // --poison-leak L (>0): minimum passive exposure to cell-emitted poison/heat channels (evc < 0, c >= SUN_CH) even

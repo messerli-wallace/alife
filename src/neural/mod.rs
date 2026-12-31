@@ -488,6 +488,12 @@ pub struct Cfg {
     pub range_max: f32,
     pub diff_min: f32,
     pub diff_max: f32,
+    /// --long-range K: first K organic channels get extra long-range diffusion passes (0 = off).
+    pub long_range: u32,
+    /// per-pass Laplacian rate for long-range channels (<= 0.15), steps count, and optional slow decay override.
+    pub long_diff: f32,
+    pub long_steps: u32,
+    pub long_decay: f32,
     pub decay_min: f32,
     pub decay_max: f32,
     pub assay: Assay,
@@ -768,6 +774,10 @@ impl Default for Cfg {
             range_max: 6.0,
             diff_min: 0.0,
             diff_max: 0.2,
+            long_range: 0,
+            long_diff: 0.15,
+            long_steps: 4,
+            long_decay: 0.0,
             decay_min: 0.001,
             decay_max: 0.02,
             assay: Assay::Off,
@@ -1196,6 +1206,10 @@ impl Cfg {
             "range_max" => self.range_max = f()?,
             "diff_min" => self.diff_min = f()?,
             "diff_max" => self.diff_max = f()?.min(2.5),
+            "long_range" => self.long_range = u()?,
+            "long_diff" => self.long_diff = f()?,
+            "long_steps" => self.long_steps = u()?,
+            "long_decay" => self.long_decay = f()?,
             "decay_min" => self.decay_min = f()?,
             "decay_max" => self.decay_max = f()?,
             "assay" => self.assay = match v {
@@ -1569,6 +1583,10 @@ impl Cfg {
         if self.sun_spread < 1 || self.sun_spread > self.sun_channels.min(8) { v.push(format!("--sun-spread {} (solar spectrum spread must be in 1..=min(sun-channels {}, 8))", self.sun_spread, self.sun_channels)); }
         if self.cost_coupling < 0.0 || self.cost_coupling > 0.01 { v.push(format!("--cost-coupling {} (coupling maintenance cost must be in [0, 0.01])", self.cost_coupling)); }
         if self.write_trail < 0.0 || self.write_trail > 2.0 { v.push(format!("--write-trail {} (wake advection offset must be in [0, 2] grid squares)", self.write_trail)); }
+        if self.long_range > 8 || self.sun_channels + self.long_range > F as u32 { v.push(format!("--long-range {} (must be 0..=8 and sun-channels + long-range <= {})", self.long_range, F)); }
+        if self.long_diff < 0.0 || self.long_diff > 0.15 { v.push(format!("--long-diff {} (per-pass long-range diffusion must be in [0, 0.15])", self.long_diff)); }
+        if self.long_steps > 12 { v.push(format!("--long-steps {} (must be 0..=12 extra passes)", self.long_steps)); }
+        if self.long_decay < 0.0 || self.long_decay > 0.01 { v.push(format!("--long-decay {} (long-range decay override must be in [0, 0.01], 0=keep world decay)", self.long_decay)); }
         if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
         if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
         if self.think_every != 1 { v.push(format!("--think-every {} (Fraser thinks every tick = 1)", self.think_every)); }
@@ -1967,6 +1985,7 @@ pub struct Engine {
     bound_off: u64,
     bound_words: u64,
     p_diffuse: wgpu::ComputePipeline,
+    p_diffuse_long: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
     p_fraser: Option<wgpu::ComputePipeline>,
@@ -2389,6 +2408,9 @@ impl Engine {
             ("PUSH_BASIN", cfg.push_basin.max(0.0) as f64),
             ("DIFF_MULTI", if cfg.diff_multi != 0.0 { 1.0 } else { 0.0 }),
             ("DIFF_SUBS", cfg.field_substeps as f64),
+            ("LONG_N", cfg.long_range as f64),
+            ("LONG_D", cfg.long_diff.clamp(0.0, 0.15) as f64),
+            ("LONG_K", cfg.long_decay.max(0.0) as f64),
             ("GRAD_GAIN", cfg.grad_gain as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
@@ -2501,6 +2523,7 @@ impl Engine {
         });
         let p_recycle = mk(if cfg.recycle_regions > 1 { "recycle_step_reg" } else { "recycle_step" });
         let p_diffuse = mk("field_diffuse");
+        let p_diffuse_long = mk("field_diffuse_long");
         let p_spawn = mk("spawn");
         let mut agent_binds = Vec::new();
         let mut reverse_agents = Vec::new();
@@ -2607,6 +2630,7 @@ impl Engine {
             bound_off,
             bound_words: sorb_words,
             p_diffuse,
+            p_diffuse_long,
             p_spawn,
             p_agents,
             p_fraser,
@@ -2935,6 +2959,18 @@ impl Engine {
                 pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             }
             self.advance_field(enc);
+        }
+        // --long-range K: extra diffusion passes restricted to the first K organic channels.
+        if self.cfg.long_range > 0 && self.cfg.long_steps > 0 {
+            for _ in 0..self.cfg.long_steps {
+                {
+                    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("diffuse_long"), timestamp_writes: None });
+                    pass.set_bind_group(0, &self.bind, &[]);
+                    pass.set_pipeline(&self.p_diffuse_long);
+                    pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+                }
+                self.advance_field(enc);
+            }
         }
         if cleared < self.delta.size() {
             enc.clear_buffer(&self.delta, cleared, None);
@@ -5807,6 +5843,19 @@ mod shader_variants {
         let mut wtbad = ok.clone();
         wtbad.write_trail = 5.0;
         assert!(!wtbad.fraser_violations().is_empty(), "write-trail 5 must be rejected");
+        // Long-range organic channels: 0..=8, per-pass diff <= 0.15, steps <= 12, decay override <= 0.01.
+        let mut lr = ok.clone();
+        lr.long_range = 4;
+        lr.long_diff = 0.15;
+        lr.long_steps = 4;
+        lr.long_decay = 0.001;
+        assert!(lr.fraser_violations().is_empty(), "long-range config must be fraser-gate legal: {:?}", lr.fraser_violations());
+        let mut lrbad = ok.clone();
+        lrbad.long_range = 20;
+        assert!(!lrbad.fraser_violations().is_empty(), "long-range 20 must be rejected");
+        let mut lrbad2 = ok.clone();
+        lrbad2.long_diff = 0.2;
+        assert!(!lrbad2.fraser_violations().is_empty(), "long-diff 0.2 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
