@@ -2194,11 +2194,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // Pure Fraser absorption-driven proportional local-gradient (d=1) basin force with per-channel
     // smooth tanh saturation: smooth linear spring near ridges/basins (|grad| -> 0, zero chatter),
     // yet full-strength unit push on smooth long-range (L=20..40) halos without sharp L=1 spikes
-    // drowning out broad clearing halos.
+    // drowning out broad clearing halos. Gradient sampled at the cell's evolved sense range rr
+    // (central difference / 2rr = true derivative), matching the RNN's gradient inputs.
     let lg = 0.5 * vec2f(
-      sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
-      sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
-    );
+      sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
+      sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
+    ) / rr;
     let g_rel = lg / (abs(val) + p.floor);
     let gl = length(g_rel);
     let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
@@ -2213,10 +2214,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     //   clearing/cohesive force than 1 stray cell, while quiet 0.005 trace smears stay calm instead of boiling.
     // - Strictly gated by NN absorb gate (ag) and heritable uptake rate (rate), decoupled from 1/N
     //   crowd-sharing paralysis; min(..., 16.0) & clamp(..., -16, 16) guarantee NaN-free tanh.
+    // Chemotaxis at the cell's evolved per-channel sense range rr (central difference / 2rr):
+    // motion and the RNN's gradient senses now read the field at the same scale.
     let lg = 0.5 * vec2f(
-      sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
-      sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
-    );
+      sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
+      sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
+    ) / rr;
     let pvc = tanh(clamp(select(pv.x, pv.y, odd) - NOXIOUS_PUSH * max(0.0, -evc), -16.0, 16.0));
     let fvec = ag * rate * lg * p.push_scale * cpl_push(i);
     let fl = length(fvec);
@@ -2373,9 +2376,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     var pf = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
     if (PUSH_BASIN > 0.0) {
       let lg = 0.5 * vec2f(
-        sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
-        sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
-      );
+        sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
+        sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
+      ) / rr;
       let g_rel = lg / (abs(val) + p.floor);
       let gl = length(g_rel);
       let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
@@ -2384,9 +2387,9 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       pf = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
     } else if (PUSH_ABSORB) {
       let lg = 0.5 * vec2f(
-        sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
-        sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
-      );
+        sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
+        sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
+      ) / rr;
       let fvec = rate * lg * p.push_scale;
       let fl = length(fvec);
       if (fl > 1e-9) {

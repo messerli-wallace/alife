@@ -582,7 +582,9 @@ pub struct Cfg {
     pub signal_decay: f32,
     /// newborns' push response to the signal channels (+ = attracted); heritable after that
     pub signal_pull: f32,
-    /// --strict-fraser 1: hard-error on any flag/setting outside Fraser Price's minimal field-only spec
+    /// --fraser-gate 1 (legacy alias --strict-fraser 1): hard-error on crutch flags/settings outside the Fraser core.
+/// NOTE: this is a crutch-flag gate, not a guarantee that every research knob (phys, ev-norm, aim-gain,
+/// push-scale, age-rate/death, div-min, sun-channels ...) is Fraser-bounded; label runs "fraser-gate" not "strict Fraser".
     pub strict_fraser: bool,
     /// --sense-inv K (>0): feed rotationally invariant field derivatives (|rgd| and dot(rgd, v_hat)) scaled by field_scale * K
     pub sense_inv: f32,
@@ -1033,7 +1035,8 @@ impl Cfg {
             "recycle_rate" => self.recycle_rate = f()?,
             "recycle_waste" => self.recycle_waste = f()?,
             "strict_energy" => self.strict_energy = u()?.min(1),
-            "strict_fraser" => self.strict_fraser = u()? != 0,
+            "fraser_gate" => self.strict_fraser = u()? != 0,
+        "strict_fraser" => self.strict_fraser = u()? != 0, // legacy alias for --fraser-gate
             "sense_inv" => self.sense_inv = f()?.max(0.0),
             "input_noise" => self.input_noise = f()?.max(0.0),
             "sense_self" => self.sense_self = f()?.max(0.0),
@@ -1551,6 +1554,7 @@ impl Cfg {
         if self.strict_energy != 1 { v.push("--strict-energy 0 (requires strict energy accounting = 1)".into()); }
         if self.sense_ch == 0.0 { v.push("--sense-ch 0 (Fraser requires per-channel evolved sense ranges = 1)".into()); }
         if self.push_absorb == 0.0 { v.push("--push-absorb 0 (Fraser drives motion from absorption = 1)".into()); }
+        if self.push_basin < 0.0 || self.push_basin > 64.0 { v.push(format!("--push-basin {} (admitted absorption-proportional basin force must be in [0, 64])", self.push_basin)); }
         if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
         if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
         if self.think_every != 1 { v.push(format!("--think-every {} (Fraser thinks every tick = 1)", self.think_every)); }
@@ -1576,7 +1580,6 @@ impl Cfg {
         ban_f(&mut v, "push-prop", self.push_prop, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-lin", self.push_lin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-free", self.push_free, "non-Fraser force override (use --push-absorb 1)");
-        ban_f(&mut v, "push-basin", self.push_basin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-signed", self.push_signed, "non-Fraser signed push");
         ban_f(&mut v, "push-grad", self.push_grad, "divides push by (val + floor), crushing weak cell-written gradients quadratically");
         ban_f(&mut v, "gate-softmax", self.gate_softmax, "non-Fraser 1-hot gate softmax (blinds 31/32 channels)");
@@ -5655,6 +5658,21 @@ mod shader_variants {
         let mut noxbad = nox.clone();
         noxbad.noxious_push = 3.0;
         assert!(!noxbad.fraser_violations().is_empty(), "noxious push 3 must be rejected");
+        // Absorption-proportional basin force re-admitted 2026-12-30 (bounded [0, 64]).
+        let mut pb = ok.clone();
+        pb.push_basin = 8.0;
+        assert!(pb.fraser_violations().is_empty(), "push-basin 8 must be fraser-gate legal: {:?}", pb.fraser_violations());
+        let mut pbbad = ok.clone();
+        pbbad.push_basin = 100.0;
+        assert!(!pbbad.fraser_violations().is_empty(), "push-basin 100 must be rejected");
+        let mut pbbad2 = ok.clone();
+        pbbad2.push_basin = -1.0;
+        assert!(!pbbad2.fraser_violations().is_empty(), "negative push-basin must be rejected");
+        // --fraser-gate is the canonical name; --strict-fraser remains a legacy alias.
+        let fg = Cfg::parse([
+            "--fraser", "1", "--strict-energy", "1", "--fraser-gate", "1",
+        ].into_iter().map(String::from)).unwrap();
+        assert!(fg.strict_fraser && fg.fraser_violations().is_empty());
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
