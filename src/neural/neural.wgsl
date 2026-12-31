@@ -775,11 +775,17 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
       g = exp(-(a * a / (SUN_ELONG * SUN_ELONG) + b * b) / (src.z * src.z));
     }
     if (g < 0.01) { continue; }
-    let v = field_next[base + c];
-    let q = src.w * g * max(1.0 - v / p.sun_cap, 0.0);
-    field_next[base + c] = v + kpay * q;
-    rec.y += kpay * q;
-    rec.z += q;
+    let spread = select(max(SUN_SPREAD, 1u), 1u, c >= SUN_CH);
+    let cstep = max(SUN_CH / spread, 1u);
+    for (var j = 0u; j < spread; j++) {
+      let cj = select((c + j * cstep) % SUN_CH, c, c >= SUN_CH);
+      if (!cyclic && cj % stride != lane) { continue; }
+      let v = field_next[base + cj];
+      let q = (src.w * g * max(1.0 - v / p.sun_cap, 0.0)) / f32(spread);
+      field_next[base + cj] = v + kpay * q;
+      rec.y += kpay * q;
+      rec.z += q;
+    }
   }
   if (SUN_BASE > 0.0) {
     for (var c = lane; c < SUN_CH; c += stride) {
@@ -1582,6 +1588,13 @@ override LOCAL_OFF: u32 = 0u;
 // Decouples physical propulsion from brain sense span rr and preserves gradient magnitude |grad| so cells
 // smoothly settle into 1-cell spines/rings/basins instead of bang-bang overshooting.
 override PUSH_BASIN: f32 = 0.0;
+// --sun-spread S (1..=min(SUN_CH,8)): world solar spectrum. Each sun source feeds S of the SUN_CH sun
+// channels (evenly stepped from its base channel) with its light split 1/S each, so total supply is
+// unchanged but different places expose different spectra (regional niches instead of one shared sun diet).
+override SUN_SPREAD: u32 = 1u;
+// --cost-coupling eps (0..0.01): metabolic maintenance cost of heritable field-coupling machinery:
+// upkeep += eps * (max(cpl_abs-1,0) + max(cpl_push-1,0)). "Everything costs energy": caps free gain ratchet.
+override COST_COUPLING: f32 = 0.0;
 // --diff-multi 1: per-channel multi-scale isotropic lap9 diffusion split evenly across DIFF_SUBS + 1 passes
 // (1 pass in field_cell after fresh delta + DIFF_SUBS post-delta field_diffuse substeps, each clamped to dsub <= 0.15
 // for strict positivity and zero checkerboard overshoot).
@@ -3287,6 +3300,10 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
 
   // Living costs: a base rate, more for a bigger brain, more for moving fast.
   var cost = p.upkeep * tempo(i) + p.brain_cost * f32(units) * select(1.0, f32(max(p.think_every, 1u)) / f32(think_t(i)), CLOCK) + p.move_cost * dot(v, v);
+  if (COST_COUPLING > 0.0) {
+    // heritable coupling machinery maintenance: stronger absorption/push coupling costs energy every tick
+    cost += COST_COUPLING * (max(cpl_abs(i) - 1.0, 0.0) + max(cpl_push(i) - 1.0, 0.0));
+  }
   if (GATE_COST > 0.0 && p.absorb_ctl != 0.0) {
     workgroupBarrier();
     s_red[l] = vec4f(ag, 0.0, 0.0, 0.0);

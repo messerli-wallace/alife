@@ -183,6 +183,9 @@ pub struct Cfg {
     /// seed of where the suns are and when they jump; 0 = --seed
     pub sun_seed: u32,
     pub sun_channels: u32,
+    /// Solar spectrum as a world property: each sun source feeds this many sun channels (1 = old single-channel
+    /// sun; up to min(sun_channels, 8)), total supply split 1/S each so different places expose different spectra.
+    pub sun_spread: u32,
     pub n_src: u32,
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
     /// suns, suns 1/s as wide and wandering 1/s as far, so every cell sees the same world.
@@ -419,6 +422,9 @@ pub struct Cfg {
     pub poison_leak: f32,
     /// > 0: uniform ambient energy drizzle per tick on c < sun_channels (zero circular spotlights)
     pub sun_base: f32,
+    /// Metabolic maintenance cost per unit excess heritable field coupling (cpl_abs-1 + cpl_push-1):
+    /// upkeep += cost_coupling * (max(cpl_abs-1,0) + max(cpl_push-1,0)). 0 = off. Strict range [0, 0.01].
+    pub cost_coupling: f32,
     /// > 0: true distance-dependent proportional multi-channel gradient push (replaces saturated unit-vector push)
     pub push_prop: f32,
     /// 1 = NN absorb gates act as signed chemotaxis weights (2*ag - 1) in PUSH_PROP (isocontour rings & swimming)
@@ -636,6 +642,7 @@ impl Default for Cfg {
             chem_seed: 0,
             sun_seed: 0,
             sun_channels: 4,
+            sun_spread: 1,
             n_src: 8,
             lifespan: 3000,
             spawn_n: 200,
@@ -717,6 +724,7 @@ impl Default for Cfg {
             grad_gain: 0.25,
             poison_leak: 0.0,
             sun_base: 0.0,
+            cost_coupling: 0.0,
             push_prop: 0.0,
             push_signed: 0.0,
             push_sharp: 1.0,
@@ -993,6 +1001,7 @@ impl Cfg {
             "chem_seed" => self.chem_seed = u()?,
             "sun_seed" => self.sun_seed = u()?,
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
+            "sun_spread" => self.sun_spread = u()?,
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
             "absorb_ctl" => self.absorb_ctl = f()?,
@@ -1139,6 +1148,7 @@ impl Cfg {
             "div_free" => self.div_free = f()?,
             "div_local" => self.div_local = f()?,
             "push_basin" => self.push_basin = f()?,
+            "cost_coupling" => self.cost_coupling = f()?,
             "diff_multi" => self.diff_multi = f()?,
             "grad_gain" => self.grad_gain = f()?,
             "poison_leak" => self.poison_leak = f()?,
@@ -1555,6 +1565,8 @@ impl Cfg {
         if self.sense_ch == 0.0 { v.push("--sense-ch 0 (Fraser requires per-channel evolved sense ranges = 1)".into()); }
         if self.push_absorb == 0.0 { v.push("--push-absorb 0 (Fraser drives motion from absorption = 1)".into()); }
         if self.push_basin < 0.0 || self.push_basin > 64.0 { v.push(format!("--push-basin {} (admitted absorption-proportional basin force must be in [0, 64])", self.push_basin)); }
+        if self.sun_spread < 1 || self.sun_spread > self.sun_channels.min(8) { v.push(format!("--sun-spread {} (solar spectrum spread must be in 1..=min(sun-channels {}, 8))", self.sun_spread, self.sun_channels)); }
+        if self.cost_coupling < 0.0 || self.cost_coupling > 0.01 { v.push(format!("--cost-coupling {} (coupling maintenance cost must be in [0, 0.01])", self.cost_coupling)); }
         if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
         if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
         if self.think_every != 1 { v.push(format!("--think-every {} (Fraser thinks every tick = 1)", self.think_every)); }
@@ -2265,6 +2277,8 @@ impl Engine {
             ("MACRO_P", cfg.macro_p as f64),
             ("SOURCES", if cfg.sources != 0 { 1.0 } else { 0.0 }),
             ("SUN_CH", cfg.sun_channels as f64),
+            ("SUN_SPREAD", cfg.sun_spread.max(1) as f64),
+            ("COST_COUPLING", cfg.cost_coupling.max(0.0) as f64),
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
             ("CATALYST_POOL", if cfg.catalyst_pool != 0.0 { 1.0 } else { 0.0 }),
@@ -5673,6 +5687,19 @@ mod shader_variants {
             "--fraser", "1", "--strict-energy", "1", "--fraser-gate", "1",
         ].into_iter().map(String::from)).unwrap();
         assert!(fg.strict_fraser && fg.fraser_violations().is_empty());
+        // Solar-spectrum world property and coupling-maintenance cost are fraser-gate legal within bounds.
+        let mut ss = ok.clone();
+        ss.sun_spread = 2;
+        assert!(ss.fraser_violations().is_empty(), "sun-spread 2 must be fraser-gate legal: {:?}", ss.fraser_violations());
+        let mut ssbad = ok.clone();
+        ssbad.sun_spread = 5;
+        assert!(!ssbad.fraser_violations().is_empty(), "sun-spread 5 > sun-channels 4 must be rejected");
+        let mut cc = ok.clone();
+        cc.cost_coupling = 0.0005;
+        assert!(cc.fraser_violations().is_empty(), "cost-coupling 0.0005 must be fraser-gate legal: {:?}", cc.fraser_violations());
+        let mut ccbad = ok.clone();
+        ccbad.cost_coupling = 0.05;
+        assert!(!ccbad.fraser_violations().is_empty(), "cost-coupling 0.05 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
