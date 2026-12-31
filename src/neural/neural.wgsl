@@ -131,6 +131,13 @@ override CATALYST_POOL: bool = false;
 override CONVERT_RATE: f32 = 0.0;
 override CONVERT_SRC: u32 = 0u;
 override CONVERT_DST: u32 = 0u;
+// --sorb: reversible sorption of organic channels (c >= SUN_CH) to an immobile bound plane at
+// BOUND_OFF + id*F + c: x = clamp(KON*mobile - KOFF*bound, -bound, mobile); mobile -= x;
+// bound += x; both decay; bound is not absorbed. Conservative transfer, retards halo diffusion.
+override SORB: bool = false;
+override BOUND_OFF: u32 = 0u;
+override SORB_KON: f32 = 0.0;
+override SORB_KOFF: f32 = 0.0;
 // --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
 override SUN_ELONG: f32 = 1.0;
 override INHERIT: bool = false;
@@ -696,6 +703,7 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
   let d2 = cidx(x - 1, y + 1) * F;
   let d3 = cidx(x + 1, y + 1) * F;
   let base = id * F;
+  let sbase = BOUND_OFF + id * F;
   let channels = select(F, SUN_CH, p.tick == 0u && !MINERAL && !SEASON_FLIP && p.signals == 0u);
   for (var c = lane; c < channels; c += stride) {
     let v = field[base + c];
@@ -731,6 +739,14 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
         let lap_u = field[n0 + c - 1u] + field[n1 + c - 1u] + field[n2 + c - 1u] + field[n3 + c - 1u] - 4.0 * u;
         out = (1.0 - dc) * v + SIG_WAVE * (0.25 * lap_u - 0.04 * u) + dep;
       }
+    }
+    if (SORB && c >= SUN_CH) {
+      var mob = max(out, 0.0);
+      let bd = max(field[sbase + c], 0.0) * (1.0 - decay_of(c));
+      let xs = clamp(SORB_KON * mob - SORB_KOFF * bd, -bd, mob);
+      mob -= xs;
+      out = mob;
+      field_next[sbase + c] = bd + xs;
     }
     field_next[base + c] = out;
     if (stride > 1u) {
