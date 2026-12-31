@@ -27,7 +27,7 @@ Use `--fraser 1 --strict-energy 1 --strict-fraser 1` for pure Fraser-core experi
 ### Banned Hack Flags (Must Stay `0` / Off in Research Runs)
 Unless running an explicit historical ablation clearly labeled as a control, keep all organism-forcing shortcuts disabled:
 - Direct particle interactions / morphology crutches: `--steric 0`, `--predation 0`, `--kin-bite 0`, `--cohere 0`, `--kin-cohere 0`, `--wake-align 0`
-- Behavioral / ecological crutches: `--nn-motor 0`, `--waste-trail 0`, `--write-trail 0`, `--goldilocks 0`, `--catalyst 0`, `--coop-abs 0`, `--recoil 0`, `--e-move 0`, `--div-reg 0`, `--div-local 0`, `--signals 0`
+- Behavioral / ecological crutches: `--nn-motor 0`, `--waste-trail 0`, `--goldilocks 0`, `--catalyst 0`, `--coop-abs 0`, `--recoil 0`, `--e-move 0`, `--div-reg 0`, `--div-local 0`, `--signals 0`
 
 ### Gatekeeping Test for Any New Engine Knob
 Before proposing or implementing any new physics parameter, verify it passes **all four** checks:
@@ -91,6 +91,7 @@ Every run MUST pass a fast 3,000-tick ignition check (`born > 0`, `ovf 0`, `nega
 - **Chemotaxis at the evolved sense range (2026-12-30):** PUSH_BASIN and PUSH_ABSORB gradient estimates now sample `±rr` (per-channel evolved sense range) with central difference `/ 2rr` instead of fixed `±1 px`, so motion and the RNN's gradient inputs read the field at the same scale (no new state, conservation unchanged).
 - **Solar spectrum as a world property (`--sun-spread S`, 2026-12-30):** each sun source feeds `S` of the `sun_channels` channels (evenly stepped from its base channel) with its light split `1/S` each, so total supply is unchanged but different locations expose different spectra (regional niches instead of one shared sun diet). `S in 1..=min(sun_channels, 8)`; `S=1` is the old single-channel-per-source sun. Field-only, morphology-agnostic, conservation-safe.
 - **Coupling-maintenance transport cost (`--cost-coupling ε`, 2026-12-30):** extra upkeep proportional to excess heritable field coupling: `upkeep_eff = upkeep + ε·(max(cpl_abs−1,0) + max(cpl_push−1,0))` (on top of the existing `move_cost·|v|²` drag dissipation). "Everything costs energy": extra receptors/transporters cost energy every tick, capping the free `2^(g·phys)` gain ratchet. `ε in [0, 0.01]` (try 0.00025–0.0015); conservation-safe dissipation.
+- **Wake advection of emitted chemistry (`--write-trail D`, re-admitted 2026-12-31):** a moving cell's writes are deposited D grid squares behind it along its velocity direction instead of on its own square (exact same energy, mass-conserving flush); universal moving-source/wake transport law, morphology-agnostic, field-mediated, conservation-safe; D in [0, 2]. Gives moving emitters a trail so chemistry can break front/back symmetry.
 - **Super-packing:** no strict run has yet exceeded Fano ~4.9 (â‰¥20-cell pixels holding ~6% of cells at 30k); the `--upkeep 0.0008..0.002` advice above keeps the *mean-field* supply ceiling high, but the unsolved gap is a first-principles collective payoff to density (see `research/TODO-2026-12-29.md`).
 - **Fraser frame facts (verified from HUDs 2026-12-29):** tick numbers are legible in only 4 of 43 frame folders (older clips use `zoom/pop/steps-s` without tick). Earliest 3M-world tick read: 471 (~80% black map); latest: 82,539; ladder world starts at 255 (inoculum only). HUD pop sits at ~3.0M (2,999,190â€“3,000,111) on a 1kÃ—1kÃ—32 grid. The "70â€“85% black map" claim holds for the tick-471 frame only â€” other frames are ~half dark (16,881) or full-frame colonies (79,505) with cream/white backgrounds. No generation counter exists in the HUD; Fraser says 10sâ€“100s generations in ~1 min wall; footage is timelapsed in places and ticks jump between clips. Predation is not demonstrable from stills.
 
@@ -98,4 +99,5 @@ Every run MUST pass a fast 3,000-tick ignition check (`born > 0`, `ovf 0`, `nega
 
 - This repository is public (MIT). Never put local usernames, emails, hostnames, private network names, or local absolute paths in committed files or commit messages.
 - Never `git add -f` gitignored research/handoff/local files, and never bypass pre-commit hooks (`--no-verify`).
+
 

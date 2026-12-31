@@ -1568,6 +1568,7 @@ impl Cfg {
         if self.push_basin < 0.0 || self.push_basin > 64.0 { v.push(format!("--push-basin {} (admitted absorption-proportional basin force must be in [0, 64])", self.push_basin)); }
         if self.sun_spread < 1 || self.sun_spread > self.sun_channels.min(8) { v.push(format!("--sun-spread {} (solar spectrum spread must be in 1..=min(sun-channels {}, 8))", self.sun_spread, self.sun_channels)); }
         if self.cost_coupling < 0.0 || self.cost_coupling > 0.01 { v.push(format!("--cost-coupling {} (coupling maintenance cost must be in [0, 0.01])", self.cost_coupling)); }
+        if self.write_trail < 0.0 || self.write_trail > 2.0 { v.push(format!("--write-trail {} (wake advection offset must be in [0, 2] grid squares)", self.write_trail)); }
         if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
         if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
         if self.think_every != 1 { v.push(format!("--think-every {} (Fraser thinks every tick = 1)", self.think_every)); }
@@ -1690,7 +1691,6 @@ impl Cfg {
         ban_f(&mut v, "aim-signed", self.aim_signed, "non-Fraser signed aim");
         ban_f(&mut v, "aim-hard", self.aim_hard, "non-Fraser hard argmax aim");
         ban_f(&mut v, "aim-l2", self.aim_l2, "non-Fraser L2 aim (Fraser uses unit-vector softmax aim)");
-        ban_f(&mut v, "write-trail", self.write_trail, "non-Fraser write trail");
         ban_f(&mut v, "waste-trail", self.waste_trail, "non-Fraser waste trail");
         ban_f(&mut v, "write-force", self.write_force, "non-Fraser forced writes");
         ban_f(&mut v, "recoil", self.recoil, "non-Fraser write recoil");
@@ -1807,6 +1807,35 @@ struct World {
     decay: [f32; F],
     src: Vec<([f32; 2], [f32; 4], u32)>, // centre, (ax, ay, wx, wy) drift, channel
     phase: Vec<f32>,
+    /// --sun-spread S>1: per-source bitmask of sun channels fed (0 when S=1).
+    mask: Vec<u32>,
+}
+
+/// Channel subset fed by sun source `s` when `--sun-spread S` > 1: S seed-chosen channels of
+/// 0..sun_channels, total light split 1/S (unchanged total supply). S=1 returns 0 (old path).
+fn sun_mask(c: &Cfg, s: usize, ch: u32) -> u32 {
+    if c.sun_spread <= 1 || ch >= c.sun_channels {
+        return 0;
+    }
+    let mut h = (if c.sun_seed != 0 { c.sun_seed } else { c.seed } as u64)
+        ^ ((s as u64) << 32)
+        ^ 0xA5A5_5A5A_1234_5678u64;
+    let mut nx = || {
+        h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = h;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) >> 32
+    };
+    let mut pool: Vec<u32> = (0..c.sun_channels).collect();
+    let k = (c.sun_spread as usize).min(pool.len());
+    let mut m = 0u32;
+    for i in 0..k {
+        let j = i + (nx() as usize) % (pool.len() - i);
+        pool.swap(i, j);
+        m |= 1u32 << pool[i];
+    }
+    m
 }
 
 impl World {
@@ -1858,6 +1887,7 @@ impl World {
         }
         let mut src = Vec::new();
         let mut phase = Vec::new();
+        let mut mask = Vec::new();
         for s in 0..c.n_src as usize {
             // at scale s: centres reach to 0.3/s of the edge, wander 1/s as far (same for s = 1)
             let (ws, cr) = (c.world_scale, if c.wrap != 0.0 { 1.0 } else { 1.0 - 0.3 / c.world_scale });
@@ -1866,8 +1896,9 @@ impl World {
             let ch = if s >= c.n_src as usize - c.n_mineral() { c.min_ch() } else { (s as u32) % c.sun_channels };
             src.push((centre, drift, ch));
             phase.push(r.f() * std::f32::consts::TAU);
+            mask.push(sun_mask(c, s, ch));
         }
-        Self { diff, decay, src, phase }
+        Self { diff, decay, src, phase, mask }
     }
 }
 
@@ -1932,6 +1963,9 @@ pub struct Engine {
     p_recycle: wgpu::ComputePipeline,
     /// --recycle: float index of the pool plane in the field
     recycle_off: u64,
+    /// --sorb: word offset and length of the immobile bound organic plane (0 when sorption off)
+    bound_off: u64,
+    bound_words: u64,
     p_diffuse: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
@@ -2540,6 +2574,7 @@ impl Engine {
         let p_merge_copy = mk("merge_copy");
         let p_free = mk("free_collect");
         let world = World::new(&cfg);
+        let sorb_words = if cfg.sorb_kon > 0.0 { cells * F as u64 } else { 0 };
         let mut eng = Self {
             gpu,
             cfg,
@@ -2569,6 +2604,8 @@ impl Engine {
             p_channels,
             p_recycle,
             recycle_off,
+            bound_off,
+            bound_words: sorb_words,
             p_diffuse,
             p_spawn,
             p_agents,
@@ -2659,28 +2696,7 @@ impl Engine {
             src_dir[s / 2][(s % 2) * 2] = ux;
             src_dir[s / 2][(s % 2) * 2 + 1] = uy;
             src_ch[s / 4][s % 4] = *ch;
-            // --sun-spread S>1: each sun source feeds a seed-chosen subset of S sun channels (bitmask).
-            // Total light is split 1/S across the subset, so total supply is unchanged.
-            let mut m = 0u32;
-            if c.sun_spread > 1 && *ch < c.sun_channels {
-                let mut h = (if c.sun_seed != 0 { c.sun_seed } else { c.seed } as u64)
-                    ^ ((s as u64) << 32) ^ 0xA5A5_5A5A_1234_5678u64;
-                let mut nx = || {
-                    h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);
-                    let mut z = h;
-                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-                    (z ^ (z >> 31)) >> 32
-                };
-                let mut pool: Vec<u32> = (0..c.sun_channels).collect();
-                let k = (c.sun_spread as usize).min(pool.len());
-                for i in 0..k {
-                    let j = i + (nx() as usize) % (pool.len() - i);
-                    pool.swap(i, j);
-                    m |= 1u32 << pool[i];
-                }
-            }
-            src_mask[s / 4][s % 4] = m;
+            src_mask[s / 4][s % 4] = w.mask[s];
         }
         let mut diff = [[0f32; 4]; 8];
         let mut decay = [[0f32; 4]; 8];
@@ -4043,14 +4059,22 @@ impl Engine {
         // (absorb/push/write), all times --phys.
         let (mut dsum, mut dsq, mut gsum, mut gsq, mut pn) = (0f32, 0f32, 0f32, 0f32, 0f32);
         let (mut casum, mut casq, mut cpsum, mut cpsq, mut cwsum, mut cwsq) = (0f32, 0f32, 0f32, 0f32, 0f32, 0f32);
+        let (mut cla, mut clp, mut clw, mut cpay) = (0f32, 0f32, 0f32, 0f32);
         let mut csum = 0f32;
         for &s in &alive {
             csum += self.cfg.cohere_bias + half(s, (self.lay.off_trait + 3) * 2).clamp(-2.0, 2.0);
             let d = half(s, (self.lay.off_trait + 2) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
             let g = half(s, (self.lay.off_trait + 2) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
-            let ca = half(s, (self.lay.off_trait + 4) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
-            let cp = half(s, (self.lay.off_trait + 4) * 2 + 1).clamp(-3.0, 3.0) * self.cfg.phys;
-            let cw = half(s, (self.lay.off_trait + 5) * 2).clamp(-3.0, 3.0) * self.cfg.phys;
+            let ca0 = half(s, (self.lay.off_trait + 4) * 2);
+            let cp0 = half(s, (self.lay.off_trait + 4) * 2 + 1);
+            let cw0 = half(s, (self.lay.off_trait + 5) * 2);
+            let ca = ca0.clamp(-3.0, 3.0) * self.cfg.phys;
+            let cp = cp0.clamp(-3.0, 3.0) * self.cfg.phys;
+            let cw = cw0.clamp(-3.0, 3.0) * self.cfg.phys;
+            if ca0.abs() >= 3.0 { cla += 1.0; }
+            if cp0.abs() >= 3.0 { clp += 1.0; }
+            if cw0.abs() >= 3.0 { clw += 1.0; }
+            cpay += (ca.exp2().max(1.0) - 1.0) + (cp.exp2().max(1.0) - 1.0);
             dsum += d;
             dsq += d * d;
             gsum += g;
@@ -4064,7 +4088,7 @@ impl Engine {
         let (dm, gm) = (dsum / pn, gsum / pn);
         let (cam, cpm, cwm) = (casum / pn, cpsum / pn, cwsum / pn);
         let mut phys = format!(
-            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}  coupling abs x{:.2} (sd {:.2}) push x{:.2} (sd {:.2}) write x{:.2} (sd {:.2})",
+            "  phys: damp x{:.2} (log2 sd {:.2})  gain x{:.2} (log2 sd {:.2})  cohere {:+.2}  coupling abs x{:.2} (sd {:.2}) push x{:.2} (sd {:.2}) write x{:.2} (sd {:.2})  clamp>3 abs/push/write {:.0}/{:.0}/{:.0}%{}",
             dm.exp2(),
             (dsq / pn - dm * dm).max(0.0).sqrt(),
             gm.exp2(),
@@ -4075,7 +4099,11 @@ impl Engine {
             cpm.exp2(),
             (cpsq / pn - cpm * cpm).max(0.0).sqrt(),
             cwm.exp2(),
-            (cwsq / pn - cwm * cwm).max(0.0).sqrt()
+            (cwsq / pn - cwm * cwm).max(0.0).sqrt(),
+            100.0 * cla / pn,
+            100.0 * clp / pn,
+            100.0 * clw / pn,
+            if self.cfg.cost_coupling > 0.0 { format!("  coupling_cost {:.4}/t", self.cfg.cost_coupling * cpay / pn) } else { String::new() }
         );
         if self.cfg.absorb_ctl != 0.0 {
             // Absorb gates over the channels a cell actually tastes (rate > 0.3): mean, spread
@@ -4447,7 +4475,7 @@ fn sheet_line(parts: &[Particle], res: usize) -> String {
     };
     let mut seen = vec![false; g * g];
     let mut stack = Vec::new();
-    let (mut occ_n, mut sheets, mut largest_cells) = (0usize, 0usize, 0usize);
+    let (mut occ_n, mut sheets, mut largest_cells, mut largest_px) = (0usize, 0usize, 0usize, 0usize);
     for s in 0..g * g {
         if seen[s] || cnt[s] == 0 { continue; }
         seen[s] = true;
@@ -4465,6 +4493,7 @@ fn sheet_line(parts: &[Particle], res: usize) -> String {
         }
         let _ = edge;
         occ_n += area;
+        largest_px = largest_px.max(area);
         if area >= 16 { sheets += 1; }
         largest_cells = largest_cells.max(cells);
     }
@@ -4473,38 +4502,56 @@ fn sheet_line(parts: &[Particle], res: usize) -> String {
     let pct = |q: f32| -> u32 {
         if v.is_empty() { 0 } else { v[((v.len() - 1) as f32 * q).round() as usize] }
     };
-    // enclosed cell-free clearings: empty 4-connected components that do not touch the border
+    // enclosed cell-free clearings: empty 4-connected components that do not touch the border.
+    // NOTE: `clearings(>=4px)` still counts ragged cracks/bays; `round(>=12px,rnd>=.4)` is the honest
+    // compact-hole sub-count: area >= 12 px (min diameter ~4), fill >= 0.35, 4*pi*A/P^2 >= 0.40.
     let mut seene = vec![false; g * g];
     let (mut clear_n, mut clear_largest, mut clear_area) = (0usize, 0usize, 0usize);
+    let (mut round_n, mut round_largest) = (0usize, 0usize);
     for s in 0..g * g {
         if seene[s] || cnt[s] > 0 { continue; }
         seene[s] = true;
         stack.push(s);
         let (mut area, mut border) = (0usize, false);
+        let (mut minx, mut maxx, mut miny, mut maxy) = (g, 0usize, g, 0usize);
+        let mut perim = 0usize;
         while let Some(c) = stack.pop() {
             area += 1;
             let (x, y) = (c % g, c / g);
+            minx = minx.min(x); maxx = maxx.max(x); miny = miny.min(y); maxy = maxy.max(y);
             if x == 0 || y == 0 || x == g - 1 || y == g - 1 { border = true; }
             for (nx, ny) in nb(c) {
                 let nc = ny * g + nx;
-                if !seene[nc] && cnt[nc] == 0 { seene[nc] = true; stack.push(nc); }
+                if cnt[nc] > 0 { perim += 1; }
+                else if !seene[nc] { seene[nc] = true; stack.push(nc); }
             }
         }
         if !border && area >= 4 {
             clear_n += 1;
             clear_largest = clear_largest.max(area);
             clear_area += area;
+            let bw = (maxx + 1 - minx) as f32;
+            let bh = (maxy + 1 - miny) as f32;
+            let fill = area as f32 / (bw * bh).max(1.0);
+            let rnd = if perim > 0 { 4.0 * std::f32::consts::PI * area as f32 / (perim * perim) as f32 } else { 0.0 };
+            if area >= 12 && fill >= 0.35 && rnd >= 0.40 {
+                round_n += 1;
+                round_largest = round_largest.max(area);
+            }
         }
     }
     format!(
-        "sheet: occ {:.1}%  comps>=16px {}  largest {:.1}% pop  cells/px p50/90/max {}/{}/{}  clearings(>=4px) {} (max {}px, {:.2}% area)",
+        "sheet: occ {:.1}%  comps>=16px {}  largest {:.1}% pop/{:.1}% occ  cells/px p50/90/max {}/{}/{}  clearings(>=4px) {} (max {}px, {:.2}% area)  round(>=12px,rnd>=.4) {} (max {}px)",
         100.0 * occ_n as f32 / (g * g) as f32,
         sheets,
         100.0 * largest_cells as f32 / alive.max(1) as f32,
+        100.0 * largest_px as f32 / occ_n.max(1) as f32,
         pct(0.5), pct(0.9), v.last().copied().unwrap_or(0),
         clear_n,
         clear_largest,
-        100.0 * clear_area as f32 / (g * g) as f32
+        100.0 * clear_area as f32 / (g * g) as f32,
+        round_n,
+        round_largest
     )
 }
 
@@ -4741,11 +4788,28 @@ fn focus(g: &Groups, zoom: f32) -> View {
 // --- driver ------------------------------------------------------------------------
 
 pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
-    let cfg = Cfg::parse(args)?;
+    let argv: Vec<String> = args.collect();
+    println!(
+        "build: alife {} stamp {}",
+        env!("CARGO_PKG_VERSION"),
+        option_env!("ALIFE_BUILD_ID").unwrap_or("dev")
+    );
+    println!("argv: {}", argv.join(" "));
+    let cfg = Cfg::parse(argv.into_iter())?;
     println!("neural: {:?}", cfg);
     cfg.warn_known_traps();
     BODY_G.store((512.0 * cfg.world_scale).round() as usize, std::sync::atomic::Ordering::Relaxed);
     let mut eng = Engine::new(cfg.clone())?;
+    println!(
+        "sun map: {}",
+        eng.world
+            .src
+            .iter()
+            .enumerate()
+            .map(|(s, (_, _, ch))| format!("s{s}->c{ch}(mask {:#x})", eng.world.mask[s]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
     let t0 = Instant::now();
     let end = eng.tick + cfg.ticks;
     let mut last = Instant::now();
@@ -4883,6 +4947,15 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 let sq = (cfg.res * cfg.res) as usize;
                 let nf = F - cfg.signals as usize;
                 let fe: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].max(0.0) as f64).sum::<f64>()).sum();
+                // --sorb: immobile bound organic mass lives after the main lanes; include it in the ledger
+                // (it is not visible to absorption/senses, so mobile field alone understates total energy).
+                let bound: f64 = if eng.bound_words > 0 {
+                    let raw = eng.read_at(&eng.field, eng.bound_off * 4, eng.bound_words * 4);
+                    let vals: &[f32] = bytemuck::cast_slice(&raw);
+                    vals.iter().map(|&v| (v.max(0.0)) as f64).sum()
+                } else {
+                    0.0
+                };
                 let ce: f64 = parts.iter().filter(|p| p.alive != 0).map(|p| p.energy.max(0.0) as f64).sum();
                 let neg: f64 = (0..sq.min(fld.len() / F)).map(|q| (0..nf).map(|k| fld[q * F + k].min(0.0) as f64).sum::<f64>()).sum();
                 // each live cell also carries its --corpse reserve (paid at birth, dropped at death)
@@ -4897,7 +4970,9 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 } else {
                     String::new()
                 };
-                println!("  ledger: cells {:.1}  field {:.1}  pool {:.1}  total {:.1}  negative field {:.1}{}", ce, fe, pl[0], ce + fe + pl[0] as f64, neg,
+                println!("  ledger: cells {:.1}  field {:.1}{}  pool {:.1}  total {:.1}  negative field {:.1}{}", ce, fe,
+                    if bound > 0.0 { format!("  bound {:.1}", bound) } else { String::new() },
+                    pl[0], ce + fe + bound + pl[0] as f64, neg,
                     if cfg.recycle > 0.0 { format!("  | sun payout k {:.3}, decayed {:.1}/tick, paid {:.1}/tick{fix}", pl[1], pl[2], pl[3]) } else { String::new() });
                 let hidden = eng.read(&eng.hidden);
                 let hid = bytemuck::cast_slice(&hidden);
@@ -5725,6 +5800,13 @@ mod shader_variants {
         let mut ccbad = ok.clone();
         ccbad.cost_coupling = 0.05;
         assert!(!ccbad.fraser_violations().is_empty(), "cost-coupling 0.05 must be rejected");
+        // Wake advection of emitted chemistry (--write-trail D) re-admitted bounded [0, 2].
+        let mut wt = ok.clone();
+        wt.write_trail = 1.0;
+        assert!(wt.fraser_violations().is_empty(), "write-trail 1 must be fraser-gate legal: {:?}", wt.fraser_violations());
+        let mut wtbad = ok.clone();
+        wtbad.write_trail = 5.0;
+        assert!(!wtbad.fraser_violations().is_empty(), "write-trail 5 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
