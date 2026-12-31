@@ -129,6 +129,7 @@ struct Params {
     gnorm: [[f32; 4]; 2],
     src: [[f32; 4]; N_SRC],
     src_ch: [[u32; 4]; N_SRC / 4],
+    src_mask: [[u32; 4]; N_SRC / 4],
     diff: [[f32; 4]; 8],
     decay: [[f32; 4]; 8],
     src_dir: [[f32; 4]; N_SRC / 2], // unit direction each source moves (two per vec4), for --sun-elong
@@ -2611,6 +2612,7 @@ impl Engine {
         let w = &self.world;
         let mut src = [[0f32; 4]; N_SRC];
         let mut src_ch = [[0u32; 4]; N_SRC / 4];
+        let mut src_mask = [[0u32; 4]; N_SRC / 4];
         let mut src_dir = [[0f32; 4]; N_SRC / 2];
         let t = tick as f32;
         for (s, (centre, d, ch)) in w.src.iter().enumerate() {
@@ -2657,6 +2659,28 @@ impl Engine {
             src_dir[s / 2][(s % 2) * 2] = ux;
             src_dir[s / 2][(s % 2) * 2 + 1] = uy;
             src_ch[s / 4][s % 4] = *ch;
+            // --sun-spread S>1: each sun source feeds a seed-chosen subset of S sun channels (bitmask).
+            // Total light is split 1/S across the subset, so total supply is unchanged.
+            let mut m = 0u32;
+            if c.sun_spread > 1 && *ch < c.sun_channels {
+                let mut h = (if c.sun_seed != 0 { c.sun_seed } else { c.seed } as u64)
+                    ^ ((s as u64) << 32) ^ 0xA5A5_5A5A_1234_5678u64;
+                let mut nx = || {
+                    h = h.wrapping_add(0x9E37_79B9_7F4A_7C15);
+                    let mut z = h;
+                    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+                    (z ^ (z >> 31)) >> 32
+                };
+                let mut pool: Vec<u32> = (0..c.sun_channels).collect();
+                let k = (c.sun_spread as usize).min(pool.len());
+                for i in 0..k {
+                    let j = i + (nx() as usize) % (pool.len() - i);
+                    pool.swap(i, j);
+                    m |= 1u32 << pool[i];
+                }
+            }
+            src_mask[s / 4][s % 4] = m;
         }
         let mut diff = [[0f32; 4]; 8];
         let mut decay = [[0f32; 4]; 8];
@@ -2728,6 +2752,7 @@ impl Engine {
             gnorm: self.gnorm,
             src,
             src_ch,
+            src_mask,
             diff,
             decay,
             src_dir,

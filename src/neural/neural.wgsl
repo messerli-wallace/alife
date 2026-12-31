@@ -341,6 +341,7 @@ struct Params {
   gnorm: array<vec4f, 2>,   // colour mode 6: population mean and 1/sd of the genome projection
   src: array<vec4f, 256>,   // x, y (world), radius, amplitude
   src_ch: array<vec4u, 64>,   // channel each source feeds
+  src_mask: array<vec4u, 64>, // --sun-spread>1: seed-chosen sun-channel bitmask per source
   diff: array<vec4f, 8>,
   decay: array<vec4f, 8>,
   src_dir: array<vec4f, 128>,   // unit direction each source moves, two per vec4 (--sun-elong)
@@ -757,12 +758,14 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
       if (FIELD_COMPETE) { atomicStore(&delta[p.res * p.res * (F + 1u) + base + c], 0); }
     }
   }
-  // Sunlight: drifting Gaussian sources, each feeding one channel, logistic.
-  let cyclic = stride == SUN_CH && !MINERAL;
+  // Sunlight: drifting Gaussian sources, each feeding one channel (or a seed-chosen subset of S channels
+  // under --sun-spread S>1, light split 1/S each), logistic.
+  let spread = max(SUN_SPREAD, 1u);
+  let cyclic = stride == SUN_CH && !MINERAL && spread <= 1u;
   let step = select(1u, stride, cyclic);
   for (var s = select(0u, lane, cyclic); s < p.n_src; s += step) {
     let c = select(p.src_ch[s / 4u][s % 4u], lane, cyclic);
-    if (c % stride != lane) { continue; }
+    if (spread <= 1u && c % stride != lane) { continue; }
     let src = p.src[s];
     var d = wp - src.xy;
     if (WRAP_POS) { d -= round(d * 0.5) * 2.0; }
@@ -775,14 +778,22 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
       g = exp(-(a * a / (SUN_ELONG * SUN_ELONG) + b * b) / (src.z * src.z));
     }
     if (g < 0.01) { continue; }
-    let spread = select(max(SUN_SPREAD, 1u), 1u, c >= SUN_CH);
-    let cstep = max(SUN_CH / spread, 1u);
-    for (var j = 0u; j < spread; j++) {
-      let cj = select((c + j * cstep) % SUN_CH, c, c >= SUN_CH);
-      if (!cyclic && cj % stride != lane) { continue; }
-      let v = field_next[base + cj];
-      let q = (src.w * g * max(1.0 - v / p.sun_cap, 0.0)) / f32(spread);
-      field_next[base + cj] = v + kpay * q;
+    if (spread > 1u && c < SUN_CH) {
+      let mask = p.src_mask[s / 4u][s % 4u];
+      let q0 = (src.w * g) / f32(spread);
+      for (var j = 0u; j < SUN_CH; j++) {
+        if (((mask >> j) & 1u) == 0u) { continue; }
+        if (j % stride != lane) { continue; }
+        let v = field_next[base + j];
+        let q = q0 * max(1.0 - v / p.sun_cap, 0.0);
+        field_next[base + j] = v + kpay * q;
+        rec.y += kpay * q;
+        rec.z += q;
+      }
+    } else {
+      let v = field_next[base + c];
+      let q = src.w * g * max(1.0 - v / p.sun_cap, 0.0);
+      field_next[base + c] = v + kpay * q;
       rec.y += kpay * q;
       rec.z += q;
     }
