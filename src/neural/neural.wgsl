@@ -765,7 +765,7 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
   let step = select(1u, stride, cyclic);
   for (var s = select(0u, lane, cyclic); s < p.n_src; s += step) {
     let c = select(p.src_ch[s / 4u][s % 4u], lane, cyclic);
-    if (spread <= 1u && c % stride != lane) { continue; }
+    if ((spread <= 1u || c >= SUN_CH) && c % stride != lane) { continue; }
     let src = p.src[s];
     var d = wp - src.xy;
     if (WRAP_POS) { d -= round(d * 0.5) * 2.0; }
