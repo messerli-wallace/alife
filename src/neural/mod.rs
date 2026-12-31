@@ -307,6 +307,10 @@ pub struct Cfg {
     /// transport and stores local chemical memory (halos/rims/moats). Bounds: kon in (0,0.5], koff in [0.0005,0.25].
     pub sorb_kon: f32,
     pub sorb_koff: f32,
+    /// --noxious-push K: noxious channels (evc < 0) add an extra phoretic push away from their
+    /// gradient: absorption-driven push polarity becomes tanh(pv - K*max(0,-evc)). Universal
+    /// valence-taxis law (toxins repel), field-mediated, conservation-safe; bounded [0, 2].
+    pub noxious_push: f32,
     /// --sun-elong L: each sun is L times longer along the way it moves than across (1 = round); its amplitude is
     /// divided by L so the total food stays the same.
     pub sun_elong: f32,
@@ -649,6 +653,7 @@ impl Default for Cfg {
             convert_dst: 0,
             sorb_kon: 0.0,
             sorb_koff: 0.0,
+            noxious_push: 0.0,
             sun_elong: 1.0,
             inherit: 0,
             corpse: 0.0,
@@ -1073,6 +1078,7 @@ impl Cfg {
             "convert_dst" => self.convert_dst = f()? as u32,
             "sorb_kon" => self.sorb_kon = f()?,
             "sorb_koff" => self.sorb_koff = f()?,
+            "noxious_push" => self.noxious_push = f()?,
             "sun_elong" => self.sun_elong = f()?.max(1.0),
             "inherit" => self.inherit = u()?,
             "corpse" => self.corpse = f()?,
@@ -1652,6 +1658,9 @@ impl Cfg {
         }
         if (self.sorb_kon > 0.0 || self.sorb_koff > 0.0) && (self.sorb_kon <= 0.0 || self.sorb_koff < 0.0005 || self.sorb_kon + self.sorb_koff > 0.5) {
             v.push(format!("--sorb requires kon in (0, 0.5], koff in [0.0005, 0.25] and kon + koff <= 0.5 (got kon {} koff {})", self.sorb_kon, self.sorb_koff));
+        }
+        if self.noxious_push < 0.0 || self.noxious_push > 2.0 {
+            v.push(format!("--noxious-push {} must be in [0, 2] (extra repulsion from evc<0 channels)", self.noxious_push));
         }
         if self.signal_decay < 0.0 || self.signal_decay > 0.05 {
             v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
@@ -2263,6 +2272,7 @@ impl Engine {
             ("BOUND_OFF", if cfg.sorb_kon > 0.0 { bound_off as f64 } else { 0.0 }),
             ("SORB_KON", cfg.sorb_kon as f64),
             ("SORB_KOFF", cfg.sorb_koff as f64),
+            ("NOXIOUS_PUSH", cfg.noxious_push as f64),
             ("SUN_ELONG", cfg.sun_elong as f64),
             ("INHERIT", if cfg.inherit != 0 { 1.0 } else { 0.0 }),
             ("CORPSE", cfg.corpse as f64),
@@ -5550,6 +5560,12 @@ mod shader_variants {
         let mut sorbbad = sorb.clone();
         sorbbad.sorb_kon = 0.6;
         assert!(!sorbbad.fraser_violations().is_empty(), "sorb-kon 0.6 must be rejected");
+        let mut nox = ok.clone();
+        nox.noxious_push = 0.5;
+        assert!(nox.fraser_violations().is_empty(), "noxious push must be strict-legal: {:?}", nox.fraser_violations());
+        let mut noxbad = nox.clone();
+        noxbad.noxious_push = 3.0;
+        assert!(!noxbad.fraser_violations().is_empty(), "noxious push 3 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),

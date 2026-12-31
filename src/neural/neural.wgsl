@@ -138,6 +138,9 @@ override SORB: bool = false;
 override BOUND_OFF: u32 = 0u;
 override SORB_KON: f32 = 0.0;
 override SORB_KOFF: f32 = 0.0;
+// --noxious-push K: noxious channels (evc < 0) add an extra push away from their gradient:
+// effective push polarity tanh(pv - K*max(0,-evc)); universal valence-taxis law, field-mediated.
+override NOXIOUS_PUSH: f32 = 0.0;
 // --sun-elong L: suns are L times longer along their motion than across. --inherit: children copy the parent's net state.
 override SUN_ELONG: f32 = 1.0;
 override INHERIT: bool = false;
@@ -2214,7 +2217,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       sample(g + vec2f(1.0, 0.0), c) - sample(g - vec2f(1.0, 0.0), c),
       sample(g + vec2f(0.0, 1.0), c) - sample(g - vec2f(0.0, 1.0), c)
     );
-    let pvc = tanh(clamp(select(pv.x, pv.y, odd), -16.0, 16.0));
+    let pvc = tanh(clamp(select(pv.x, pv.y, odd) - NOXIOUS_PUSH * max(0.0, -evc), -16.0, 16.0));
     let fvec = ag * rate * lg * p.push_scale * cpl_push(i);
     let fl = length(fvec);
     if (fl > 1e-9) {
