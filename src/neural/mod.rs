@@ -465,6 +465,8 @@ pub struct Cfg {
     pub coop_rho: f32,
     /// --mm-abs H (>0): Monod/Michaelis-Menten saturation of uptake S/(S+H)
     pub mm_abs: f32,
+    /// --mm-org 1: apply Monod saturation only to organic channels (sun uptake stays linear)
+    pub mm_org: f32,
     /// --jam K (>0): crowding friction on force gain 1/(1+rho/K), rho = local head count per square
     pub jam: f32,
     /// --phase-sep M: Cahn-Hilliard mobility on first phase_ch organic channels (0 = off)
@@ -772,6 +774,7 @@ impl Default for Cfg {
             coop_pair: 0.0,
             coop_rho: 0.0,
             mm_abs: 0.0,
+            mm_org: 0.0,
             jam: 0.0,
             phase_sep: 0.0,
             phase_ch: 0,
@@ -1214,6 +1217,7 @@ impl Cfg {
             "coop_pair" => self.coop_pair = f()?,
             "coop_rho" => self.coop_rho = f()?,
             "mm_abs" => self.mm_abs = f()?,
+            "mm_org" => self.mm_org = f()?,
             "jam" => self.jam = f()?,
             "phase_sep" => self.phase_sep = f()?,
             "phase_ch" => self.phase_ch = u()?,
@@ -1743,6 +1747,7 @@ impl Cfg {
         ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser paired cooperative absorption (pool mode only; keep 0)");
         if self.coop_rho != 0.0 && self.coop_rho != 1.0 { v.push(format!("--coop-rho {} (must be 0 or 1)", self.coop_rho)); }
         if self.mm_abs < 0.0 || self.mm_abs > 2.0 { v.push(format!("--mm-abs {} (Monod saturation half-constant must be in [0, 2])", self.mm_abs)); }
+        if self.mm_org != 0.0 && self.mm_org != 1.0 { v.push(format!("--mm-org {} (must be 0 or 1)", self.mm_org)); }
         if self.jam < 0.0 || self.jam > 64.0 { v.push(format!("--jam {} (crowding friction scale must be in [0, 64] cells/px)", self.jam)); }
         if self.phase_sep < 0.0 || self.phase_sep > 0.1 { v.push(format!("--phase-sep {} (Cahn-Hilliard mobility must be in [0, 0.1])", self.phase_sep)); }
         if self.phase_ch > 8 { v.push(format!("--phase-ch {} (phase separation applies to 0..=8 organic channels)", self.phase_ch)); }
@@ -2496,6 +2501,7 @@ impl Engine {
             ("COOP_PAIR", if cfg.coop_pair != 0.0 { 1.0 } else { 0.0 }),
             ("COOP_RHO", if cfg.coop_rho != 0.0 { 1.0 } else { 0.0 }),
             ("MM_ABS", cfg.mm_abs as f64),
+            ("MM_ORG", if cfg.mm_org != 0.0 { 1.0 } else { 0.0 }),
             ("JAM", cfg.jam as f64),
             ("PHASE_SEP", cfg.phase_sep as f64),
             ("PHASE_CH", cfg.phase_ch as f64),

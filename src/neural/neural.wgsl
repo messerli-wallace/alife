@@ -1442,8 +1442,8 @@ fn cat_mult(g: vec2f, c: u32) -> f32 {
 }
 
 // --mm-abs H: Monod/Michaelis-Menten saturation of uptake at high local field: factor S/(S+H).
-fn mm_mult(v: f32) -> f32 {
-  if (MM_ABS > 0.0) { let s = max(v, 0.0); return s / (s + MM_ABS); }
+fn mm_mult(c: u32, v: f32) -> f32 {
+  if (MM_ABS > 0.0 && (!MM_ORG || c >= SUN_CH)) { let s = max(v, 0.0); return s / (s + MM_ABS); }
   return 1.0;
 }
 
@@ -1622,7 +1622,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // not an arbitrary 25% per-cell cap or 50% shared quota; ration proportionally only if the
   // square's whole field value is oversubscribed in one tick.
   let qcap = select(0.25, 1.0, p.crowd_share == 3u);
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(c, val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) {
     var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
@@ -1861,6 +1861,8 @@ override COOP_RHO: bool = false;
 // --mm-abs H (>0): saturating substrate uptake (Monod/Michaelis-Menten): effective uptake is
 // scaled by S/(S+H) with S = local channel value. Universal enzyme/transporter kinetics; 0 = off.
 override MM_ABS: f32 = 0.0;
+// --mm-org 1: apply Monod saturation only to organic food channels (c >= SUN_CH), leaving sunlight uptake linear.
+override MM_ORG: bool = false;
 // --jam K (>0): density-dependent mobility (crowding friction): a cell's force gain is divided
 // by 1 + rho/K with rho = local head count per square (the field's head-count plane). Universal
 // crowding/jamming law; K is the crowding scale in cells/px; 0 = off.
@@ -2278,7 +2280,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     workgroupBarrier();
     }
   }
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(c, val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
