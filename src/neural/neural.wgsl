@@ -749,6 +749,7 @@ fn field_cell(id: u32, lane: u32, stride: u32) -> vec3f {
         out = (1.0 - dc) * v + SIG_WAVE * (0.25 * lap_u - 0.04 * u) + dep;
       }
     }
+    if (QUAD_K > 0.0 && c >= SUN_CH && c < nfood) { out -= QUAD_K * max(v, 0.0) * max(v, 0.0); }
     if (SORB && c >= SUN_CH) {
       var mob = max(out, 0.0);
       let bd = max(field[sbase + c], 0.0) * (1.0 - decay_of(c));
@@ -1698,6 +1699,9 @@ override DIFF_SUBS: u32 = 1u;
 override LONG_N: u32 = 0u;
 override LONG_D: f32 = 0.15;
 override LONG_K: f32 = 0.0;
+// --field-quad K: bimolecular (second-order) dissipation on organic food channels: out -= K*v^2.
+// Mass-action self-reaction (2X -> sink); universal nonlinear decay, morphology-agnostic, field-only, dissipative.
+override QUAD_K: f32 = 0.0;
 // --grad-gain G: multiplier on RNN field-gradient inputs (default 0.25; >0.25 also feeds speed in s_x[97]).
 override GRAD_GAIN: f32 = 0.25;
 // --poison-leak L (>0): minimum passive exposure to cell-emitted poison/heat channels (evc < 0, c >= SUN_CH) even

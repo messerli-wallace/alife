@@ -494,6 +494,8 @@ pub struct Cfg {
     pub long_diff: f32,
     pub long_steps: u32,
     pub long_decay: f32,
+    /// --field-quad K: second-order (bimolecular) dissipation on organic food channels: loss = K*v^2.
+    pub field_quad: f32,
     pub decay_min: f32,
     pub decay_max: f32,
     pub assay: Assay,
@@ -778,6 +780,7 @@ impl Default for Cfg {
             long_diff: 0.15,
             long_steps: 4,
             long_decay: 0.0,
+            field_quad: 0.0,
             decay_min: 0.001,
             decay_max: 0.02,
             assay: Assay::Off,
@@ -1210,6 +1213,7 @@ impl Cfg {
             "long_diff" => self.long_diff = f()?,
             "long_steps" => self.long_steps = u()?,
             "long_decay" => self.long_decay = f()?,
+            "field_quad" => self.field_quad = f()?,
             "decay_min" => self.decay_min = f()?,
             "decay_max" => self.decay_max = f()?,
             "assay" => self.assay = match v {
@@ -1586,6 +1590,7 @@ impl Cfg {
         if self.long_range > 8 || self.sun_channels + self.long_range > F as u32 { v.push(format!("--long-range {} (must be 0..=8 and sun-channels + long-range <= {})", self.long_range, F)); }
         if self.long_diff < 0.0 || self.long_diff > 0.15 { v.push(format!("--long-diff {} (per-pass long-range diffusion must be in [0, 0.15])", self.long_diff)); }
         if self.long_steps > 12 { v.push(format!("--long-steps {} (must be 0..=12 extra passes)", self.long_steps)); }
+        if self.field_quad < 0.0 || self.field_quad > 0.2 { v.push(format!("--field-quad {} (bimolecular field dissipation must be in [0, 0.2])", self.field_quad)); }
         if self.long_decay < 0.0 || self.long_decay > 0.01 { v.push(format!("--long-decay {} (long-range decay override must be in [0, 0.01], 0=keep world decay)", self.long_decay)); }
         if self.write_frac == 0.0 { v.push("--write-frac 0 (Fraser writes spend a fraction of cell energy = 1)".into()); }
         if self.e_cap != 0.0 { v.push(format!("--e-cap {} (Fraser has uncapped energy = 0)", self.e_cap)); }
@@ -2411,6 +2416,7 @@ impl Engine {
             ("LONG_N", cfg.long_range as f64),
             ("LONG_D", cfg.long_diff.clamp(0.0, 0.15) as f64),
             ("LONG_K", cfg.long_decay.max(0.0) as f64),
+            ("QUAD_K", cfg.field_quad.max(0.0) as f64),
             ("GRAD_GAIN", cfg.grad_gain as f64),
             ("ASSAY_BASE", if cfg.assay.active() { assay_offset as f64 } else { 0.0 }),
             ("ASSAY_ROTATION", cfg.assay_rotation as f64),
@@ -5856,6 +5862,10 @@ mod shader_variants {
         let mut lrbad2 = ok.clone();
         lrbad2.long_diff = 0.2;
         assert!(!lrbad2.fraser_violations().is_empty(), "long-diff 0.2 must be rejected");
+        let mut fq = ok.clone(); fq.field_quad = 0.02;
+        assert!(fq.fraser_violations().is_empty(), "field-quad 0.02 must be legal");
+        let mut fqbad = ok.clone(); fqbad.field_quad = 0.5;
+        assert!(!fqbad.fraser_violations().is_empty(), "field-quad 0.5 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
