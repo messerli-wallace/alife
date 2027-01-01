@@ -189,6 +189,8 @@ pub struct Cfg {
     pub sun_spread: u32,
     /// 1 = legacy 4-point cross gradient stencil (A/B control); 0 = isotropic 8-point grad8 (default).
     pub grad_cross: u32,
+    /// 1 = division cost / death spill return to organic food channels evenly (--waste-org); 0 = legacy split.
+    pub waste_org: u32,
     pub n_src: u32,
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
     /// suns, suns 1/s as wide and wandering 1/s as far, so every cell sees the same world.
@@ -655,6 +657,7 @@ impl Default for Cfg {
             sun_channels: 4,
             sun_spread: 1,
             grad_cross: 0,
+            waste_org: 0,
             n_src: 8,
             lifespan: 3000,
             spawn_n: 200,
@@ -1020,6 +1023,7 @@ impl Cfg {
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "sun_spread" => self.sun_spread = u()?,
             "grad_cross" => self.grad_cross = u()?.min(1),
+            "waste_org" => self.waste_org = u()?.min(1),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
             "absorb_ctl" => self.absorb_ctl = f()?,
@@ -2349,6 +2353,7 @@ impl Engine {
             ("SUN_CH", cfg.sun_channels as f64),
             ("SUN_SPREAD", cfg.sun_spread.max(1) as f64),
             ("GRAD_CROSS", if cfg.grad_cross != 0 { 1.0 } else { 0.0 }),
+            ("WASTE_ORG", if cfg.waste_org != 0 { 1.0 } else { 0.0 }),
             ("COST_COUPLING", cfg.cost_coupling.max(0.0) as f64),
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),

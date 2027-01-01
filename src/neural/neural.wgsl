@@ -41,6 +41,10 @@ override SENSE_CH: bool = false;
 // --grad-cross 1: legacy 4-point cross gradient stencil (A/B control for the isotropic 8-point grad8);
 // default false = isotropic grad8 in the active push and the RNN gradient senses. Numerical stencil only.
 override GRAD_CROSS: bool = false;
+// --waste-org 1: division cost and no-corpse death spill return to the organic food channels
+// (SUN_CH..nf-1) evenly instead of the legacy split (sun channels only under --diff-multi, all
+// channels otherwise). Exact 1st-law return; removes sun-channel waste hotspots.
+override WASTE_ORG: bool = false;
 // --sense-mut P: heritable inputs. Genes at OFF_SMASK, one f16 per net input (input k on when its gene >= 0;
 // all-zero = all on, so older genomes read everything). Random newcomers hold each input with chance P.
 override SENSE_MUT: f32 = 0.0;
@@ -565,6 +569,26 @@ fn flush_delta(g: vec2f, c: u32, v: i32) {
   let i = vec2i(round(g));
   safe_delta_add(cidx(i.x, i.y) * F + c, v);
 }
+// --waste-org 1: return an exact fixed-point cost/spill amount evenly over organic food channels.
+fn flush_div_waste(gq: vec2f, amount: f32) {
+  if (amount <= 1e-6) { return; }
+  let nf = F - p.signals;
+  if (WASTE_ORG) {
+    let c0 = min(SUN_CH, nf);
+    let n = max(nf - c0, 1u);
+    let tot = i32(round(amount * FIX));
+    let per = tot / i32(n);
+    let rem = tot - per * i32(n);
+    for (var cc = c0; cc < nf; cc++) { flush_delta(gq, cc, per + select(0, rem, cc == nf - 1u)); }
+  } else {
+    let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
+    let tot = i32(round(amount * FIX));
+    let per = tot / i32(nret);
+    let rem = tot - per * i32(nret);
+    for (var cc = 0u; cc < nret; cc++) { flush_delta(gq, cc, per + select(0, rem, cc == nret - 1u)); }
+  }
+}
+
 // --write-trail D (Physarum-style trails, Jones 2010): a cell's writes land D grid squares behind it along its
 // velocity (D < 0: ahead), so a moving cell lays a line instead of a round cloud on its own square. A still cell
 // writes on its own square. Off (0) = bit-identical.
@@ -3843,9 +3867,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
         let dfrac = select(1.0, p.excrete, p.excrete > 0.0 && p.excrete < 1.0);
         if (vleft * dfrac > 1e-6) { flush_nonfood_energy(child, vgq, vleft * dfrac); }
       } else {
-        let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
-        let vper = fx(vleft / f32(nret));
-        for (var cc = 0u; cc < nret; cc++) { flush_delta(vgq, cc, vper); }
+        flush_div_waste(vgq, vleft);
       }
     }
     if (POOP > 0.0) {
@@ -3879,10 +3901,7 @@ fn divide(@builtin(global_invocation_id) gid: vec3u) {
       let dfrac = select(1.0, p.excrete, p.excrete > 0.0 && p.excrete < 1.0);
       if (dcost * dfrac > 1e-6) { flush_nonfood_energy(i, gq, dcost * dfrac); }
     } else {
-      let nf = F - p.signals;
-      let nret = select(nf, min(SUN_CH, nf), DIFF_MULTI);
-      let per = fx(dcost / f32(nret));
-      for (var cc = 0u; cc < nret; cc++) { flush_delta(gq, cc, per); }
+      flush_div_waste(gq, dcost);
     }
   }
   let sigma = p.mut_scale * exp2(-q);
