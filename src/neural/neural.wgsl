@@ -1056,6 +1056,65 @@ fn field_diffuse_long(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 
+// --phase-sep: conservative Cahn-Hilliard step on the first PHASE_CH organic channels.
+fn lap9_v(x: i32, y: i32, c: u32) -> f32 {
+  let v = field[cidx(x, y) * F + c];
+  let s4 = field[cidx(x - 1, y) * F + c] + field[cidx(x + 1, y) * F + c]
+         + field[cidx(x, y - 1) * F + c] + field[cidx(x, y + 1) * F + c];
+  let d4 = field[cidx(x - 1, y - 1) * F + c] + field[cidx(x + 1, y - 1) * F + c]
+         + field[cidx(x - 1, y + 1) * F + c] + field[cidx(x + 1, y + 1) * F + c];
+  return (4.0 * s4 + d4 - 20.0 * v) * 0.2;
+}
+fn mu_phase(x: i32, y: i32, c: u32) -> f32 {
+  let v = field[cidx(x, y) * F + c];
+  // clamp u for the double-well slope so f'' stays bounded (explicit stability when v spikes)
+  let u = clamp(v / max(PHASE_HI, 1e-3), 0.0, 1.25);
+  return v * (1.0 - u) * (1.0 - 2.0 * u) - PHASE_KAPPA * lap9_v(x, y, c);
+}
+@compute @workgroup_size(64)
+fn field_phase(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= p.res * p.res) { return; }
+  let x = i32(id % p.res);
+  let y = i32(id / p.res);
+  let base = id * F;
+  for (var c = 0u; c < F; c++) {
+    let v = field[base + c];
+    if (PHASE_SEP > 0.0 && PHASE_CH > 0u && c >= SUN_CH && c < SUN_CH + PHASE_CH) {
+      let mc = mu_phase(x, y, c);
+      let mxp = mu_phase(x + 1, y, c);
+      let mxm = mu_phase(x - 1, y, c);
+      let myp = mu_phase(x, y + 1, c);
+      let mym = mu_phase(x, y - 1, c);
+      let d = PHASE_SEP * ((mxp + mxm + myp + mym) - 4.0 * mc);
+      field_next[base + c] = max(v + d, 0.0);
+    } else {
+      field_next[base + c] = v;
+    }
+  }
+  let cc = p.res * p.res * F + id;
+  field_next[cc] = field[cc];
+  if (KIN_COHERE > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 4u; k++) { let kc = KIN_COHERE_OFF + k * cells + id; field_next[kc] = field[kc]; }
+  }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 3u; k++) { let wo = WAKE_OFF + k * cells; field_next[wo + id] = field[wo + id]; }
+  }
+  if (RECYCLE && id == 0u) {
+    for (var k = 0u; k < 4u; k++) { field_next[RECYCLE_OFF + k] = field[RECYCLE_OFF + k]; }
+    if (RECYCLE_REG > 1u) {
+      let nr2 = 2u * RECYCLE_REG * RECYCLE_REG;
+      for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
+    }
+  }
+  if (SORB) {
+    let sbase = BOUND_OFF + id * F;
+    for (var c2 = 0u; c2 < F; c2++) { field_next[sbase + c2] = field[sbase + c2]; }
+  }
+}
+
 // --- a random particle (initial seeding and continuous spawning) ------------------
 fn random_particle(key: u32) -> Particle {
   var pt: Particle;
@@ -1382,6 +1441,12 @@ fn cat_mult(g: vec2f, c: u32) -> f32 {
   return 1.0 + CATALYST * e / (e + CAT_HALF);
 }
 
+// --mm-abs H: Monod/Michaelis-Menten saturation of uptake at high local field: factor S/(S+H).
+fn mm_mult(v: f32) -> f32 {
+  if (MM_ABS > 0.0) { let s = max(v, 0.0); return s / (s + MM_ABS); }
+  return 1.0;
+}
+
 // Heritable per-particle field-coupling physics (Fraser: "physics is randomly evolved per
 // particle within broad param ranges"): log2 gains on absorb, push and write, scaled by --phys.
 // Genes live in OFF_TRAIT+4 (.x absorb, .y push) and OFF_TRAIT+5 (.x write); clamped to [-3,3]
@@ -1550,7 +1615,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // not an arbitrary 25% per-cell cap or 50% shared quota; ration proportionally only if the
   // square's whole field value is oversubscribed in one tick.
   let qcap = select(0.25, 1.0, p.crowd_share == 3u);
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap);
   if (c >= F - p.signals) { take = 0.0; }
   if (p.absorb_ctl != 0.0) {
     var ag_d = act[i * ACT + 36u + c] * gate_scale(i);
@@ -1783,6 +1848,20 @@ override COOP_HALF: f32 = 0.06;
 // --coop-pair 1: each ambient channel c < SUN_CH is amplified ONLY by its paired guild of cell-emitted channels
 // (k >= SUN_CH, k % SUN_CH == c), preventing monoculture sweeps and locking 4-6 distinct multi-colored species guilds.
 override COOP_PAIR: bool = false;
+// --mm-abs H (>0): saturating substrate uptake (Monod/Michaelis-Menten): effective uptake is
+// scaled by S/(S+H) with S = local channel value. Universal enzyme/transporter kinetics; 0 = off.
+override MM_ABS: f32 = 0.0;
+// --jam K (>0): density-dependent mobility (crowding friction): a cell's force gain is divided
+// by 1 + rho/K with rho = local head count per square (the field's head-count plane). Universal
+// crowding/jamming law; K is the crowding scale in cells/px; 0 = off.
+override JAM: f32 = 0.0;
+// --phase-sep M / --phase-ch N / --phase-hi D / --phase-kappa K: conservative Cahn-Hilliard phase
+// separation on the first N organic channels: v += M * lap( mu ), mu = v(1-v/D)(1-2v/D) - K* lap(v)
+// in flux form (mass-exact on the torus). Double-well free energy with minima at 0 and D.
+override PHASE_SEP: f32 = 0.0;
+override PHASE_CH: u32 = 0u;
+override PHASE_HI: f32 = 0.2;
+override PHASE_KAPPA: f32 = 0.5;
 // --abs-bias-zero 1: initialize OFF_ABS gate biases centered at 0.0 (instead of +1.5), so under PUSH_SIGNED
 // random cells immediately cross zero across field values and lock onto 1-cell-thick closed isocontours & rings.
 override ABS_BIAS_ZERO: bool = false;
@@ -2182,7 +2261,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
     workgroupBarrier();
   }
-  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
+  var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
   if (sig) { take = 0.0; }
   if (SEASON_FLIP && c == F - 1u) { take = 0.0; }   // the season cue is seen, never eaten
   // Absorb gate: the net's last decision on how much of channel c to take in (0..1).
@@ -3393,6 +3472,11 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   let tr2 = unpack2x16float(gw(i, OFF_TRAIT + 2u));
   let damp = clamp(p.damping * exp2(clamp(tr2.x, -3.0, 3.0) * p.phys), 0.01, 0.95);
   var mg = p.move_gain * exp2(clamp(tr2.y, -3.0, 3.0) * p.phys) * tempo(i);
+  if (JAM > 0.0) {
+    let jg = vec2i(round(g));
+    let rho = field[p.res * p.res * F + cidx(jg.x, jg.y)];
+    mg /= 1.0 + rho / JAM;
+  }
   if (E_MOVE > 0.0) {
     let ef = clamp(e / p.div_min, 0.0, 1.0);
     let fl = select(E_MOVE, 0.03, E_MOVE >= 1.0);

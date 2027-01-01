@@ -461,6 +461,15 @@ pub struct Cfg {
     pub coop_half: f32,
     /// 1 = pair each ambient channel c < SUN_CH only with cell channels k % SUN_CH == c (prevents monoculture)
     pub coop_pair: f32,
+    /// --mm-abs H (>0): Monod/Michaelis-Menten saturation of uptake S/(S+H)
+    pub mm_abs: f32,
+    /// --jam K (>0): crowding friction on force gain 1/(1+rho/K), rho = local head count per square
+    pub jam: f32,
+    /// --phase-sep M: Cahn-Hilliard mobility on first phase_ch organic channels (0 = off)
+    pub phase_sep: f32,
+    pub phase_ch: u32,
+    pub phase_hi: f32,
+    pub phase_kappa: f32,
     /// > 0: extra isotropic 9-point field diffusion substeps per tick (expands macroscopic ring/vacuole scale L=20-50)
     pub field_substeps: u32,
     /// 1 = continuous smooth write gate (wgate^2 * wamt) without the hard wgate > 0.5 step cliff
@@ -759,6 +768,12 @@ impl Default for Cfg {
             coop_abs: 0.0,
             coop_half: 0.06,
             coop_pair: 0.0,
+            mm_abs: 0.0,
+            jam: 0.0,
+            phase_sep: 0.0,
+            phase_ch: 0,
+            phase_hi: 0.2,
+            phase_kappa: 0.5,
             field_substeps: 0,
             write_smooth: 0.0,
             passive_abs: 0.0,
@@ -1194,6 +1209,12 @@ impl Cfg {
             "coop_abs" => self.coop_abs = f()?,
             "coop_half" => self.coop_half = f()?,
             "coop_pair" => self.coop_pair = f()?,
+            "mm_abs" => self.mm_abs = f()?,
+            "jam" => self.jam = f()?,
+            "phase_sep" => self.phase_sep = f()?,
+            "phase_ch" => self.phase_ch = u()?,
+            "phase_hi" => self.phase_hi = f()?,
+            "phase_kappa" => self.phase_kappa = f()?,
             "field_substeps" => self.field_substeps = f()? as u32,
             "write_smooth" => self.write_smooth = f()?,
             "passive_abs" => self.passive_abs = f()?.clamp(0.0, 1.0),
@@ -1713,8 +1734,15 @@ impl Cfg {
         if self.signal_decay < 0.0 || self.signal_decay > 0.05 {
             v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
         }
-        ban_f(&mut v, "coop-abs", self.coop_abs, "non-Fraser cooperative absorption");
-        ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser cooperative absorption");
+        if self.coop_abs < 0.0 || self.coop_abs > 4.0 { v.push(format!("--coop-abs {} (Hill-2 cooperative uptake K must be in [0, 4])", self.coop_abs)); }
+        if self.coop_half < 0.02 || self.coop_half > 4.0 { v.push(format!("--coop-half {} (Hill half-saturation must be in [0.02, 4])", self.coop_half)); }
+        ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser paired cooperative absorption (pool mode only; keep 0)");
+        if self.mm_abs < 0.0 || self.mm_abs > 2.0 { v.push(format!("--mm-abs {} (Monod saturation half-constant must be in [0, 2])", self.mm_abs)); }
+        if self.jam < 0.0 || self.jam > 64.0 { v.push(format!("--jam {} (crowding friction scale must be in [0, 64] cells/px)", self.jam)); }
+        if self.phase_sep < 0.0 || self.phase_sep > 0.1 { v.push(format!("--phase-sep {} (Cahn-Hilliard mobility must be in [0, 0.1])", self.phase_sep)); }
+        if self.phase_ch > 8 { v.push(format!("--phase-ch {} (phase separation applies to 0..=8 organic channels)", self.phase_ch)); }
+        if self.phase_hi < 0.01 || self.phase_hi > 4.0 { v.push(format!("--phase-hi {} (dense-phase concentration must be in [0.01, 4])", self.phase_hi)); }
+        if self.phase_kappa < 0.0 || self.phase_kappa > 8.0 { v.push(format!("--phase-kappa {} (interface coefficient must be in [0, 8])", self.phase_kappa)); }
         // (--signals / --catalyst are admitted above as bounded extracellular enzyme lability)
         ban_f(&mut v, "sig-wave", self.sig_wave, "non-Fraser wave channels");
         ban_f(&mut v, "signed-sig", self.signed_sig, "non-Fraser signed signals");
@@ -1999,6 +2027,7 @@ pub struct Engine {
     bound_words: u64,
     p_diffuse: wgpu::ComputePipeline,
     p_diffuse_long: wgpu::ComputePipeline,
+    p_phase: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
     p_fraser: Option<wgpu::ComputePipeline>,
@@ -2460,6 +2489,12 @@ impl Engine {
             ("COOP_ABS", cfg.coop_abs as f64),
             ("COOP_HALF", cfg.coop_half as f64),
             ("COOP_PAIR", if cfg.coop_pair != 0.0 { 1.0 } else { 0.0 }),
+            ("MM_ABS", cfg.mm_abs as f64),
+            ("JAM", cfg.jam as f64),
+            ("PHASE_SEP", cfg.phase_sep as f64),
+            ("PHASE_CH", cfg.phase_ch as f64),
+            ("PHASE_HI", cfg.phase_hi as f64),
+            ("PHASE_KAPPA", cfg.phase_kappa as f64),
             ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
             ("SENSE_INV", cfg.sense_inv as f64),
             ("INPUT_NOISE", cfg.input_noise as f64),
@@ -2547,6 +2582,7 @@ impl Engine {
         let p_recycle = mk(if cfg.recycle_regions > 1 { "recycle_step_reg" } else { "recycle_step" });
         let p_diffuse = mk("field_diffuse");
         let p_diffuse_long = mk("field_diffuse_long");
+        let p_phase = mk("field_phase");
         let p_spawn = mk("spawn");
         let mut agent_binds = Vec::new();
         let mut reverse_agents = Vec::new();
@@ -2654,6 +2690,7 @@ impl Engine {
             bound_words: sorb_words,
             p_diffuse,
             p_diffuse_long,
+        p_phase,
             p_spawn,
             p_agents,
             p_fraser,
@@ -2994,6 +3031,15 @@ impl Engine {
                 }
                 self.advance_field(enc);
             }
+        }
+        if self.cfg.phase_sep > 0.0 && self.cfg.phase_ch > 0 {
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("phase"), timestamp_writes: None });
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_pipeline(&self.p_phase);
+                pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
+            }
+            self.advance_field(enc);
         }
         if cleared < self.delta.size() {
             enc.clear_buffer(&self.delta, cleared, None);
