@@ -5114,7 +5114,14 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 }
                 let sun: Vec<String> = (0..cfg.sun_channels as usize).map(|k| format!("{:.3}/{:.2}", mean[k], max[k])).collect();
                 let other: f32 = mean[cfg.sun_channels as usize..].iter().sum();
-                println!("  field sun mean/max [{}]  other channels total mean {:.4}", sun.join(" "), other);
+                let nfood = F - cfg.signals as usize;
+                let food: f32 = mean[cfg.sun_channels as usize..nfood.max(cfg.sun_channels as usize)].iter().sum();
+                let enz: f32 = if nfood < F { mean[nfood..].iter().sum() } else { 0.0 };
+                println!("  field sun mean/max [{}]  other channels total mean {:.4}  organic-food mean {:.4}  enzyme mean {:.4}", sun.join(" "), other, food, enz);
+                let org: Vec<String> = (cfg.sun_channels as usize..F).map(|k| format!("c{}:{:.3}", k, mean[k])).collect();
+                println!("  field organic means {}", org.join(" "));
+                let orgm: Vec<String> = (cfg.sun_channels as usize..F).filter(|&k| max[k] > 0.5).map(|k| format!("c{}:{:.1}", k, max[k])).collect();
+                println!("  field organic max>0.5 {}", orgm.join(" "));
             }
             if let Some(snap) = &cfg.snap {
                 let mut img = render(&eng.cfg, &parts, &fld, &View { cx: 0.0, cy: 0.0, zoom: 1.0 }, 900, 900);
