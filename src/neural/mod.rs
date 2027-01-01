@@ -187,6 +187,8 @@ pub struct Cfg {
     /// Solar spectrum as a world property: each sun source feeds this many sun channels (1 = old single-channel
     /// sun; up to min(sun_channels, 8)), total supply split 1/S each so different places expose different spectra.
     pub sun_spread: u32,
+    /// 1 = legacy 4-point cross gradient stencil (A/B control); 0 = isotropic 8-point grad8 (default).
+    pub grad_cross: u32,
     pub n_src: u32,
     /// Linear world scale s: s x the field side, s^2 x the slots, start cells, spawns and
     /// suns, suns 1/s as wide and wandering 1/s as far, so every cell sees the same world.
@@ -652,6 +654,7 @@ impl Default for Cfg {
             sun_seed: 0,
             sun_channels: 4,
             sun_spread: 1,
+            grad_cross: 0,
             n_src: 8,
             lifespan: 3000,
             spawn_n: 200,
@@ -1016,6 +1019,7 @@ impl Cfg {
             "sun_seed" => self.sun_seed = u()?,
             "sun_channels" => self.sun_channels = u()?.clamp(1, F as u32),
             "sun_spread" => self.sun_spread = u()?,
+            "grad_cross" => self.grad_cross = u()?.min(1),
             "n_src" => self.n_src = u()?.min(N_SRC as u32),
             "world_scale" => self.world_scale = f()?,
             "absorb_ctl" => self.absorb_ctl = f()?,
@@ -2044,6 +2048,13 @@ pub struct Stats {
     /// mean turning angle per tick of moving cells (degrees), and the share of cells moving
     pub turn: f32,
     pub moving: f32,
+    /// speed distribution over all alive cells (grid squares/tick): bins <0.005, 0.005-0.01, 0.01-0.02,
+    /// 0.02-0.04, 0.04-0.08, 0.08-0.16, >=0.16; share above 0.02 this tick; axis alignment cos(4*theta)
+    /// among movers (+1 on 0/90-degree axes, -1 on diagonals); mean |acc| (post 1-clamp)
+    pub speed_hist: [f32; 7],
+    pub fast_now: f32,
+    pub axis: f32,
+    pub acc_mean: f32,
     /// fixed-point writes near the i32 limit this tick (energy accounting overflow)
     pub ovf: u32,
     /// --gate-static 3: live cells in the frozen half of the lineages
@@ -2337,6 +2348,7 @@ impl Engine {
             ("SOURCES", if cfg.sources != 0 { 1.0 } else { 0.0 }),
             ("SUN_CH", cfg.sun_channels as f64),
             ("SUN_SPREAD", cfg.sun_spread.max(1) as f64),
+            ("GRAD_CROSS", if cfg.grad_cross != 0 { 1.0 } else { 0.0 }),
             ("COST_COUPLING", cfg.cost_coupling.max(0.0) as f64),
             ("CATALYST", if cfg.signals > 0 { cfg.catalyst as f64 } else { 0.0 }),
             ("CAT_HALF", cfg.catalyst_half.max(1e-4) as f64),
@@ -3220,6 +3232,10 @@ impl Engine {
             macros: s[26] as f32 / a,
             turn: s[27] as f32 / 10.0 / s[28].max(1) as f32,
             moving: s[28] as f32 / a,
+            speed_hist: [0usize, 1, 2, 3, 4, 5, 6].map(|k| s[54 + k] as f32 / a),
+            fast_now: s[61] as f32 / a,
+            axis: if s[28] > 0 { (s[62] as f32 / 10000.0 / s[28] as f32) * 2.0 - 1.0 } else { 0.0 },
+            acc_mean: s[63] as f32 / 10000.0 / a,
             ovf: s[29],
             frozen: s[33],
             frozen_births: s[34],
@@ -4937,6 +4953,14 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
             (eng.tick - last_tick) as f32 / dt, s.turn, s.moving * 100.0, s.ovf, brain,
             if cfg.steer_probe != 0.0 { format!("  steer now {:.3} best {:.3}", s.steer_now, s.steer_best) } else { String::new() } + &if cfg.hgt > 0.0 { format!("  swaps {:.1e}", s.swaps) } else { String::new() } + &if cfg.poop > 0.0 { format!("  poops {:.1e}", s.poops) } else { String::new() } + &if cfg.merge > 0.0 { format!("  merges {:.1e} will {:.3}", s.merges, s.merge_will) } else if cfg.share_evo != 0 { format!("  share {:.3}", s.merge_will) } else { String::new() } + &if cfg.balance > 0.0 { format!("  lost {:.4} ({:.0}% of food)", s.lost, 100.0 * s.lost / (s.gain + s.lost).max(1e-9)) } else { String::new() } + &if cfg.macro_p > 0.0 { format!("  jumps {:.1e}", s.macros) } else { String::new() } + &if cfg.gate_static >= 3.0 { format!("  frozen-half {:.1}% fb {} fd {}", 100.0 * s.frozen as f32 / s.alive.max(1) as f32, s.frozen_births, s.frozen_deaths) } else { String::new() }
         );
+        {
+            let h = s.speed_hist;
+            println!(
+                "  motion: speed bins% <005 {:.1} 005-01 {:.1} 01-02 {:.1} 02-04 {:.1} 04-08 {:.1} 08-16 {:.1} >=16 {:.1}  fast>0.02 now {:.1}%  axis cos4 {:+.3}  |acc| {:.3}",
+                h[0] * 100.0, h[1] * 100.0, h[2] * 100.0, h[3] * 100.0, h[4] * 100.0, h[5] * 100.0, h[6] * 100.0,
+                s.fast_now * 100.0, s.axis, s.acc_mean
+            );
+        }
         if cfg.ladder != 1.0 {
             // cells and mean energy per strip, easiest first
             let k = cfg.strips as usize;

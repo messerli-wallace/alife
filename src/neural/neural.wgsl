@@ -38,6 +38,9 @@ const OFF_SENSE: u32 = OFF_ABS + F * L2W;  // 5435
 // A pipeline constant, not a uniform: without --sense-ch the branch is compiled out, so old runs
 // keep exactly their old arithmetic (a uniform branch here changed the compiler's float code).
 override SENSE_CH: bool = false;
+// --grad-cross 1: legacy 4-point cross gradient stencil (A/B control for the isotropic 8-point grad8);
+// default false = isotropic grad8 in the active push and the RNN gradient senses. Numerical stencil only.
+override GRAD_CROSS: bool = false;
 // --sense-mut P: heritable inputs. Genes at OFF_SMASK, one f16 per net input (input k on when its gene >= 0;
 // all-zero = all on, so older genomes read everything). Random newcomers hold each input with chance P.
 override SENSE_MUT: f32 = 0.0;
@@ -471,6 +474,26 @@ fn sample(g: vec2f, c: u32) -> f32 {
   let d = field[cidx(i.x, i.y + 1) * F + c];
   let e = field[cidx(i.x + 1, i.y + 1) * F + c];
   return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+// 8-point isotropic octagon gradient at radius r (same stencil shape as PUSH_PROP): removes the
+// 0/90-degree cross-stencil bias of the old 4-point (+-x, +-y only) gradient estimate, which made
+// cell motion look axis-aligned / up-down-left-right instead of radial.
+fn grad8(g: vec2f, c: u32, r: f32) -> vec2f {
+  let gx = sample(g + vec2f(r, 0.0), c) - sample(g - vec2f(r, 0.0), c);
+  let gy = sample(g + vec2f(0.0, r), c) - sample(g - vec2f(0.0, r), c);
+  let r7 = r * 0.70710678;
+  let dpp = sample(g + vec2f(r7, r7), c) - sample(g - vec2f(r7, r7), c);
+  let dpm = sample(g + vec2f(r7, -r7), c) - sample(g - vec2f(r7, -r7), c);
+  return vec2f(gx + 0.70710678 * (dpp + dpm), gy + 0.70710678 * (dpp - dpm)) / (4.0 * r);
+}
+// gradient used by push and RNN gradient senses; GRAD_CROSS=true reproduces the old 4-point cross.
+fn grad_iso(g: vec2f, c: u32, r: f32) -> vec2f {
+  if (GRAD_CROSS) {
+    let dx = sample(g + vec2f(r, 0.0), c) - sample(g - vec2f(r, 0.0), c);
+    let dy = sample(g + vec2f(0.0, r), c) - sample(g - vec2f(0.0, r), c);
+    return vec2f(dx, dy) / (2.0 * r);
+  }
+  return grad8(g, c, r);
 }
 fn sample_hc(g: vec2f) -> f32 {
   let hc0 = p.res * p.res * F;
@@ -949,6 +972,11 @@ fn field_diffuse(@builtin(global_invocation_id) gid: vec3u) {
       for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
     }
   }
+  if (SORB) {
+    // --sorb: the immobile bound plane (BOUND_OFF + id*F + c) is not diffused; carry it unchanged across the swap.
+    let sbase = BOUND_OFF + id * F;
+    for (var c = 0u; c < F; c++) { field_next[sbase + c] = field[sbase + c]; }
+  }
 }
 
 // --long-range K: extra diffusion substeps applied ONLY to the first K organic channels (they also get the
@@ -980,43 +1008,16 @@ fn field_diffuse_long(@builtin(global_invocation_id) gid: vec3u) {
       field_next[base + c] = v;
     }
   }
+  // All non-long-range planes are carried unchanged (normal steric blur/kin already ran in field_diffuse).
   let cc = p.res * p.res * F + id;
-  if (STERIC_BLUR > 0.0) {
-    let hc0 = p.res * p.res * F;
-    let cv = field[cc];
-    let clap9 = (4.0 * (field[hc0 + cidx(x - 1, y)] + field[hc0 + cidx(x + 1, y)]
-                      + field[hc0 + cidx(x, y - 1)] + field[hc0 + cidx(x, y + 1)])
-               + (field[hc0 + cidx(x - 1, y - 1)] + field[hc0 + cidx(x + 1, y - 1)]
-                + field[hc0 + cidx(x - 1, y + 1)] + field[hc0 + cidx(x + 1, y + 1)])
-               - 20.0 * cv) * 0.2;
-    field_next[cc] = max(cv + STERIC_BLUR * clap9, 0.0);
-  } else {
-    field_next[cc] = field[cc];
-  }
+  field_next[cc] = field[cc];
   if (KIN_COHERE > 0.0) {
     let cells = p.res * p.res;
-    for (var k = 0u; k < 4u; k++) {
-      let ko = KIN_COHERE_OFF + k * cells;
-      let kc = ko + id;
-      if (STERIC_BLUR > 0.0) {
-        let kv = field[kc];
-        let klap9 = (4.0 * (field[ko + cidx(x - 1, y)] + field[ko + cidx(x + 1, y)]
-                          + field[ko + cidx(x, y - 1)] + field[ko + cidx(x, y + 1)])
-                   + (field[ko + cidx(x - 1, y - 1)] + field[ko + cidx(x + 1, y - 1)]
-                    + field[ko + cidx(x - 1, y + 1)] + field[ko + cidx(x + 1, y + 1)])
-                   - 20.0 * kv) * 0.2;
-        field_next[kc] = kv + STERIC_BLUR * klap9;
-      } else {
-        field_next[kc] = field[kc];
-      }
-    }
+    for (var k = 0u; k < 4u; k++) { let kc = KIN_COHERE_OFF + k * cells + id; field_next[kc] = field[kc]; }
   }
   if (WAKE_ALIGN > 0.0) {
     let cells = p.res * p.res;
-    for (var k = 0u; k < 3u; k++) {
-      let wo = WAKE_OFF + k * cells;
-      field_next[wo + id] = field[wo + id];
-    }
+    for (var k = 0u; k < 3u; k++) { let wo = WAKE_OFF + k * cells; field_next[wo + id] = field[wo + id]; }
   }
   if (RECYCLE && id == 0u) {
     for (var k = 0u; k < 4u; k++) { field_next[RECYCLE_OFF + k] = field[RECYCLE_OFF + k]; }
@@ -1024,6 +1025,10 @@ fn field_diffuse_long(@builtin(global_invocation_id) gid: vec3u) {
       let nr2 = 2u * RECYCLE_REG * RECYCLE_REG;
       for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
     }
+  }
+  if (SORB) {
+    let sbase = BOUND_OFF + id * F;
+    for (var c = 0u; c < F; c++) { field_next[sbase + c] = field[sbase + c]; }
   }
 }
 
@@ -2005,7 +2010,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   // Relative gradient, with per-tick sensing noise (so one cell alone reads it badly).
   let nk = i * 7919u + c * 104729u + p.tick * 2654435u + p.seed;
   let nzs = vec2f(rnd(nk) + rnd(nk + 1u) - 1.0, rnd(nk + 2u) + rnd(nk + 3u) - 1.0);
-  var rgd = vec2f(gx, gy) / (2.0 * range) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
+  var rgd = grad_iso(g, c, range) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
   var rr = range;
   // --sense-ch: each channel at its own evolved range. (Overwrites the shared-range values, so
   // runs without it compile to exactly the old arithmetic.)
@@ -2014,7 +2019,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     rr = 0.5 + sigm(select(sw.x, sw.y, (c & 1u) == 1u)) * p.range_max;
     gx = sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c);
     gy = sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c);
-    rgd = vec2f(gx, gy) / (2.0 * rr) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
+    rgd = grad_iso(g, c, rr) / (select(val, abs(val), (SIGNED_SIG || SIG_WAVE > 0.0) && c >= F - p.signals) + p.floor) + nzs * p.sense_noise * 2.45;
   }
 
   // Particles in the same grid cell split what is there.
@@ -2311,10 +2316,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     // yet full-strength unit push on smooth long-range (L=20..40) halos without sharp L=1 spikes
     // drowning out broad clearing halos. Gradient sampled at the cell's evolved sense range rr
     // (central difference / 2rr = true derivative), matching the RNN's gradient inputs.
-    let lg = 0.5 * vec2f(
-      sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
-      sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
-    ) / rr;
+    let lg = grad_iso(g, c, rr);
     let g_rel = lg / (abs(val) + p.floor);
     let gl = length(g_rel);
     let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
@@ -2331,10 +2333,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     //   crowd-sharing paralysis; min(..., 16.0) & clamp(..., -16, 16) guarantee NaN-free tanh.
     // Chemotaxis at the cell's evolved per-channel sense range rr (central difference / 2rr):
     // motion and the RNN's gradient senses now read the field at the same scale.
-    let lg = 0.5 * vec2f(
-      sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
-      sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
-    ) / rr;
+    let lg = grad_iso(g, c, rr);
     let pvc = tanh(clamp(select(pv.x, pv.y, odd) - NOXIOUS_PUSH * max(0.0, -evc), -16.0, 16.0));
     let fvec = ag * rate * lg * p.push_scale * cpl_push(i);
     let fl = length(fvec);
@@ -2490,10 +2489,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (STEER_PROBE) {
     var pf = select(pv.x, pv.y, odd) * rate * clamp(pg * p.push_scale * select(1.0, 0.05, push_mode != 0u), vec2f(-1.0), vec2f(1.0));
     if (PUSH_BASIN > 0.0) {
-      let lg = 0.5 * vec2f(
-        sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
-        sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
-      ) / rr;
+      let lg = grad_iso(g, c, rr);
       let g_rel = lg / (abs(val) + p.floor);
       let gl = length(g_rel);
       let g_sat = select(vec2f(0.0), g_rel * (tanh(gl * PUSH_BASIN) / gl), gl > 1e-6);
@@ -2501,10 +2497,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       let eff_take = select(take0, ag * rate * p.absorb_max * abs(val), sig);
       pf = pvc * tanh(eff_take * p.push_scale * 2.0) * g_sat;
     } else if (PUSH_ABSORB) {
-      let lg = 0.5 * vec2f(
-        sample(g + vec2f(rr, 0.0), c) - sample(g - vec2f(rr, 0.0), c),
-        sample(g + vec2f(0.0, rr), c) - sample(g - vec2f(0.0, rr), c)
-      ) / rr;
+      let lg = grad_iso(g, c, rr);
       let fvec = rate * lg * p.push_scale;
       let fl = length(fvec);
       if (fl > 1e-9) {
@@ -3613,6 +3606,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     let ct = clamp(dot(pt.vel, v) / (s0 * s1), -1.0, 1.0);
     atomicAdd(&stats[27], u32(acos(ct) * 572.9578));
     atomicAdd(&stats[28], 1u);
+    // azimuth axis-alignment: cos(4*theta) = +1 along 0/90-degree axes, -1 along diagonals; stored (cos4+1)/2
+    let c2a = v.x * v.x - v.y * v.y;
+    let s2a = 2.0 * v.x * v.y;
+    let r2a = max(s1 * s1, 1e-12);
+    let c4a = (c2a * c2a - s2a * s2a) / (r2a * r2a);
+    atomicAdd(&stats[62], u32(clamp(c4a * 0.5 + 0.5, 0.0, 1.0) * 10000.0));
   }
   pt.vel = v;
   particles[i] = pt;
@@ -3642,6 +3641,20 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   if (TEMPO > 0.0) { atomicAdd(&stats[41u + u32(clamp(floor((log2(tempo(i)) / TEMPO + 1.0) * 2.5), 0.0, 4.0))], 1u); }
   if (PLAST > 0.0) { atomicAdd(&stats[46u + u32(clamp(ceil(eta_of(i) / PLAST * 3.0), 0.0, 3.0))], 1u); }
   atomicAdd(&stats[7], u32(sp * 100.0));
+  {
+    // speed distribution (grid squares/tick) over all alive cells: bins 54..60, fast(>0.02) count 61, |acc| 63
+    let spd = length(v);
+    var sb = 0u;
+    if (spd >= 0.005) { sb = 1u; }
+    if (spd >= 0.01) { sb = 2u; }
+    if (spd >= 0.02) { sb = 3u; }
+    if (spd >= 0.04) { sb = 4u; }
+    if (spd >= 0.08) { sb = 5u; }
+    if (spd >= 0.16) { sb = 6u; }
+    atomicAdd(&stats[54u + sb], 1u);
+    if (spd > 0.02) { atomicAdd(&stats[61], 1u); }
+    atomicAdd(&stats[63], u32(min(length(acc), 1.0) * 10000.0));
+  }
   atomicAdd(&stats[8], u32(clamp(gain, 0.0, 1.0) * 100000.0));
   atomicAdd(&stats[9], u32(range * 100.0));
   atomicAdd(&stats[10], u32(clamp(tr1.x, 0.0, 8.0) * 100.0));
