@@ -1587,6 +1587,12 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   let val = sample(g, c);
   var cm = 1.0;
   if (COOP_ABS > 0.0) {
+    if (COOP_RHO) {
+      if (c < SUN_CH) {
+        let hc = field[p.res * p.res * F + ci];
+        cm = 1.0 + COOP_ABS * (hc * hc) / (hc * hc + COOP_HALF * COOP_HALF);
+      }
+    } else {
     s_red[l] = vec4f(select(0.0, max(val, 0.0), c >= SUN_CH && c < F - p.signals), 0.0, 0.0, 0.0);
     workgroupBarrier();
     if (COOP_PAIR) {
@@ -1608,6 +1614,7 @@ fn demand(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       }
     }
     workgroupBarrier();
+    }
   }
   let av = unpack2x16float(gw(i, OFF_CHEM + 32u + c / 2u));
   let rate = p.rate_min + (1.0 - p.rate_min) * sigm(select(av.x, av.y, (c & 1u) == 1u));
@@ -1848,6 +1855,9 @@ override COOP_HALF: f32 = 0.06;
 // --coop-pair 1: each ambient channel c < SUN_CH is amplified ONLY by its paired guild of cell-emitted channels
 // (k >= SUN_CH, k % SUN_CH == c), preventing monoculture sweeps and locking 4-6 distinct multi-colored species guilds.
 override COOP_PAIR: bool = false;
+// --coop-rho 1: Hill quorum uptake driven by local head count rho per square (from the field head-count plane)
+// instead of organic field E: ambient uptake x (1 + K * rho^2/(rho^2 + H^2)).
+override COOP_RHO: bool = false;
 // --mm-abs H (>0): saturating substrate uptake (Monod/Michaelis-Menten): effective uptake is
 // scaled by S/(S+H) with S = local channel value. Universal enzyme/transporter kinetics; 0 = off.
 override MM_ABS: f32 = 0.0;
@@ -2238,6 +2248,12 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
   let sig = c >= F - p.signals;
   var cm = 1.0;
   if (COOP_ABS > 0.0) {
+    if (COOP_RHO) {
+      if (c < SUN_CH) {
+        let hc = field[p.res * p.res * F + ci];
+        cm = 1.0 + COOP_ABS * (hc * hc) / (hc * hc + COOP_HALF * COOP_HALF);
+      }
+    } else {
     workgroupBarrier();
     s_red[l] = vec4f(select(0.0, max(val, 0.0), c >= SUN_CH && !sig), 0.0, 0.0, 0.0);
     workgroupBarrier();
@@ -2260,6 +2276,7 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
       }
     }
     workgroupBarrier();
+    }
   }
   var take = min(rate * p.absorb_max * tempo(i) * val * cat_mult(g, c) * mm_mult(val) * cpl_abs(i) * cm * sun_tax(i, c), val * qcap / crowd);
   if (sig) { take = 0.0; }

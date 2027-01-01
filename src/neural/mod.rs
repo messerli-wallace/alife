@@ -461,6 +461,8 @@ pub struct Cfg {
     pub coop_half: f32,
     /// 1 = pair each ambient channel c < SUN_CH only with cell channels k % SUN_CH == c (prevents monoculture)
     pub coop_pair: f32,
+    /// --coop-rho 1: Hill cooperative uptake driven by local head count (rho) instead of organic field E
+    pub coop_rho: f32,
     /// --mm-abs H (>0): Monod/Michaelis-Menten saturation of uptake S/(S+H)
     pub mm_abs: f32,
     /// --jam K (>0): crowding friction on force gain 1/(1+rho/K), rho = local head count per square
@@ -768,6 +770,7 @@ impl Default for Cfg {
             coop_abs: 0.0,
             coop_half: 0.06,
             coop_pair: 0.0,
+            coop_rho: 0.0,
             mm_abs: 0.0,
             jam: 0.0,
             phase_sep: 0.0,
@@ -1209,6 +1212,7 @@ impl Cfg {
             "coop_abs" => self.coop_abs = f()?,
             "coop_half" => self.coop_half = f()?,
             "coop_pair" => self.coop_pair = f()?,
+            "coop_rho" => self.coop_rho = f()?,
             "mm_abs" => self.mm_abs = f()?,
             "jam" => self.jam = f()?,
             "phase_sep" => self.phase_sep = f()?,
@@ -1737,6 +1741,7 @@ impl Cfg {
         if self.coop_abs < 0.0 || self.coop_abs > 4.0 { v.push(format!("--coop-abs {} (Hill-2 cooperative uptake K must be in [0, 4])", self.coop_abs)); }
         if self.coop_half < 0.02 || self.coop_half > 4.0 { v.push(format!("--coop-half {} (Hill half-saturation must be in [0.02, 4])", self.coop_half)); }
         ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser paired cooperative absorption (pool mode only; keep 0)");
+        if self.coop_rho != 0.0 && self.coop_rho != 1.0 { v.push(format!("--coop-rho {} (must be 0 or 1)", self.coop_rho)); }
         if self.mm_abs < 0.0 || self.mm_abs > 2.0 { v.push(format!("--mm-abs {} (Monod saturation half-constant must be in [0, 2])", self.mm_abs)); }
         if self.jam < 0.0 || self.jam > 64.0 { v.push(format!("--jam {} (crowding friction scale must be in [0, 64] cells/px)", self.jam)); }
         if self.phase_sep < 0.0 || self.phase_sep > 0.1 { v.push(format!("--phase-sep {} (Cahn-Hilliard mobility must be in [0, 0.1])", self.phase_sep)); }
@@ -2489,6 +2494,7 @@ impl Engine {
             ("COOP_ABS", cfg.coop_abs as f64),
             ("COOP_HALF", cfg.coop_half as f64),
             ("COOP_PAIR", if cfg.coop_pair != 0.0 { 1.0 } else { 0.0 }),
+            ("COOP_RHO", if cfg.coop_rho != 0.0 { 1.0 } else { 0.0 }),
             ("MM_ABS", cfg.mm_abs as f64),
             ("JAM", cfg.jam as f64),
             ("PHASE_SEP", cfg.phase_sep as f64),
