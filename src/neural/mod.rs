@@ -5896,6 +5896,33 @@ mod shader_variants {
         let mut noxbad = nox.clone();
         noxbad.noxious_push = 3.0;
         assert!(!noxbad.fraser_violations().is_empty(), "noxious push 3 must be rejected");
+        // Hill cooperative uptake (pool only), Monod uptake, crowding friction and Cahn-Hilliard bounds.
+        let mut hill = ok.clone();
+        hill.coop_abs = 2.0;
+        hill.coop_half = 1.0;
+        assert!(hill.fraser_violations().is_empty(), "Hill-2 cooperative uptake must be fraser-gate legal: {:?}", hill.fraser_violations());
+        let mut hillbad = hill.clone();
+        hillbad.coop_abs = 5.0;
+        assert!(!hillbad.fraser_violations().is_empty(), "coop-abs 5 must be rejected");
+        let mut hillpair = ok.clone();
+        hillpair.coop_pair = 1.0;
+        assert!(!hillpair.fraser_violations().is_empty(), "coop-pair must stay rejected");
+        let mut mm = ok.clone();
+        mm.mm_abs = 0.1;
+        assert!(mm.fraser_violations().is_empty(), "Monod mm-abs must be fraser-gate legal: {:?}", mm.fraser_violations());
+        mm.mm_abs = 3.0;
+        assert!(!mm.fraser_violations().is_empty(), "mm-abs 3 must be rejected");
+        let mut jm = ok.clone();
+        jm.jam = 8.0;
+        assert!(jm.fraser_violations().is_empty(), "jam must be fraser-gate legal: {:?}", jm.fraser_violations());
+        jm.jam = 100.0;
+        assert!(!jm.fraser_violations().is_empty(), "jam 100 must be rejected");
+        let mut ph = ok.clone();
+        ph.phase_sep = 0.01;
+        ph.phase_ch = 4;
+        assert!(ph.fraser_violations().is_empty(), "phase-sep must be fraser-gate legal: {:?}", ph.fraser_violations());
+        ph.phase_ch = 9;
+        assert!(!ph.fraser_violations().is_empty(), "phase-ch 9 must be rejected");
         // Absorption-proportional basin force re-admitted 2026-12-30 (bounded [0, 64]).
         let mut pb = ok.clone();
         pb.push_basin = 8.0;
