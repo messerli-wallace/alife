@@ -1739,7 +1739,7 @@ impl Cfg {
             v.push(format!("--signal-decay {} (keep enzyme decay in [0, 0.05]; 0 = use the channel's random decay)", self.signal_decay));
         }
         if self.coop_abs < 0.0 || self.coop_abs > 4.0 { v.push(format!("--coop-abs {} (Hill-2 cooperative uptake K must be in [0, 4])", self.coop_abs)); }
-        if self.coop_half < 0.02 || self.coop_half > 4.0 { v.push(format!("--coop-half {} (Hill half-saturation must be in [0.02, 4])", self.coop_half)); }
+        if self.coop_half < 0.02 || self.coop_half > 64.0 { v.push(format!("--coop-half {} (Hill half-saturation must be in [0.02, 64] for field- and density-driven Hill uptake)", self.coop_half)); }
         ban_f(&mut v, "coop-pair", self.coop_pair, "non-Fraser paired cooperative absorption (pool mode only; keep 0)");
         if self.coop_rho != 0.0 && self.coop_rho != 1.0 { v.push(format!("--coop-rho {} (must be 0 or 1)", self.coop_rho)); }
         if self.mm_abs < 0.0 || self.mm_abs > 2.0 { v.push(format!("--mm-abs {} (Monod saturation half-constant must be in [0, 2])", self.mm_abs)); }
