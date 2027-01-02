@@ -5158,6 +5158,27 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<()> {
                 println!("  field organic means {}", org.join(" "));
                 let orgm: Vec<String> = (cfg.sun_channels as usize..F).filter(|&k| max[k] > 0.5).map(|k| format!("c{}:{:.1}", k, max[k])).collect();
                 println!("  field organic max>0.5 {}", orgm.join(" "));
+                if cfg.phase_sep > 0.0 && cfg.phase_ch > 0 {
+                    // Phase-separation telemetry: pixels in the low (<0.2D), spinodal/mid, and high (>0.8D) bands.
+                    let d = cfg.phase_hi.max(1e-3);
+                    let (lo_b, hi_b) = (0.2 * d, 0.8 * d);
+                    let mut ps: Vec<String> = Vec::new();
+                    let c1 = ((cfg.sun_channels + cfg.phase_ch) as usize).min(F);
+                    for c in cfg.sun_channels as usize..c1 {
+                        let (mut nlo, mut nmid, mut nhi) = (0usize, 0usize, 0usize);
+                        let (mut s, mut s2) = (0f64, 0f64);
+                        for q in 0..cells {
+                            let v = fld[q * F + c];
+                            if v < lo_b { nlo += 1; } else if v > hi_b { nhi += 1; } else { nmid += 1; }
+                            s += v as f64; s2 += (v as f64) * (v as f64);
+                        }
+                        let m = s / cells as f64;
+                        let sd = ((s2 / cells as f64) - m * m).max(0.0).sqrt();
+                        ps.push(format!("c{}: mean {:.3} sd {:.3} low {:.0}% mid {:.0}% high {:.0}%", c, m, sd,
+                            100.0 * nlo as f64 / cells as f64, 100.0 * nmid as f64 / cells as f64, 100.0 * nhi as f64 / cells as f64));
+                    }
+                    println!("  phase [D={:.3}] {}", d, ps.join("  "));
+                }
             }
             if let Some(snap) = &cfg.snap {
                 let mut img = render(&eng.cfg, &parts, &fld, &View { cx: 0.0, cy: 0.0, zoom: 1.0 }, 900, 900);
