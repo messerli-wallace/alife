@@ -1115,6 +1115,71 @@ fn field_phase(@builtin(global_invocation_id) gid: vec3u) {
   }
 }
 
+// --phase-blk B>1: coarse-grid conservative Cahn-Hilliard on BxB block means of the phase channels.
+fn cmean(bx: i32, by: i32, c: u32) -> f32 {
+  let B = i32(max(PHASE_BLK, 1u));
+  var s = 0.0;
+  for (var dy = 0; dy < B; dy++) {
+    for (var dx = 0; dx < B; dx++) {
+      s += field[cidx(bx * B + dx, by * B + dy) * F + c];
+    }
+  }
+  return s / f32(B * B);
+}
+fn lap9_cb(bx: i32, by: i32, c: u32) -> f32 {
+  let v = cmean(bx, by, c);
+  let s4 = cmean(bx - 1, by, c) + cmean(bx + 1, by, c) + cmean(bx, by - 1, c) + cmean(bx, by + 1, c);
+  let d4 = cmean(bx - 1, by - 1, c) + cmean(bx + 1, by - 1, c) + cmean(bx - 1, by + 1, c) + cmean(bx + 1, by + 1, c);
+  return (4.0 * s4 + d4 - 20.0 * v) * 0.2;
+}
+fn mu_cb(bx: i32, by: i32, c: u32) -> f32 {
+  let v = cmean(bx, by, c);
+  let u = clamp(v / max(PHASE_HI, 1e-3), 0.0, 1.25);
+  return v * (1.0 - u) * (1.0 - 2.0 * u) - PHASE_KAPPA * lap9_cb(bx, by, c);
+}
+@compute @workgroup_size(64)
+fn field_phase_coarse(@builtin(global_invocation_id) gid: vec3u) {
+  let id = gid.x;
+  if (id >= p.res * p.res) { return; }
+  let x = i32(id % p.res);
+  let y = i32(id / p.res);
+  let B = i32(max(PHASE_BLK, 1u));
+  let bx = x / B;
+  let by = y / B;
+  let base = id * F;
+  for (var c = 0u; c < F; c++) {
+    let v = field[base + c];
+    if (PHASE_SEP > 0.0 && PHASE_CH > 0u && c >= SUN_CH && c < SUN_CH + PHASE_CH) {
+      let mc = mu_cb(bx, by, c);
+      let d = PHASE_SEP * ((mu_cb(bx + 1, by, c) + mu_cb(bx - 1, by, c) + mu_cb(bx, by + 1, c) + mu_cb(bx, by - 1, c)) - 4.0 * mc);
+      field_next[base + c] = max(v + d, 0.0);
+    } else {
+      field_next[base + c] = v;
+    }
+  }
+  let cc = p.res * p.res * F + id;
+  field_next[cc] = field[cc];
+  if (KIN_COHERE > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 4u; k++) { let kc = KIN_COHERE_OFF + k * cells + id; field_next[kc] = field[kc]; }
+  }
+  if (WAKE_ALIGN > 0.0) {
+    let cells = p.res * p.res;
+    for (var k = 0u; k < 3u; k++) { let wo = WAKE_OFF + k * cells; field_next[wo + id] = field[wo + id]; }
+  }
+  if (RECYCLE && id == 0u) {
+    for (var k = 0u; k < 4u; k++) { field_next[RECYCLE_OFF + k] = field[RECYCLE_OFF + k]; }
+    if (RECYCLE_REG > 1u) {
+      let nr2 = 2u * RECYCLE_REG * RECYCLE_REG;
+      for (var k = 0u; k < nr2; k++) { field_next[RECYCLE_OFF + REC_RP + k] = field[RECYCLE_OFF + REC_RP + k]; }
+    }
+  }
+  if (SORB) {
+    let sbase = BOUND_OFF + id * F;
+    for (var c2 = 0u; c2 < F; c2++) { field_next[sbase + c2] = field[sbase + c2]; }
+  }
+}
+
 // --- a random particle (initial seeding and continuous spawning) ------------------
 fn random_particle(key: u32) -> Particle {
   var pt: Particle;
@@ -1874,6 +1939,8 @@ override PHASE_SEP: f32 = 0.0;
 override PHASE_CH: u32 = 0u;
 override PHASE_HI: f32 = 0.2;
 override PHASE_KAPPA: f32 = 0.5;
+// --phase-blk B: coarse-grid Cahn-Hilliard block size (1 = fine per-pixel kernel; >1 runs CH on BxB block means).
+override PHASE_BLK: u32 = 1u;
 // --abs-bias-zero 1: initialize OFF_ABS gate biases centered at 0.0 (instead of +1.5), so under PUSH_SIGNED
 // random cells immediately cross zero across field values and lock onto 1-cell-thick closed isocontours & rings.
 override ABS_BIAS_ZERO: bool = false;

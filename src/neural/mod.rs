@@ -474,6 +474,8 @@ pub struct Cfg {
     pub phase_ch: u32,
     pub phase_hi: f32,
     pub phase_kappa: f32,
+    /// --phase-blk B: Cahn-Hilliard block size (1 = fine kernel; >1 coarse block-mean kernel)
+    pub phase_blk: u32,
     /// > 0: extra isotropic 9-point field diffusion substeps per tick (expands macroscopic ring/vacuole scale L=20-50)
     pub field_substeps: u32,
     /// 1 = continuous smooth write gate (wgate^2 * wamt) without the hard wgate > 0.5 step cliff
@@ -780,6 +782,7 @@ impl Default for Cfg {
             phase_ch: 0,
             phase_hi: 0.2,
             phase_kappa: 0.5,
+            phase_blk: 1,
             field_substeps: 0,
             write_smooth: 0.0,
             passive_abs: 0.0,
@@ -1223,6 +1226,7 @@ impl Cfg {
             "phase_ch" => self.phase_ch = u()?,
             "phase_hi" => self.phase_hi = f()?,
             "phase_kappa" => self.phase_kappa = f()?,
+            "phase_blk" => self.phase_blk = u()?,
             "field_substeps" => self.field_substeps = f()? as u32,
             "write_smooth" => self.write_smooth = f()?,
             "passive_abs" => self.passive_abs = f()?.clamp(0.0, 1.0),
@@ -1650,7 +1654,7 @@ impl Cfg {
         ban_f(&mut v, "nn-motor", self.nn_motor, "Fraser has no NN motor outputs; motion is field-absorption only");
         ban_f(&mut v, "nn-motor-body", self.nn_motor_body, "Fraser has no NN motor outputs");
         // Non-Fraser force & gate overrides
-        ban_f(&mut v, "field-force", self.field_force, "disconnects NN absorption gates from motion");
+        if self.field_force < 0.0 || self.field_force > 8.0 { v.push(format!("--field-force {} (admitted gradient phoresis K must be in [0, 8])", self.field_force)); }
         ban_f(&mut v, "push-prop", self.push_prop, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-lin", self.push_lin, "non-Fraser force override (use --push-absorb 1)");
         ban_f(&mut v, "push-free", self.push_free, "non-Fraser force override (use --push-absorb 1)");
@@ -1677,9 +1681,20 @@ impl Cfg {
             v.push(format!("--corpse {} --corpse-ch {} (hardcoded single-channel corpse; under --strict-fraser 1 only species-specific 1st-Law biomass --corpse (0..1] --corpse-ch -2 is allowed)", self.corpse, self.corpse_ch));
         }
         ban_f(&mut v, "poop", self.poop, "non-Fraser poop gut");
-        ban_f(&mut v, "balance", self.balance, "non-Fraser diet balance penalty");
+        if self.balance < 0.0 || self.balance > 0.75 { v.push(format!("--balance {} (admitted stoichiometric balance B must be in [0, 0.75])", self.balance)); }
+        if self.balance_pass < 0.0 || self.balance_pass > 1.0 { v.push(format!("--balance-pass {} (must be in [0, 1])", self.balance_pass)); }
         ban_f(&mut v, "recycle", self.recycle, "non-Fraser global pool recycling");
-        ban_f(&mut v, "mineral-frac", self.mineral_frac, "non-Fraser mineral channel");
+        if self.mineral_frac != 0.0 && (self.mineral_frac < 0.05 || self.mineral_frac > 0.75) { v.push(format!("--mineral-frac {} (admitted mineral source fraction must be 0 or in [0.05, 0.75])", self.mineral_frac)); }
+        if self.mineral_frac > 0.0 {
+            if self.n_src == 0 { v.push("--mineral-frac requires --n-src > 0 (sources feed the mineral channel)".into()); }
+            if self.mineral_div <= 0.0 || self.mineral_div > 0.5 { v.push(format!("--mineral-div {} (must be in (0, 0.5])", self.mineral_div)); }
+            if self.mineral_amp < 0.1 || self.mineral_amp > 4.0 { v.push(format!("--mineral-amp {} (must be in [0.1, 4])", self.mineral_amp)); }
+            if self.mineral_leak < 0.0 || self.mineral_leak > 0.2 { v.push(format!("--mineral-leak {} (must be in [0, 0.2])", self.mineral_leak)); }
+            if self.mineral_tax < 0.0 || self.mineral_tax > 1.0 { v.push(format!("--mineral-tax {} (must be in [0, 1])", self.mineral_tax)); }
+            if self.mineral_diff > 0.15 { v.push(format!("--mineral-diff {} (must be <= 0.15)", self.mineral_diff)); }
+            if self.mineral_decay > 0.05 { v.push(format!("--mineral-decay {} (must be <= 0.05)", self.mineral_decay)); }
+            if self.sun_channels as u32 > self.min_ch() { v.push(format!("--sun-channels {} overlaps mineral channel {}", self.sun_channels, self.min_ch())); }
+        }
         ban_u(&mut v, "soil", self.soil, "non-Fraser soil");
         ban_f(&mut v, "sky-sink", self.sky_sink, "non-Fraser sky sink");
         ban_f(&mut v, "store-leak", self.store_leak, "non-Fraser storage leak");
@@ -1753,6 +1768,7 @@ impl Cfg {
         if self.phase_ch > 8 { v.push(format!("--phase-ch {} (phase separation applies to 0..=8 organic channels)", self.phase_ch)); }
         if self.phase_hi < 0.01 || self.phase_hi > 4.0 { v.push(format!("--phase-hi {} (dense-phase concentration must be in [0.01, 4])", self.phase_hi)); }
         if self.phase_kappa < 0.0 || self.phase_kappa > 8.0 { v.push(format!("--phase-kappa {} (interface coefficient must be in [0, 8])", self.phase_kappa)); }
+        if self.phase_blk < 1 || self.phase_blk > 8 { v.push(format!("--phase-blk {} (Cahn-Hilliard block size must be in 1..=8)", self.phase_blk)); }
         // (--signals / --catalyst are admitted above as bounded extracellular enzyme lability)
         ban_f(&mut v, "sig-wave", self.sig_wave, "non-Fraser wave channels");
         ban_f(&mut v, "signed-sig", self.signed_sig, "non-Fraser signed signals");
@@ -2038,6 +2054,7 @@ pub struct Engine {
     p_diffuse: wgpu::ComputePipeline,
     p_diffuse_long: wgpu::ComputePipeline,
     p_phase: wgpu::ComputePipeline,
+    p_phase_coarse: wgpu::ComputePipeline,
     p_spawn: wgpu::ComputePipeline,
     p_agents: wgpu::ComputePipeline,
     p_fraser: Option<wgpu::ComputePipeline>,
@@ -2507,6 +2524,7 @@ impl Engine {
             ("PHASE_CH", cfg.phase_ch as f64),
             ("PHASE_HI", cfg.phase_hi as f64),
             ("PHASE_KAPPA", cfg.phase_kappa as f64),
+            ("PHASE_BLK", cfg.phase_blk.max(1) as f64),
             ("ABS_BIAS_ZERO", if cfg.abs_bias_zero != 0.0 { 1.0 } else { 0.0 }),
             ("SENSE_INV", cfg.sense_inv as f64),
             ("INPUT_NOISE", cfg.input_noise as f64),
@@ -2595,6 +2613,7 @@ impl Engine {
         let p_diffuse = mk("field_diffuse");
         let p_diffuse_long = mk("field_diffuse_long");
         let p_phase = mk("field_phase");
+        let p_phase_coarse = mk("field_phase_coarse");
         let p_spawn = mk("spawn");
         let mut agent_binds = Vec::new();
         let mut reverse_agents = Vec::new();
@@ -2703,6 +2722,7 @@ impl Engine {
             p_diffuse,
             p_diffuse_long,
         p_phase,
+        p_phase_coarse,
             p_spawn,
             p_agents,
             p_fraser,
@@ -3048,7 +3068,11 @@ impl Engine {
             {
                 let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("phase"), timestamp_writes: None });
                 pass.set_bind_group(0, &self.bind, &[]);
-                pass.set_pipeline(&self.p_phase);
+                if self.cfg.phase_blk > 1 {
+                    pass.set_pipeline(&self.p_phase_coarse);
+                } else {
+                    pass.set_pipeline(&self.p_phase);
+                }
                 pass.dispatch_workgroups(cells.div_ceil(64), 1, 1);
             }
             self.advance_field(enc);
@@ -5935,6 +5959,27 @@ mod shader_variants {
         assert!(ph.fraser_violations().is_empty(), "phase-sep must be fraser-gate legal: {:?}", ph.fraser_violations());
         ph.phase_ch = 9;
         assert!(!ph.fraser_violations().is_empty(), "phase-ch 9 must be rejected");
+        // Gradient-only phoresis re-admitted 2027-01-01 (bounded [0, 8]).
+        let mut ff = ok.clone();
+        ff.field_force = 2.0;
+        assert!(ff.fraser_violations().is_empty(), "field-force 2 must be fraser-gate legal: {:?}", ff.fraser_violations());
+        ff.field_force = 9.0;
+        assert!(!ff.fraser_violations().is_empty(), "field-force 9 must be rejected");
+        // Stoichiometric balance re-admitted (bounded [0, 0.75]); conservation-safe with --balance-pass 1.
+        let mut bal = ok.clone();
+        bal.balance = 0.5;
+        bal.balance_pass = 1.0;
+        assert!(bal.fraser_violations().is_empty(), "balance .5 pass 1 must be fraser-gate legal: {:?}", bal.fraser_violations());
+        bal.balance = 0.9;
+        assert!(!bal.fraser_violations().is_empty(), "balance .9 must be rejected");
+        // Mineral resource channel re-admitted (bounded fraction, div, amp, leak, tax).
+        let mut minr = ok.clone();
+        minr.n_src = 8;
+        minr.mineral_frac = 0.25;
+        minr.mineral_div = 0.05;
+        assert!(minr.fraser_violations().is_empty(), "mineral-frac .25 must be fraser-gate legal: {:?}", minr.fraser_violations());
+        minr.mineral_frac = 0.9;
+        assert!(!minr.fraser_violations().is_empty(), "mineral-frac .9 must be rejected");
         // Absorption-proportional basin force re-admitted 2026-12-30 (bounded [0, 64]).
         let mut pb = ok.clone();
         pb.push_basin = 8.0;
@@ -5989,7 +6034,6 @@ mod shader_variants {
         assert!(!fqbad.fraser_violations().is_empty(), "field-quad 0.5 must be rejected");
 
         let banned: &[(&[&str], &str)] = &[
-            (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--field-force", "2.0"], "--field-force"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--push-lin", "18.0"], "--push-lin"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--gate-softmax", "1.5"], "--gate-softmax"),
             (&["--fraser", "1", "--strict-energy", "1", "--strict-fraser", "1", "--corpse", "0.25"], "--corpse"),
