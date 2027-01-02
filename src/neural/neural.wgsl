@@ -2633,13 +2633,17 @@ fn agents(@builtin(num_workgroups) nw: vec3u, @builtin(workgroup_id) wid: vec3u,
     }
   }
   if (FIELD_FORCE != 0.0) {
-    let fl = length(vec2f(gx, gy));
+    // Isotropic gradient stencil (grad8; --grad-cross 1 selects the legacy 4-point cross for A/B),
+    // at the same sense range rr as the RNN gradient inputs. grad_iso already returns the physical
+    // derivative, so use its length directly where the old raw cross difference needed /(2*rr).
+    let fg = grad_iso(g, c, rr);
+    let fl = length(fg);
     if (fl > 1e-12) {
       if (FF_VAL) {
-        let fm = tanh(fl / (2.0 * rr) / (val + p.floor) * 2.0) * tanh(max(val, 0.0) / (p.floor * 2.0));
-        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * fm;
+        let fm = tanh(fl / (val + p.floor) * 2.0) * tanh(max(val, 0.0) / (p.floor * 2.0));
+        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (fg / fl) * fm;
       } else {
-        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (vec2f(gx, gy) / fl) * tanh(fl / (2.0 * rr) * p.push_scale);
+        push += FIELD_FORCE * select(pv.x, pv.y, odd) * (fg / fl) * tanh(fl * p.push_scale);
       }
     }
   }
